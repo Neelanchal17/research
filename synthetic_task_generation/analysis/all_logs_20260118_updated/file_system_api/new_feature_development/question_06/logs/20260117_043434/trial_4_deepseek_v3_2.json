@@ -1,0 +1,46 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T06:43:48.499695",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "file_system_api/new_feature_development/question_06",
+  "input_tokens": 1691,
+  "output_tokens": 4831,
+  "total_tokens": 6522,
+  "prompt_length": 6409,
+  "llm_response": {
+    "code": "#include <errno.h>\n#include <time.h>\n\nvoid quota_init(quota_system_t *qs, time_t grace_period) {\n    if (!qs) return;\n    \n    qs->grace_period = grace_period;\n    qs->count = 0;\n    \n    for (int i = 0; i < MAX_QUOTAS; i++) {\n        qs->quotas[i].in_use = false;\n        qs->quotas[i].type = 0;\n        qs->quotas[i].id = 0;\n        qs->quotas[i].block_soft = 0;\n        qs->quotas[i].block_hard = 0;\n        qs->quotas[i].inode_soft = 0;\n        qs->quotas[i].inode_hard = 0;\n        qs->quotas[i].blocks_used = 0;\n        qs->quotas[i].inodes_used = 0;\n        qs->quotas[i].block_grace = 0;\n        qs->quotas[i].inode_grace = 0;\n    }\n}\n\nstatic quota_entry_t* find_or_create_entry(quota_system_t *qs, s32 type, s32 id, bool create) {\n    quota_entry_t *empty_slot = NULL;\n    int empty_index = -1;\n    \n    for (int i = 0; i < MAX_QUOTAS; i++) {\n        quota_entry_t *entry = &qs->quotas[i];\n        if (entry->in_use && entry->type == type && entry->id == id) {\n            return entry;\n        }\n        if (!entry->in_use && empty_slot == NULL) {\n            empty_slot = entry;\n            empty_index = i;\n        }\n    }\n    \n    if (create && empty_slot) {\n        empty_slot->in_use = true;\n        empty_slot->type = type;\n        empty_slot->id = id;\n        empty_slot->blocks_used = 0;\n        empty_slot->inodes_used = 0;\n        empty_slot->block_grace = 0;\n        empty_slot->inode_grace = 0;\n        qs->count++;\n        return empty_slot;\n    }\n    \n    return NULL;\n}\n\nint quota_set_limits(quota_system_t *qs, s32 type, s32 id, u64 block_soft, u64 block_hard, \n                     u64 inode_soft, u64 inode_hard) {\n    if (!qs) return -EINVAL;\n    if (type != QUOTA_USER && type != QUOTA_GROUP) return -EINVAL;\n    if (block_soft > block_hard || inode_soft > inode_hard) return -EINVAL;\n    \n    quota_entry_t *entry = find_or_create_entry(qs, type, id, true);\n    if (!entry) return -ENOSPC;\n    \n    entry->block_soft = block_soft;\n    entry->block_hard = block_hard;\n    entry->inode_soft = inode_soft;\n    entry->inode_hard = inode_hard;\n    \n    return 0;\n}\n\nint quota_check_alloc(quota_system_t *qs, s32 type, s32 id, u64 blocks, u64 inodes) {\n    if (!qs) return -EINVAL;\n    \n    quota_entry_t *entry = find_or_create_entry(qs, type, id, false);\n    if (!entry) return 0;\n    \n    if (entry->block_hard > 0 && entry->blocks_used + blocks > entry->block_hard) {\n        return -EDQUOT;\n    }\n    if (entry->inode_hard > 0 && entry->inodes_used + inodes > entry->inode_hard) {\n        return -EDQUOT;\n    }\n    \n    return 0;\n}\n\nvoid quota_record_alloc(quota_system_t *qs, s32 type, s32 id, u64 blocks, u64 inodes) {\n    if (!qs) return;\n    \n    quota_entry_t *entry = find_or_create_entry(qs, type, id, false);\n    if (!entry) return;\n    \n    time_t now = time(NULL);\n    \n    if (blocks > 0) {\n        entry->blocks_used += blocks;\n        \n        if (entry->block_soft > 0 && entry->blocks_used > entry->block_soft && \n            entry->blocks_used - blocks <= entry->block_soft && entry->block_grace == 0) {\n            entry->block_grace = now + qs->grace_period;\n        }\n    }\n    \n    if (inodes > 0) {\n        entry->inodes_used += inodes;\n        \n        if (entry->inode_soft > 0 && entry->inodes_used > entry->inode_soft && \n            entry->inodes_used - inodes <= entry->inode_soft && entry->inode_grace == 0) {\n            entry->inode_grace = now + qs->grace_period;\n        }\n    }\n}\n\nvoid quota_record_free(quota_system_t *qs, s32 type, s32 id, u64 blocks, u64 inodes) {\n    if (!qs) return;\n    \n    quota_entry_t *entry = find_or_create_entry(qs, type, id, false);\n    if (!entry) return;\n    \n    time_t now = time(NULL);\n    \n    if (blocks > 0) {\n        if (blocks > entry->blocks_used) {\n            entry->blocks_used = 0;\n        } else {\n            entry->blocks_used -= blocks;\n        }\n        \n        if (entry->block_soft > 0 && entry->blocks_used <= entry->block_soft) {\n            entry->block_grace = 0;\n        } else if (entry->block_grace > 0 && now > entry->block_grace) {\n            entry->block_grace = now + qs->grace_period;\n        }\n    }\n    \n    if (inodes > 0) {\n        if (inodes > entry->inodes_used) {\n            entry->inodes_used = 0;\n        } else {\n            entry->inodes_used -= inodes;\n        }\n        \n        if (entry->inode_soft > 0 && entry->inodes_used <= entry->inode_soft) {\n            entry->inode_grace = 0;\n        } else if (entry->inode_grace > 0 && now > entry->inode_grace) {\n            entry->inode_grace = now + qs->grace_period;\n        }\n    }\n}\n\nbool quota_over_soft(quota_system_t *qs, s32 type, s32 id) {\n    if (!qs) return false;\n    \n    quota_entry_t *entry = find_or_create_entry(qs, type, id, false);\n    if (!entry) return false;\n    \n    time_t now = time(NULL);\n    \n    bool block_over = (entry->block_soft > 0 && entry->blocks_used > entry->block_soft);\n    bool inode_over = (entry->inode_soft > 0 && entry->inodes_used > entry->inode_soft);\n    \n    if (block_over && entry->block_grace > 0 && now > entry->block_grace) {\n        return true;\n    }\n    if (inode_over && entry->inode_grace > 0 && now > entry->inode_grace) {\n        return true;\n    }\n    \n    return false;\n}\n\nvoid quota_get_usage(quota_system_t *qs, s32 type, s32 id, u64 *blocks, u64 *inodes) {\n    if (!qs || !blocks || !inodes) return;\n    \n    quota_entry_t *entry = find_or_create_entry(qs, type, id, false);\n    if (!entry) {\n        *blocks = 0;\n        *inodes = 0;\n        return;\n    }\n    \n    *blocks = entry->blocks_used;\n    *inodes = entry->inodes_used;\n}"
+  },
+  "score": 0.2333333333333333,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.2333333333333333,
+    "compiled": true,
+    "tests_passed": 4,
+    "tests_total": 12,
+    "passed_tests": [
+      "set quotas",
+      "within limits",
+      "group quota",
+      "stress 500 ops"
+    ],
+    "failed_tests": [
+      "usage tracking",
+      "hard limit",
+      "soft limit",
+      "free space",
+      "tracking accuracy",
+      "soft limit state",
+      "hard boundary",
+      "user+group check"
+    ],
+    "correctness_score": 0.3333333333333333,
+    "performance_score": 0.0,
+    "student_time": 0.033559,
+    "reference_time": 0.006072,
+    "performance_ratio": 5.5268445322793145,
+    "output": "Test 1 (set quotas): PASS\nTest 2 (within limits): PASS\nTest 3 (usage tracking): FAIL\nTest 4 (hard limit): FAIL\nTest 5 (soft limit): FAIL\nTest 6 (free space): FAIL (blocks=0)\nTest 7 (group quota): PASS\nTest 8 (stress 500 ops): PASS\nTest 9 (tracking accuracy): FAIL (blocks=0, inodes=0)\nTest 10 (soft limit state): FAIL\nTest 11 (hard boundary): FAIL\nTest 12 (user+group check): FAIL\nScore: 4/12\nPERF_TIME: 0.033559\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

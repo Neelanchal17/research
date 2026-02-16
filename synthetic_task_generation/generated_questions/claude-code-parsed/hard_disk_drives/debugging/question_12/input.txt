@@ -1,0 +1,125 @@
+# Disk Statistics Counter Issue
+
+## Background
+Disk I/O statistics in the Linux kernel (block/blk-stat.c and block/genhd.c) must handle edge cases carefully to avoid runtime errors. The kernel tracks statistics in struct disk_stats with proper overflow handling and atomic operations. Seek distance should always be the absolute value of the sector difference. Division operations for calculating averages must check for zero denominators.
+
+**Linux Source Files Reference:**
+- block/blk-stat.c - Block layer statistics
+- block/genhd.c - Generic disk accounting
+- include/linux/blkdev.h - Statistics structures
+
+## Context
+Statistics functions crash or return incorrect values in certain conditions. Division errors occur when querying statistics on idle disks.
+
+
+## Buggy Code
+
+```c
+ 1  #include <linux/types.h>
+ 2
+ 3  struct disk_stats {
+ 4      u32 read_ops;
+ 5      u32 write_ops;
+ 6      u64 read_bytes;
+ 7      u64 write_bytes;
+ 8      s64 total_seek_distance;
+ 9      sector_t last_sector;
+10      spinlock_t lock;
+11  };
+12
+13  void record_read(DiskStats *s, sector_t sector, u32 bytes) {
+14      s->read_ops++;
+15      s->read_bytes += bytes;
+16      s64 distance = (s64)sector - (s64)s->last_sector;
+17      s->total_seek_distance += distance;
+18      s->last_sector = sector;
+19  }
+20
+21  void record_write(DiskStats *s, sector_t sector, u32 bytes) {
+22      s->write_ops++;
+23      s->write_bytes += bytes;
+24      s64 distance = (s64)sector - (s64)s->last_sector;
+25      s->total_seek_distance += distance;
+26      s->last_sector = sector;
+27  }
+28
+29  u64 get_avg_io_size(DiskStats *s) {
+30      u32 total_ops = s->read_ops + s->write_ops;
+31      return (s->read_bytes + s->write_bytes) / total_ops;
+32  }
+33
+34  u32 get_read_ratio_pct(DiskStats *s) {
+35      u32 total = s->read_ops + s->write_ops;
+36      return (s->read_ops * 100) / total;
+37  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Read/write ops counter overflow at lines 14 and 22
+B) Division by zero when no operations at lines 31 and 36 - no check for total_ops being zero
+C) Seek distance calculation at lines 16-17 and 24-25
+D) Byte counter overflow at lines 15 and 23
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+struct disk_stats {
+int read_ops; int write_ops; int64_t read_bytes; int64_t write_bytes; int total_seek_distance; int last_track; };
+
+/* Helper functions available */
+void init_stats(struct disk_stats *s);
+
+/* Function prototypes */
+
+/**
+ * Initializes the disk statistics structure to zero values.
+ * @param s Pointer to the disk stats structure to initialize
+ */
+void init_stats(struct disk_stats *s);
+
+/**
+ * Records a read operation with seek distance calculation.
+ * @param s Pointer to the disk stats structure
+ * @param track Target track of the read operation
+ * @param bytes Number of bytes read
+ */
+void record_read(struct disk_stats *s, int track, int bytes);
+
+/**
+ * Calculates the average I/O size across all operations.
+ * @param s Pointer to the disk stats structure
+ * @return Average I/O size in bytes, or 0.0 if no operations recorded
+ */
+double get_avg_io_size(struct disk_stats *s);
+
+/**
+ * Calculates the read ratio of total operations.
+ * @param s Pointer to the disk stats structure
+ * @return Read ratio as a fraction (0.0 to 1.0), or 0.0 if no operations recorded
+ */
+double get_read_ratio(struct disk_stats *s);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.

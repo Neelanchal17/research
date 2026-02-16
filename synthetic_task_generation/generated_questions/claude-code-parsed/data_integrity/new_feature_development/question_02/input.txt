@@ -1,0 +1,158 @@
+# New Feature Development Question 2: Self-Healing Storage for btrfs
+
+## Background
+Modern storage systems require comprehensive data integrity protection against various forms of corruption. The Linux kernel's btrfs filesystem (fs/btrfs/) implements self-healing capabilities through its RAID support and copy-on-write design. When corruption is detected during a read, btrfs can automatically repair it using redundant copies from other mirrors. This is implemented in fs/btrfs/raid56.c and fs/btrfs/scrub.c.
+
+## Linux Source Files Reference
+- fs/btrfs/scrub.c - Scrub and repair implementation
+- fs/btrfs/raid56.c - RAID5/6 with repair capability
+- fs/btrfs/volumes.c - Multi-device management
+
+## Feature Request
+Design a self-healing storage system that automatically detects and repairs corrupted data.
+
+## Requirements
+- Automatic corruption detection
+- Transparent repair from redundant copies
+- Notification of unrepairable errors
+- Audit trail of repairs
+
+## Expected Design
+```c
+/* Kernel-compatible self-healing storage design */
+#include <linux/list.h>
+#include <linux/workqueue.h>
+
+#define HEAL_LOG_SIZE 1024
+
+enum heal_result {
+    HEAL_SUCCESS,
+    HEAL_NO_REPLICA,
+    HEAL_ALL_CORRUPTED,
+    HEAL_WRITE_FAILED,
+};
+
+struct heal_log_entry {
+    struct list_head list;
+    u64 block_id;
+    unsigned long timestamp_jiffies;
+    enum heal_result result;
+    int source_replica;  /* Which replica provided good data */
+};
+
+struct self_healing_ctx {
+    struct btrfs_fs_info *fs_info;
+    struct block_device *primary;
+    struct block_device **replicas;
+    int num_replicas;
+
+    /* Repair logging */
+    struct list_head heal_log;
+    spinlock_t log_lock;
+    atomic_t heal_count;
+    atomic_t fail_count;
+
+    /* Async repair workqueue */
+    struct workqueue_struct *heal_wq;
+};
+
+/*
+ * healing_read - Read with automatic corruption repair
+ * @ctx: self-healing context
+ * @block_id: block to read
+ * @buffer: output buffer
+ * @len: buffer length
+ *
+ * Return: 0 on success (data read successfully, possibly after automatic repair
+ *         from a replica). -1 if unrecoverable (all copies corrupted or repair
+ *         write failed).
+ */
+static int healing_read(struct self_healing_ctx *ctx,
+                         u64 block_id, void *buffer, size_t len)
+{
+    u32 stored_cs, computed_cs;
+    int i, ret;
+
+    /* Try primary first */
+    ret = read_block_with_checksum(ctx->primary, block_id, buffer, len,
+                                    &stored_cs);
+    if (ret == 0) {
+        computed_cs = crc32(0, buffer, len);
+        if (computed_cs == stored_cs)
+            return 0;  /* Primary is good */
+    }
+
+    /* Primary corrupted - try replicas */
+    pr_warn("btrfs: block %llu corrupted on primary, attempting heal\n",
+            block_id);
+
+    for (i = 0; i < ctx->num_replicas; i++) {
+        ret = read_block_with_checksum(ctx->replicas[i], block_id,
+                                        buffer, len, &stored_cs);
+        if (ret != 0)
+            continue;
+
+        computed_cs = crc32(0, buffer, len);
+        if (computed_cs == stored_cs) {
+            /* Found good copy - repair primary */
+            ret = repair_primary(ctx, block_id, buffer, len);
+            log_heal_event(ctx, block_id,
+                           ret == 0 ? HEAL_SUCCESS : HEAL_WRITE_FAILED, i);
+            return ret == 0 ? 0 : -1;
+        }
+    }
+
+    /* All copies corrupted */
+    log_heal_event(ctx, block_id, HEAL_ALL_CORRUPTED, -1);
+    atomic_inc(&ctx->fail_count);
+    pr_err("btrfs: block %llu unrecoverable - all copies corrupted\n",
+           block_id);
+
+    return -1;
+}
+
+static void log_heal_event(struct self_healing_ctx *ctx,
+                            u64 block_id, enum heal_result result,
+                            int source_replica)
+{
+    struct heal_log_entry *entry;
+
+    entry = kmalloc(sizeof(*entry), GFP_ATOMIC);
+    if (!entry)
+        return;
+
+    entry->block_id = block_id;
+    entry->timestamp_jiffies = jiffies;
+    entry->result = result;
+    entry->source_replica = source_replica;
+
+    spin_lock(&ctx->log_lock);
+    list_add_tail(&entry->list, &ctx->heal_log);
+    spin_unlock(&ctx->log_lock);
+
+    if (result == HEAL_SUCCESS)
+        atomic_inc(&ctx->heal_count);
+}
+```
+
+## Linux Source Files to Modify
+- fs/btrfs/scrub.c (integrate self_healing_ctx)
+- fs/btrfs/disk-io.c (call healing_read on checksum failures)
+
+## Evaluation Criteria
+- Complete healing workflow (30%)
+- Replica management (25%)
+- Error escalation (25%)
+- Logging/audit (20%)
+
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

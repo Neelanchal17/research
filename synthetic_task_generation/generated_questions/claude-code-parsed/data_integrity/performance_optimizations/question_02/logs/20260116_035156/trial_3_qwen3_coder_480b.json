@@ -1,0 +1,34 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-16T04:04:37.624117",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260116_035156",
+  "question_path": "data_integrity/performance_optimizations/question_02",
+  "input_tokens": 759,
+  "output_tokens": 1749,
+  "total_tokens": 2508,
+  "prompt_length": 3098,
+  "llm_response": {
+    "code": "#include <stdio.h>\\n#include <stdlib.h>\\n#include <string.h>\\n#include <stdbool.h>\\n#include <stdint.h>\\n#include <errno.h>\\n\\n#define MAX_DEVICES 24\\n\\nstruct btrfs_device {\\n    int id;\\n    char name[32];\\n};\\n\\nstruct btrfs_fs_info {\\n    int dummy;\\n};\\n\\nstruct list_head {\\n    struct list_head *next, *prev;\\n};\\n\\nstatic inline void INIT_LIST_HEAD(struct list_head *list)\\n{\\n    list->next = list;\\n    list->prev = list;\\n}\\n\\nstatic inline int list_empty(const struct list_head *head)\\n{\\n    return head->next == head;\\n}\\n\\nstatic inline void list_add_tail(struct list_head *new, struct list_head *head)\\n{\\n    struct list_head *prev = head->prev;\\n    prev->next = new;\\n    new->prev = prev;\\n    new->next = head;\\n    head->prev = new;\\n}\\n\\nstatic inline void list_del(struct list_head *entry)\\n{\\n    struct list_head *prev = entry->prev;\\n    struct list_head *next = entry->next;\\n    prev->next = next;\\n    next->prev = prev;\\n}\\n\\n#define container_of(ptr, type, member) ({          \\\n    void *__mptr = (void *)(ptr);                    \\\n    ((type *)(__mptr - offsetof(type, member)));})\\n\\n#define offsetof(TYPE, MEMBER) ((size_t) &((TYPE *)0)->MEMBER)\\n\\n#define list_entry(ptr, type, member) \\n    container_of(ptr, type, member)\\n\\nstruct scrub_work {\\n    struct list_head list;\\n    struct btrfs_device *dev;\\n    struct parallel_scrub_ctx *ctx;\\n    void (*work_func)(struct scrub_work *work);\\n};\\n\\nstruct workqueue_struct {\\n    int dummy;\\n};\\n\\nstruct parallel_scrub_ctx {\\n    struct btrfs_fs_info *fs_info;\\n    struct workqueue_struct *scrub_wq;\\n    int active_workers;\\n    int max_parallel;\\n    struct list_head disk_list;\\n    int device_error_count[MAX_DEVICES];\\n    unsigned long device_last_error_jiffies[MAX_DEVICES];\\n    struct btrfs_device *devices[MAX_DEVICES];\\n    int num_devices;\\n};\\n\\nstatic int compare_error_count(void *priv, struct list_head *a, struct list_head *b)\\n{\\n    struct scrub_work *work_a = list_entry(a, struct scrub_work, list);\\n    struct scrub_work *work_b = list_entry(b, struct scrub_work, list);\\n    struct parallel_scrub_ctx *ctx = work_a->ctx;\\n    int idx_a = -1, idx_b = -1;\\n    \\n    for (int i = 0; i < ctx->num_devices; i++) {\\n        if (ctx->devices[i] == work_a->dev) idx_a = i;\\n        if (ctx->devices[i] == work_b->dev) idx_b = i;\\n    }\\n    \\n    if (idx_a == -1 || idx_b == -1) return 0;\\n    \\n    int error_a = ctx->device_error_count[idx_a];\\n    int error_b = ctx->device_error_count[idx_b];\\n    \\n    return error_b - error_a;\\n}\\n\\nvoid list_sort(void *priv, struct list_head *head,\\n        int (*cmp)(void *priv, struct list_head *a, struct list_head *b))\\n{\\n    struct list_head *p, *q, *temp;\\n    int swapped;\\n    \\n    if (list_empty(head) || list_empty(head->next))\\n        return;\\n\\n    do {\\n        swapped = 0;\\n        p = head->next;\\n        while (p->next != head) {\\n            q = p->next;\\n            if (cmp(priv, p, q) > 0) {\\n                temp = p->prev;\\n                temp->next = q;\\n                p->next = q->next;\\n                p->prev = q;\\n                q->next = p;\\n                q->prev = temp;\\n                p->next->prev = p;\\n                p = q;\\n                swapped = 1;\\n            }\\n            p = p->next;\\n        }\\n    } while (swapped);\\n}\\n\\nstatic long ktime_get_real_seconds(void)\\n{\\n    return 0;\\n}\\n\\nstruct tm {\\n    int tm_sec;\\n    int tm_min;\\n    int tm_hour;\\n    int tm_mday;\\n    int tm_mon;\\n    int tm_year;\\n    int tm_wday;\\n    int tm_yday;\\n    int tm_isdst;\\n};\\n\\nvoid time64_to_tm(long tim, int nsec, struct tm *tm)\\n{\\n    tm->tm_hour = (tim % 86400) / 3600;\\n}\\n\\nstatic int get_current_parallelism(struct parallel_scrub_ctx *ctx)\\n{\\n    struct tm tm;\\n    time64_to_tm(ktime_get_real_seconds(), 0, &tm);\\n\\n    if (tm.tm_hour >= 8 && tm.tm_hour < 18)\\n        return ctx->max_parallel / 2;\\n    return ctx->max_parallel;\\n}\\n\\nstatic void prioritize_disks(struct parallel_scrub_ctx *ctx)\\n{\\n    list_sort(NULL, &ctx->disk_list, compare_error_count);\\n}\\n\\nvoid initialize_parallel_scrub_ctx(struct parallel_scrub_ctx *ctx, struct btrfs_fs_info *fs_info)\\n{\\n    ctx->fs_info = fs_info;\\n    ctx->scrub_wq = NULL;\\n    ctx->active_workers = 0;\\n    ctx->max_parallel = 8;\\n    INIT_LIST_HEAD(&ctx->disk_list);\\n    memset(ctx->device_error_count, 0, sizeof(ctx->device_error_count));\\n    memset(ctx->device_last_error_jiffies, 0, sizeof(ctx->device_last_error_jiffies));\\n    memset(ctx->devices, 0, sizeof(ctx->devices));\\n    ctx->num_devices = 0;\\n}\\n\\nvoid add_device_to_scrub_ctx(struct parallel_scrub_ctx *ctx, struct btrfs_device *dev, int error_count)\\n{\\n    if (ctx->num_devices >= MAX_DEVICES)\\n        return;\\n        \\n    ctx->devices[ctx->num_devices] = dev;\\n    ctx->device_error_count[ctx->num_devices] = error_count;\\n    ctx->device_last_error_jiffies[ctx->num_devices] = 0;\\n    ctx->num_devices++;\\n    \\n    struct scrub_work *work = malloc(sizeof(*work));\\n    if (!work) return;\\n    \\n    work->dev = dev;\\n    work->ctx = ctx;\\n    INIT_LIST_HEAD(&work->list);\\n    list_add_tail(&work->list, &ctx->disk_list);\\n}\\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "parallelization_covered": true,
+    "throttling_covered": false,
+    "calculation_covered": true,
+    "parallelization_keywords_found": [
+      "parallel",
+      "max_parallel",
+      "worker"
+    ],
+    "throttling_keywords_found": [],
+    "calculation_keywords_found": [
+      "priorit",
+      "error"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

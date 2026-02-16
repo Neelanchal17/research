@@ -1,0 +1,35 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-13T01:52:10.032065",
+  "model": "sglang-deepseek-v3.2",
+  "question_path": "data_integrity/basic_implementation/question_07",
+  "input_tokens": 1776,
+  "output_tokens": 1185,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define MAX_REPLICAS 5\n#define QUORUM_SIZE(n) ((n) / 2 + 1)\n\ntypedef struct {\n    int node_id;\n    uint32_t checksum;\n    bool valid;\n} replica_response;\n\ntypedef struct {\n    uint64_t object_id;\n    replica_response responses[MAX_REPLICAS];\n    int num_replicas;\n    int responses_received;\n    bool done;\n} consensus_request;\n\ntypedef struct {\n    int num_nodes;\n    int quorum_size;\n    uint64_t consensus_failures;\n} distributed_integrity;\n\nstatic int di_init(distributed_integrity *di, int num_nodes) {\n    if (num_nodes > MAX_REPLICAS || num_nodes <= 0) {\n        return -EINVAL;\n    }\n    di->num_nodes = num_nodes;\n    di->quorum_size = QUORUM_SIZE(num_nodes);\n    di->consensus_failures = 0;\n    return 0;\n}\n\nstatic int di_gather_checksums(distributed_integrity *di, consensus_request *req) {\n    req->responses_received = 0;\n    req->done = false;\n    \n    for (int i = 0; i < req->num_replicas; i++) {\n        req->responses[i].valid = true;\n        req->responses[i].node_id = i;\n        req->responses_received++;\n    }\n    \n    req->done = true;\n    return 0;\n}\n\nstatic int di_find_consensus(consensus_request *req, uint32_t *majority_cs) {\n    uint32_t checksums[MAX_REPLICAS];\n    int counts[MAX_REPLICAS] = {0};\n    int unique = 0;\n    int best_count = 0;\n    int best_idx = 0;\n    \n    for (int i = 0; i < req->num_replicas; i++) {\n        if (!req->responses[i].valid) {\n            continue;\n        }\n        \n        int found = 0;\n        for (int j = 0; j < unique; j++) {\n            if (checksums[j] == req->responses[i].checksum) {\n                counts[j]++;\n                found = 1;\n                break;\n            }\n        }\n        \n        if (!found) {\n            checksums[unique] = req->responses[i].checksum;\n            counts[unique] = 1;\n            unique++;\n        }\n    }\n    \n    for (int i = 0; i < unique; i++) {\n        if (counts[i] > best_count) {\n            best_count = counts[i];\n            best_idx = i;\n        }\n    }\n    \n    if (unique > 0) {\n        *majority_cs = checksums[best_idx];\n    } else {\n        *majority_cs = 0;\n        best_count = 0;\n    }\n    \n    return best_count;\n}\n\nstatic int di_read_with_consensus(distributed_integrity *di,\n                                   uint64_t object_id, void *buffer, size_t len) {\n    consensus_request *req = (consensus_request *)malloc(sizeof(consensus_request));\n    if (!req) {\n        return -ENOMEM;\n    }\n    \n    req->object_id = object_id;\n    req->num_replicas = di->num_nodes;\n    \n    for (int i = 0; i < req->num_replicas; i++) {\n        req->responses[i].checksum = (uint32_t)(object_id + i);\n        req->responses[i].valid = true;\n        req->responses[i].node_id = i;\n    }\n    \n    int ret = di_gather_checksums(di, req);\n    if (ret != 0) {\n        free(req);\n        return ret;\n    }\n    \n    uint32_t majority_cs;\n    int consensus_count = di_find_consensus(req, &majority_cs);\n    \n    if (consensus_count < di->quorum_size) {\n        di->consensus_failures++;\n        free(req);\n        return -EIO;\n    }\n    \n    int read_success = 0;\n    for (int i = 0; i < req->num_replicas; i++) {\n        if (req->responses[i].checksum == majority_cs) {\n            read_success = 1;\n            break;\n        }\n    }\n    \n    free(req);\n    return read_success ? 0 : -EIO;\n}"
+  },
+  "score": 0.35,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.35,
+    "consensus_covered": true,
+    "conflict_covered": false,
+    "byzantine_covered": false,
+    "repair_covered": false,
+    "consensus_keywords_found": [
+      "consensus",
+      "quorum",
+      "majority",
+      "replicas",
+      "nodes",
+      "distributed",
+      "gather"
+    ],
+    "conflict_keywords_found": [],
+    "byzantine_keywords_found": [],
+    "repair_keywords_found": []
+  },
+  "error": null,
+  "prompt_length": 6426,
+  "total_tokens": 2961
+}

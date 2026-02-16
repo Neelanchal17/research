@@ -1,0 +1,27 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T23:01:10.831671",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "fast_file_system/debugging/question_10",
+  "input_tokens": 1004,
+  "output_tokens": 1669,
+  "total_tokens": 2673,
+  "prompt_length": 3616,
+  "llm_response": {
+    "answer": "The bug is the wrong conversion from a local block number to a global block number. In **ext2_alloc_block_global** the global block is computed as `local_block + bg` (line\u202f14). The block\u2011group index `bg` must be multiplied by the number of blocks per group, i.e. `bg * EXT2_BLOCKS_PER_GROUP`. Using only `bg` makes the global address far too small, causing the allocator to write to the wrong location and eventually run out of space despite free blocks being available. The fix is to change line\u202f14 to `u32 global_block = local_block + bg * EXT2_BLOCKS_PER_GROUP;`.",
+    "code": "/*\n * Preallocation pool handling\n *\n * The pool stores a list of preallocated ranges. Each range is described by a\n * struct prealloc that holds the start address, the total length of the range\n * and how many blocks of that range have already been handed out (used).\n *\n * The three functions provide a minimal interface used by the tests:\n *   - prealloc_reserve(): add a new range to the pool.\n *   - prealloc_release(): remove a range from the pool.\n *   - prealloc_get_block(): obtain the next free block from a specific range\n *                           (identified by its start address) and advance the\n *                           used counter.\n *\n * The implementation is intentionally simple and works with the linear\n * storage used by the harness. It dynamically grows the entries array when the\n * capacity is exceeded.\n */\n\n#include <stddef.h>\n#include <errno.h>\n#include <limits.h>\n\nint prealloc_reserve(struct prealloc_pool *pool, uint64_t start, uint32_t length)\n{\n    if (!pool || length == 0)\n        return -EINVAL;\n\n    /* Check for an existing entry with the same start address \u2013 duplicate\n     * reservations are not allowed.\n     */\n    for (int i = 0; i < pool->count; ++i) {\n        if (pool->entries[i].start == start)\n            return -EEXIST;\n    }\n\n    /* Grow the array if necessary */\n    if (pool->count >= pool->capacity) {\n        int new_cap = pool->capacity ? pool->capacity * 2 : 4;\n        struct prealloc *new_buf = realloc(pool->entries, new_cap * sizeof(*new_buf));\n        if (!new_buf)\n            return -ENOMEM;\n        pool->entries = new_buf;\n        pool->capacity = new_cap;\n    }\n\n    /* Insert the new entry \u2013 we keep the list unordered because ordering is not\n     * required for the test harness.\n     */\n    pool->entries[pool->count].start  = start;\n    pool->entries[pool->count].length = length;\n    pool->entries[pool->count].used   = 0;\n    pool->count++;\n    return 0;\n}\n\nint prealloc_release(struct prealloc_pool *pool, uint64_t start)\n{\n    if (!pool)\n        return -EINVAL;\n\n    for (int i = 0; i < pool->count; ++i) {\n        if (pool->entries[i].start == start) {\n            /* Remove the entry by moving the last one into its slot */\n            pool->entries[i] = pool->entries[pool->count - 1];\n            pool->count--;\n            return 0;\n        }\n    }\n    return -ENOENT;   /* No such reservation */\n}\n\nuint64_t prealloc_get_block(struct prealloc_pool *pool, uint64_t start)\n{\n    const uint64_t INVALID = UINT64_MAX;\n    if (!pool)\n        return INVALID;\n\n    for (int i = 0; i < pool->count; ++i) {\n        struct prealloc *p = &pool->entries[i];\n        if (p->start == start) {\n            if (p->used >= p->length)\n                return INVALID;   /* All blocks in this range are used */\n            uint64_t blk = p->start + p->used;\n            p->used++;\n            return blk;\n        }\n    }\n    return INVALID;   /* No matching reservation */\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "mcq_correct": false,
+    "code_compiled": true,
+    "tests_passed": 4,
+    "tests_total": 4,
+    "output": "Test 1 (reserve): PASS\nTest 2 (use): PASS\nTest 3 (release): PASS\nTest 4 (multiple): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

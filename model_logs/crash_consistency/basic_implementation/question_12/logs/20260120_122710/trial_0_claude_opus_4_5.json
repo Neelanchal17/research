@@ -1,0 +1,24 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-20T12:28:49.615212",
+  "model": "claude-opus-4.5",
+  "run_timestamp": "20260120_122710",
+  "question_path": "crash_consistency/basic_implementation/question_12",
+  "input_tokens": 0,
+  "output_tokens": 0,
+  "total_tokens": 0,
+  "llm_response": {
+    "code": "\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/**\n * Initializes the crash injector with backing storage.\n */\nvoid crash_injector_init(CrashInjector *ci, MockStorage *storage) {\n    ci->storage = storage;\n    ci->crash_op = OP_WRITE;\n    ci->crash_count = -1;  /* No crash point set by default */\n    ci->crashed = false;\n    \n    /* Initialize operation counters */\n    for (int i = 0; i < 3; i++) {\n        ci->op_counters[i] = 0;\n    }\n    \n    /* Clear pending writes */\n    for (int i = 0; i < MAX_BLOCKS; i++) {\n        ci->has_pending[i] = false;\n        memset(ci->pending[i], 0, BLOCK_SIZE);\n    }\n}\n\n/**\n * Resets the crash injector state for a new test scenario.\n */\nvoid crash_injector_reset(CrashInjector *ci) {\n    ci->crash_op = OP_WRITE;\n    ci->crash_count = -1;\n    ci->crashed = false;\n    \n    /* Reset operation counters */\n    for (int i = 0; i < 3; i++) {\n        ci->op_counters[i] = 0;\n    }\n    \n    /* Clear pending writes */\n    for (int i = 0; i < MAX_BLOCKS; i++) {\n        ci->has_pending[i] = false;\n        memset(ci->pending[i], 0, BLOCK_SIZE);\n    }\n}\n\n/**\n * Configures when a crash should be injected during I/O operations.\n */\nvoid crash_injector_set_crash_point(CrashInjector *ci, OpType op, int count) {\n    ci->crash_op = op;\n    ci->crash_count = count;\n}\n\n/**\n * Checks if a crash has been triggered by any operation.\n */\nbool crash_injector_has_crashed(CrashInjector *ci) {\n    return ci->crashed;\n}\n\n/**\n * Helper function to check if crash should be triggered and trigger it if needed.\n * Returns true if crash was triggered (operation should fail).\n */\nstatic bool check_and_trigger_crash(CrashInjector *ci, OpType op) {\n    if (ci->crashed) {\n        return true;  /* Already crashed */\n    }\n    \n    /* Increment counter for this operation type */\n    ci->op_counters[op]++;\n    \n    /* Check if this operation should trigger a crash */\n    if (ci->crash_op == op && ci->op_counters[op] >= ci->crash_count && ci->crash_count >= 0) {\n        ci->crashed = true;\n        return true;\n    }\n    \n    return false;\n}\n\n/**\n * Writes data to a block, buffering in pending state until sync.\n */\nbool crash_injector_write(CrashInjector *ci, int block_id, const uint8_t *data) {\n    /* Check bounds */\n    if (block_id < 0 || block_id >= MAX_BLOCKS) {\n        return false;\n    }\n    \n    /* Check if already crashed */\n    if (ci->crashed) {\n        return false;\n    }\n    \n    /* Check if this write triggers a crash */\n    if (check_and_trigger_crash(ci, OP_WRITE)) {\n        return false;\n    }\n    \n    /* Buffer the write in pending state */\n    memcpy(ci->pending[block_id], data, BLOCK_SIZE);\n    ci->has_pending[block_id] = true;\n    \n    return true;\n}\n\n/**\n * Syncs pending writes to stable storage, making them durable.\n */\nbool crash_injector_sync(CrashInjector *ci) {\n    /* Check if already crashed */\n    if (ci->crashed) {\n        return false;\n    }\n    \n    /* Check if this sync triggers a crash */\n    if (check_and_trigger_crash(ci, OP_SYNC)) {\n        /* Crash before sync completes - pending writes are lost */\n        return false;\n    }\n    \n    /* Flush all pending writes to stable storage */\n    for (int i = 0; i < MAX_BLOCKS; i++) {\n        if (ci->has_pending[i]) {\n            memcpy(ci->storage->blocks[i], ci->pending[i], BLOCK_SIZE);\n            ci->storage->valid[i] = true;\n            ci->has_pending[i] = false;\n        }\n    }\n    \n    return true;\n}\n\n/**\n * Retrieves the persisted data for a block from stable storage.\n */\nbool crash_injector_get_persisted(CrashInjector *ci, int block_id, uint8_t *out) {\n    /* Check bounds */\n    if (block_id < 0 || block_id >= MAX_BLOCKS) {\n        return false;\n    }\n    \n    /* Check if block exists in persisted storage */\n    if (!ci->storage->valid[block_id]) {\n        return false;\n    }\n    \n    /* Copy data to output buffer */\n    memcpy(out, ci->storage->blocks[block_id], BLOCK_SIZE);\n    \n    return true;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 4,
+    "total": 4,
+    "compiled": true,
+    "output": "Test 1: Crash after N writes... PASS\nTest 2: Check persisted... PASS\nTest 3: Reset... PASS\nTest 4: Crash on sync... PASS\n\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

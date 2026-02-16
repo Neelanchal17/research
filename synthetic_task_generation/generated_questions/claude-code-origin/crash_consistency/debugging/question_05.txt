@@ -1,0 +1,124 @@
+## Task: Data Block Written After Metadata
+**Language:** C
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** Ordered Journaling, Crash Consistency
+
+**Buggy Code:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+
+#define BLOCK_SIZE 4096
+
+typedef struct {
+    int size;
+    int blocks[10];
+    int num_blocks;
+} Inode;
+
+typedef struct {
+    void *journal;
+    void *block_bitmap;
+} FS;
+
+int alloc_block(FS *fs);
+void journal_write_metadata(void *journal, void *metadata);
+void journal_commit(void *journal);
+void checkpoint_metadata(FS *fs);
+void write_block(int block, void *data);
+
+// Line 1: Ordered (metadata) journaling mode
+int append_to_file(FS *fs, Inode *inode, void *data) {  // Line 2
+    int new_block = alloc_block(fs);  // Line 3
+    inode->size += BLOCK_SIZE;  // Line 4
+    inode->blocks[inode->num_blocks++] = new_block;  // Line 5
+
+    // Line 6: Journal and checkpoint metadata first
+    journal_write_metadata(fs->journal, inode);  // Line 7
+    journal_write_metadata(fs->journal, fs->block_bitmap);  // Line 8
+    journal_commit(fs->journal);  // Line 9
+    checkpoint_metadata(fs);  // Line 10
+
+    // Line 11: Write data block AFTER metadata is committed
+    write_block(new_block, data);  // Line 12: BUG - Wrong order!
+
+    return 0;  // Line 13
+}
+```
+
+**Part 1 - LINE_IDENTIFICATION:**
+
+What crash consistency problem can occur with this code?
+A) The journal will become corrupted
+B) The block bitmap will be inconsistent
+C) The inode may point to garbage/old data after a crash
+D) The file size will be incorrect
+
+**Expected Answer:** C
+
+**Part 2 - FIX_IMPLEMENTATION:**
+
+Implement the corrected ordered journaling with proper write ordering:
+
+```c
+__STUDENT_CODE__
+```
+
+**Test Harness:**
+
+```c
+#include <stdio.h>
+
+int data_write_order = 0;
+int metadata_commit_order = 0;
+int order_counter = 0;
+
+int alloc_block(FS *fs) { return 100; }
+void journal_write_metadata(void *j, void *m) {}
+void journal_commit(void *j) { metadata_commit_order = ++order_counter; }
+void checkpoint_metadata(FS *fs) {}
+void write_block(int b, void *d) { data_write_order = ++order_counter; }
+void flush_data(void) {}
+
+int main() {
+    int passed = 0, total = 3;
+
+    printf("Test 1: Data written before metadata commit... ");
+    {
+        order_counter = 0; data_write_order = 0; metadata_commit_order = 0;
+        FS fs = {0};
+        Inode inode = {0};
+        append_to_file(&fs, &inode, (void*)"data");
+        if (data_write_order < metadata_commit_order) { printf("PASS\n"); passed++; }
+        else printf("FAIL (data=%d, metadata=%d)\n", data_write_order, metadata_commit_order);
+    }
+
+    printf("Test 2: Inode updated... ");
+    {
+        FS fs = {0};
+        Inode inode = {0};
+        append_to_file(&fs, &inode, (void*)"data");
+        if (inode.num_blocks == 1 && inode.size == BLOCK_SIZE) { printf("PASS\n"); passed++; }
+        else printf("FAIL\n");
+    }
+
+    printf("Test 3: Block allocated... ");
+    {
+        FS fs = {0};
+        Inode inode = {0};
+        append_to_file(&fs, &inode, (void*)"data");
+        if (inode.blocks[0] == 100) { printf("PASS\n"); passed++; }
+        else printf("FAIL\n");
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Answer Derivation:**
+In ordered journaling, data blocks must be written BEFORE the metadata that references them. If metadata is committed first and a crash occurs before data is written, the inode points to garbage.
+
+**Scoring:** Total 3 points, Pass threshold 2/3 (67%)

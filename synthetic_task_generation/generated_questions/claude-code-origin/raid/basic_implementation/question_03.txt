@@ -1,0 +1,278 @@
+# Basic Implementation Question 3: RAID-1 Mirrored Write Operations
+**Type:** UNIT_TEST
+**Difficulty:** Easy
+**Topics:** RAID, RAID-1, Mirroring, Fault Tolerance
+**Language:** C
+
+**Problem Statement:**
+Implement a RAID-1 (mirroring) storage system. In RAID-1, data is duplicated across two or more disks. Every write must be performed to all mirrors, and reads can be served from any mirror. Implement the core mirrored write and read operations with failure handling.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#define MAX_MIRRORS 4
+#define MAX_BLOCKS 1000
+
+typedef struct {
+    int num_mirrors;
+    int disk_size;
+    uint8_t disks[MAX_MIRRORS][MAX_BLOCKS][64];  /* Simplified: 64-byte blocks */
+    bool disk_failed[MAX_MIRRORS];
+    bool block_written[MAX_MIRRORS][MAX_BLOCKS];
+} RAID1Mirror;
+
+typedef struct {
+    bool success;
+    int mirrors_written[MAX_MIRRORS];
+    int num_mirrors_written;
+} WriteResult;
+
+typedef struct {
+    int num_mirrors;
+    int failed_disks[MAX_MIRRORS];
+    int num_failed;
+    int healthy_disks[MAX_MIRRORS];
+    int num_healthy;
+} RAID1Status;
+
+/* Initialize RAID-1 with specified number of mirrors */
+void raid1_init(RAID1Mirror *raid, int num_mirrors, int disk_size);
+
+/* Write data to all mirrors
+ * Returns WriteResult with success status and list of mirrors written
+ */
+WriteResult raid1_write(RAID1Mirror *raid, int block_num, uint8_t *data, size_t len);
+
+/* Read data from a mirror
+ * preferred_mirror: specific mirror to read from (-1 for any available)
+ * Returns pointer to data or NULL if all mirrors failed
+ */
+uint8_t* raid1_read(RAID1Mirror *raid, int block_num, int preferred_mirror);
+
+/* Mark a disk as failed */
+void raid1_mark_disk_failed(RAID1Mirror *raid, int disk_num);
+
+/* Get status of all mirrors */
+RAID1Status raid1_get_status(RAID1Mirror *raid);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+
+#define MAX_MIRRORS 4
+#define MAX_BLOCKS 1000
+
+typedef struct {
+    int num_mirrors;
+    int disk_size;
+    uint8_t disks[MAX_MIRRORS][MAX_BLOCKS][64];
+    bool disk_failed[MAX_MIRRORS];
+    bool block_written[MAX_MIRRORS][MAX_BLOCKS];
+} RAID1Mirror;
+
+typedef struct {
+    bool success;
+    int mirrors_written[MAX_MIRRORS];
+    int num_mirrors_written;
+} WriteResult;
+
+typedef struct {
+    int num_mirrors;
+    int failed_disks[MAX_MIRRORS];
+    int num_failed;
+    int healthy_disks[MAX_MIRRORS];
+    int num_healthy;
+} RAID1Status;
+
+/* Student implementation */
+__STUDENT_CODE__
+
+int main() {
+    RAID1Mirror raid;
+    int passed = 0;
+    
+    /* Test 1: Write to both mirrors */
+    raid1_init(&raid, 2, 100);
+    uint8_t test_data[] = "test data";
+    WriteResult result = raid1_write(&raid, 0, test_data, sizeof(test_data));
+    if (result.success && result.num_mirrors_written == 2) {
+        printf("Test 1 (write to both mirrors): PASS
+");
+        passed++;
+    } else {
+        printf("Test 1 (write to both mirrors): FAIL
+");
+    }
+    
+    /* Test 2: Read from mirror */
+    uint8_t *data = raid1_read(&raid, 0, -1);
+    if (data != NULL && memcmp(data, test_data, sizeof(test_data)) == 0) {
+        printf("Test 2 (read from mirror): PASS
+");
+        passed++;
+    } else {
+        printf("Test 2 (read from mirror): FAIL
+");
+    }
+    
+    /* Test 3: Write survives single disk failure */
+    raid1_mark_disk_failed(&raid, 0);
+    uint8_t new_data[] = "after failure";
+    result = raid1_write(&raid, 1, new_data, sizeof(new_data));
+    bool found_mirror_1 = false;
+    for (int i = 0; i < result.num_mirrors_written; i++) {
+        if (result.mirrors_written[i] == 1) found_mirror_1 = true;
+    }
+    if (result.success && found_mirror_1) {
+        printf("Test 3 (write after failure): PASS
+");
+        passed++;
+    } else {
+        printf("Test 3 (write after failure): FAIL
+");
+    }
+    
+    /* Test 4: Read from surviving mirror */
+    data = raid1_read(&raid, 1, -1);
+    if (data != NULL && memcmp(data, new_data, sizeof(new_data)) == 0) {
+        printf("Test 4 (read from surviving mirror): PASS
+");
+        passed++;
+    } else {
+        printf("Test 4 (read from surviving mirror): FAIL
+");
+    }
+    
+    /* Test 5: Read old data from surviving mirror */
+    data = raid1_read(&raid, 0, -1);
+    if (data != NULL && memcmp(data, test_data, sizeof(test_data)) == 0) {
+        printf("Test 5 (read old data): PASS
+");
+        passed++;
+    } else {
+        printf("Test 5 (read old data): FAIL
+");
+    }
+    
+    /* Test 6: Status reporting */
+    RAID1Status status = raid1_get_status(&raid);
+    bool disk0_failed = false, disk1_healthy = false;
+    for (int i = 0; i < status.num_failed; i++) {
+        if (status.failed_disks[i] == 0) disk0_failed = true;
+    }
+    for (int i = 0; i < status.num_healthy; i++) {
+        if (status.healthy_disks[i] == 1) disk1_healthy = true;
+    }
+    if (disk0_failed && disk1_healthy) {
+        printf("Test 6 (status reporting): PASS
+");
+        passed++;
+    } else {
+        printf("Test 6 (status reporting): FAIL
+");
+    }
+    
+    printf("Score: %d/6
+", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void raid1_init(RAID1Mirror *raid, int num_mirrors, int disk_size) {
+    raid->num_mirrors = num_mirrors;
+    raid->disk_size = disk_size;
+    memset(raid->disk_failed, 0, sizeof(raid->disk_failed));
+    memset(raid->block_written, 0, sizeof(raid->block_written));
+}
+
+WriteResult raid1_write(RAID1Mirror *raid, int block_num, uint8_t *data, size_t len) {
+    WriteResult result = {false, {0}, 0};
+    
+    if (block_num < 0 || block_num >= raid->disk_size || len > 64) {
+        return result;
+    }
+    
+    for (int i = 0; i < raid->num_mirrors; i++) {
+        if (!raid->disk_failed[i]) {
+            memcpy(raid->disks[i][block_num], data, len);
+            raid->block_written[i][block_num] = true;
+            result.mirrors_written[result.num_mirrors_written++] = i;
+        }
+    }
+    
+    result.success = result.num_mirrors_written > 0;
+    return result;
+}
+
+uint8_t* raid1_read(RAID1Mirror *raid, int block_num, int preferred_mirror) {
+    if (block_num < 0 || block_num >= raid->disk_size) {
+        return NULL;
+    }
+    
+    /* Try preferred mirror first */
+    if (preferred_mirror >= 0 && preferred_mirror < raid->num_mirrors &&
+        !raid->disk_failed[preferred_mirror] &&
+        raid->block_written[preferred_mirror][block_num]) {
+        return raid->disks[preferred_mirror][block_num];
+    }
+    
+    /* Try other mirrors */
+    for (int i = 0; i < raid->num_mirrors; i++) {
+        if (!raid->disk_failed[i] && raid->block_written[i][block_num]) {
+            return raid->disks[i][block_num];
+        }
+    }
+    
+    return NULL;
+}
+
+void raid1_mark_disk_failed(RAID1Mirror *raid, int disk_num) {
+    if (disk_num >= 0 && disk_num < raid->num_mirrors) {
+        raid->disk_failed[disk_num] = true;
+    }
+}
+
+RAID1Status raid1_get_status(RAID1Mirror *raid) {
+    RAID1Status status = {raid->num_mirrors, {0}, 0, {0}, 0};
+    
+    for (int i = 0; i < raid->num_mirrors; i++) {
+        if (raid->disk_failed[i]) {
+            status.failed_disks[status.num_failed++] = i;
+        } else {
+            status.healthy_disks[status.num_healthy++] = i;
+        }
+    }
+    
+    return status;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 5/6 (83%)
+
+**Answer Derivation:**
+RAID-1 mirroring implementation requires:
+1. Maintaining identical copies of data on all mirrors
+2. Writing to all non-failed mirrors on every write
+3. Reading from any available mirror (can implement load balancing)
+4. Handling disk failures gracefully by using remaining mirrors
+5. The write is successful as long as at least one mirror is written

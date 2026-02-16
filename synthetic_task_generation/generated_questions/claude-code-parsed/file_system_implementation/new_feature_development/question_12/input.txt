@@ -1,0 +1,144 @@
+# New Feature Development Question 12: Delayed Allocation (Linux Kernel Compatible)
+
+## Background
+Ext4's delayed allocation (delalloc) postpones block allocation until writeback time. This allows the multi-block allocator to see the full extent of writes and allocate contiguous blocks, improving sequential I/O. The `ext4_da_write_begin()` function reserves space without allocating. During writeback, `ext4_da_writepages()` triggers actual allocation via `ext4_map_blocks()`. This reduces fragmentation significantly.
+
+**Linux Source Files Reference:**
+- `fs/ext4/inode.c` - `ext4_da_write_begin()`, `ext4_da_write_end()`
+- `fs/ext4/page-io.c` - `ext4_da_writepages()`
+- `fs/ext4/mballoc.c` - Multi-block allocation
+
+## Task
+
+Implement delayed allocation that postpones block allocation until writeback.
+
+## Required Implementation
+
+You must implement the following functions in C using kernel-compatible types:
+
+```c
+#include <linux/types.h>
+
+#define EXT4_BLOCK_SIZE 512
+#define EXT4_MAX_PENDING 64
+
+/* Pending write entry */
+struct ext4_da_entry {
+    u32 file_id;
+    loff_t pos;           /* File offset */
+    u32 len;              /* Length in bytes */
+    u8 data[EXT4_BLOCK_SIZE];
+    bool valid;
+};
+
+struct ext4_da_state {
+    struct ext4_da_entry pending[EXT4_MAX_PENDING];
+    u32 pending_count;
+    u64 reserved_blocks;  /* Blocks reserved but not allocated */
+    u64 allocated_blocks; /* Blocks actually allocated */
+};
+
+/**
+ * Initialize the delayed allocation state to empty.
+ * @param da Pointer to the delalloc_state structure to initialize
+ */
+void delalloc_init(struct delalloc_state *da);
+
+/**
+ * Reserve space for a delayed write without allocating blocks.
+ * @param da Pointer to the delalloc_state structure
+ * @param file_id File identifier
+ * @param offset Byte offset in the file
+ * @param data Pointer to the data to write
+ * @param len Length of the data in bytes
+ * @return 0 on success, -1 if pending table is full
+ */
+int delalloc_reserve(struct delalloc_state *da, int file_id, uint32_t offset, const void *data, uint32_t len);
+
+/**
+ * Flush pending writes for a file, actually allocating blocks.
+ * @param da Pointer to the delalloc_state structure
+ * @param file_id File identifier to flush
+ * @return Number of blocks flushed (allocated) for the given file
+ */
+int delalloc_flush(struct delalloc_state *da, int file_id);
+
+/**
+ * Flush all pending writes for all files.
+ * @param da Pointer to the delalloc_state structure
+ * @return Total number of blocks flushed (allocated) for all files
+ */
+int delalloc_flush_all(struct delalloc_state *da);
+
+/**
+ * Get the number of pending blocks for a specific file.
+ * @param da Pointer to the delalloc_state structure
+ * @param file_id File identifier to query
+ * @return Number of pending (reserved but not allocated) blocks for the file
+ */
+uint32_t delalloc_pending_blocks(struct delalloc_state *da, int file_id);
+
+/**
+ * Get the total reserved blocks across all files.
+ * @param da Pointer to the delalloc_state structure
+ * @return Total reserved blocks across all files
+ */
+uint32_t delalloc_total_reserved(struct delalloc_state *da);
+```
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define BLOCK_SIZE 64
+#define MAX_PENDING 16
+
+struct pending_write {
+    int file_id;
+    uint32_t offset;
+    uint32_t length;
+    uint8_t data[BLOCK_SIZE];
+    bool valid;
+};
+
+struct delalloc_state {
+    struct pending_write pending[MAX_PENDING];
+    int pending_count;
+    uint32_t reserved_blocks;
+    uint32_t allocated_blocks;
+};
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, file operations work correctly
+2. **Space Efficiency (30%)**: Fragmentation, utilization
+3. **Performance (30%)**: Read/write/seek times
+
+Different allocation and indexing algorithms may achieve different efficiency scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

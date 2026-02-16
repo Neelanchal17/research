@@ -1,0 +1,25 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-16T11:47:45.504441",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "crash_consistency/basic_implementation/question_06",
+  "input_tokens": 759,
+  "output_tokens": 1748,
+  "total_tokens": 2507,
+  "prompt_length": 3080,
+  "llm_response": {
+    "code": "/*\n * Transaction Batching implementation\n *\n * Note: This implementation follows a simplified in\u2011memory model that mimics the\n * behaviour of the Linux jbd2 batching logic. The structs are provided by the\n * test harness and must not be redefined.\n */\n\n#include <stdlib.h>\n#include <stdbool.h>\n#include <errno.h>\n#include <stdint.h>\n#include <string.h>\n\n/* The structs are declared in the harness; we only implement the functions. */\n\nint batcher_add_transaction(TransactionBatcher *b, int txn_id, int block_id,\n                            const uint8_t *data, size_t len)\n{\n    if (!b)\n        return -EINVAL;\n\n    /* Ensure the configured batch size does not exceed the compile\u2011time limit */\n    int max_size = b->max_batch_size;\n    if (max_size <= 0)\n        max_size = MAX_BATCH_SIZE;\n    if (max_size > MAX_BATCH_SIZE)\n        max_size = MAX_BATCH_SIZE;\n\n    /* Create a new batch if none exists or the current one is full */\n    if (b->current_batch < 0 ||\n        b->batches[b->current_batch].txn_count >= max_size) {\n        if (b->batch_count >= MAX_BATCHES)\n            return -ENOSPC; /* No room for another batch */\n\n        int new_idx = b->batch_count;\n        b->batches[new_idx].batch_id = new_idx;\n        b->batches[new_idx].txn_count = 0;\n        b->batches[new_idx].committed = false;\n        memset(b->batches[new_idx].txn_ids, 0,\n               sizeof(b->batches[new_idx].txn_ids));\n        b->current_batch = new_idx;\n        b->batch_count++;\n    }\n\n    Batch *cur = &b->batches[b->current_batch];\n    if (cur->txn_count >= max_size)\n        return -ENOSPC; /* Should not happen, defensive */\n\n    cur->txn_ids[cur->txn_count] = txn_id;\n    cur->txn_count++;\n\n    /* block_id, data and len are not stored in this simplified model; they are\n     * accepted to match the prototype.\n     */\n    (void)block_id;\n    (void)data;\n    (void)len;\n\n    return 0;\n}\n\nbool batcher_commit_batch(TransactionBatcher *b, int batch_id)\n{\n    if (!b)\n        return false;\n\n    for (int i = 0; i < b->batch_count; ++i) {\n        if (b->batches[i].batch_id == batch_id) {\n            if (b->batches[i].committed)\n                return false; /* Already committed */\n            b->batches[i].committed = true;\n            /* If the committed batch is the current active batch, invalidate\n             * the current pointer so that the next add creates a fresh batch.\n             */\n            if (b->current_batch == i)\n                b->current_batch = -1;\n            return true;\n        }\n    }\n    return false; /* Not found */\n}\n\nbool batcher_get_batch(TransactionBatcher *b, int batch_id, Batch *out_batch)\n{\n    if (!b || !out_batch)\n        return false;\n\n    for (int i = 0; i < b->batch_count; ++i) {\n        if (b->batches[i].batch_id == batch_id) {\n            *out_batch = b->batches[i];\n            return true;\n        }\n    }\n    return false;\n}\n\nvoid batcher_init(TransactionBatcher *b, int max_batch_size, int max_wait_ms)\n{\n    if (!b)\n        return;\n\n    /* Clamp the requested size to the compile\u2011time maximum */\n    if (max_batch_size <= 0 || max_batch_size > MAX_BATCH_SIZE)\n        b->max_batch_size = MAX_BATCH_SIZE;\n    else\n        b->max_batch_size = max_batch_size;\n\n    b->batch_count = 0;\n    b->current_batch = -1;\n\n    /* Initialise the batch array */\n    for (int i = 0; i < MAX_BATCHES; ++i) {\n        b->batches[i].batch_id = -1;\n        b->batches[i].txn_count = 0;\n        b->batches[i].committed = false;\n        memset(b->batches[i].txn_ids, 0, sizeof(b->batches[i].txn_ids));\n    }\n\n    /* max_wait_ms is accepted for API compatibility; this simple version does\n     * not implement timed commits, so the value is ignored.\n     */\n    (void)max_wait_ms;\n}\n"
+  },
+  "score": 0.8,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8,
+    "passed": 4,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Same batch... PASS\nTest 2: Batch contains both... PASS\nTest 3: Batch commit... PASS\nTest 4: Committed flag... PASS\nTest 5: New batch after full... FAIL\n\nScore: 4/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

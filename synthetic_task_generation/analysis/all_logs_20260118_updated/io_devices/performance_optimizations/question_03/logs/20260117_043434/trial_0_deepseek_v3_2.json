@@ -1,0 +1,28 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-17T08:08:58.872089",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "io_devices/performance_optimizations/question_03",
+  "input_tokens": 1077,
+  "output_tokens": 7829,
+  "total_tokens": 8906,
+  "prompt_length": 4397,
+  "llm_response": {
+    "code": "#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\n\n#define MIN_BLOCK_SIZE (sizeof(struct free_block) + 8)\n#define PTR_TO_UINT(p) ((uintptr_t)(p))\n#define UINT_TO_PTR(u) ((void*)(uintptr_t)(u))\n\nstatic void coalesce_free_blocks(struct free_block *prev, struct free_block *curr) {\n    while (curr && curr->next) {\n        struct free_block *next = curr->next;\n        if ((uint8_t*)curr + curr->size == (uint8_t*)next) {\n            curr->size += next->size;\n            curr->next = next->next;\n        } else {\n            prev = curr;\n            curr = next;\n        }\n    }\n}\n\nvoid dma_alloc_init(struct dma_allocator *a, uint8_t *pool, int pool_size, int page_size) {\n    a->pool = pool;\n    a->pool_size = (size_t)pool_size;\n    a->page_size = (size_t)page_size;\n    a->free_list = (struct free_block*)pool;\n    a->free_list->size = (size_t)pool_size;\n    a->free_list->next = NULL;\n    a->allocated_bytes = 0;\n    a->wasted_bytes = 0;\n    a->allocation_count = 0;\n}\n\nint dma_alloc(struct dma_allocator *a, int n, size_t alignment) {\n    if (!a || n <= 0 || alignment == 0) return 0;\n    \n    size_t size = (size_t)n;\n    if (alignment & (alignment - 1)) return 0; /* alignment must be power of two */\n    \n    struct free_block **prev_ptr = &a->free_list;\n    struct free_block *curr = a->free_list;\n    \n    while (curr) {\n        uintptr_t block_start = PTR_TO_UINT(curr);\n        uintptr_t user_start = (block_start + sizeof(struct free_block) + alignment - 1) & ~(alignment - 1);\n        size_t padding = user_start - block_start;\n        size_t required = padding + size;\n        \n        if (curr->size >= required) {\n            size_t remaining = curr->size - required;\n            \n            if (remaining >= MIN_BLOCK_SIZE) {\n                struct free_block *new_free = (struct free_block*)((uint8_t*)curr + required);\n                new_free->size = remaining;\n                new_free->next = curr->next;\n                *prev_ptr = new_free;\n            } else {\n                *prev_ptr = curr->next;\n                required = curr->size; /* Use entire block */\n                padding += remaining; /* Remaining becomes wasted */\n            }\n            \n            a->allocated_bytes += size;\n            a->wasted_bytes += padding;\n            a->allocation_count++;\n            \n            uint8_t *user_ptr = (uint8_t*)UINT_TO_PTR(user_start);\n            /* Store block size right before user pointer for dma_free */\n            *(size_t*)(user_ptr - sizeof(size_t)) = required;\n            \n            return (int)PTR_TO_UINT(user_ptr);\n        }\n        \n        prev_ptr = &curr->next;\n        curr = curr->next;\n    }\n    return 0;\n}\n\nvoid dma_free(struct dma_allocator *a, int allocs, size_t sz) {\n    if (!a || allocs == 0) return;\n    \n    uint8_t *user_ptr = (uint8_t*)UINT_TO_PTR(allocs);\n    size_t *stored_size_ptr = (size_t*)(user_ptr - sizeof(size_t));\n    size_t block_size = *stored_size_ptr;\n    uint8_t *block_start = user_ptr - (block_size - sz);\n    \n    a->allocated_bytes -= sz;\n    a->wasted_bytes -= (block_size - sz);\n    a->allocation_count--;\n    \n    struct free_block *new_block = (struct free_block*)block_start;\n    new_block->size = block_size;\n    \n    /* Insert into free list sorted by address */\n    struct free_block **prev_ptr = &a->free_list;\n    struct free_block *curr = a->free_list;\n    \n    while (curr && curr < new_block) {\n        prev_ptr = &curr->next;\n        curr = curr->next;\n    }\n    \n    new_block->next = curr;\n    *prev_ptr = new_block;\n    \n    /* Coalesce with previous block if adjacent */\n    if (*prev_ptr != new_block) {\n        struct free_block *prev = *prev_ptr;\n        if ((uint8_t*)prev + prev->size == (uint8_t*)new_block) {\n            prev->size += new_block->size;\n            prev->next = new_block->next;\n            new_block = prev;\n        }\n    }\n    \n    /* Coalesce with next block if adjacent */\n    if (new_block->next && (uint8_t*)new_block + new_block->size == (uint8_t*)new_block->next) {\n        new_block->size += new_block->next->size;\n        new_block->next = new_block->next->next;\n    }\n}\n\nint dma_get_fragmentation(struct dma_allocator *a) {\n    if (!a || a->allocated_bytes == 0) return 0;\n    return (int)((a->wasted_bytes * 100) / a->allocated_bytes);\n}\n\nint dma_get_utilization(struct dma_allocator *a) {\n    if (!a || a->pool_size == 0) return 0;\n    return (int)((a->allocated_bytes * 100) / a->pool_size);\n}\n"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0,
+    "correctness_score": 0.0,
+    "performance_score": 0.0,
+    "student_time": Infinity,
+    "reference_time": 0.002787,
+    "time_ratio": Infinity,
+    "compiled": true,
+    "output": ""
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,36 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-15T21:28:48.559251",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_212347",
+  "question_path": "data_integrity/performance_optimizations/question_12",
+  "input_tokens": 1315,
+  "output_tokens": 1679,
+  "total_tokens": 2994,
+  "prompt_length": 5194,
+  "llm_response": {
+    "code": "/*\n * Integrated scrubber implementation for btrfs (kernel\u2011style logic adapted for\n * a user\u2011space test harness).  The surrounding test harness provides the\n * definitions for the following types and helpers:\n *   - struct integrated_scrubber\n *   - struct verified_extent\n *   - struct rb_node, RB_ROOT, rb_link_node, rb_insert_color, rb_entry\n *   - rwlock_t and rwlock_init(), read_lock()/read_unlock(),\n *     write_lock()/write_unlock()\n *   - u64, bool, true/false, jiffies and HZ (timer tick granularity)\n *   - time_after(a,b) \u2013 returns true if a is after b (unsigned wrap\u2011aware\n *     comparison)\n *\n * The code below implements the three core functions required by the task:\n *   1. integrated_scrub_init() \u2013 initialise the scrubber state.\n *   2. record_read_verification() \u2013 record that an extent was verified via a\n *      normal read, inserting or updating an entry in the red\u2011black tree.\n *   3. needs_scrub() \u2013 decide whether an extent needs background scrubbing based\n *      on the last verification timestamp.\n *\n * All kernel\u2011specific allocation (kmalloc) is replaced with standard malloc.\n * The lock primitives are used as\u2011is; they are expected to be no\u2011ops or a\n * suitable rw\u2011lock implementation supplied by the harness.\n */\n\n#include <stdlib.h>\n#include <stddef.h>\n\n/* Initialise an integrated_scrubber instance. */\nstatic void integrated_scrub_init(struct integrated_scrubber *is,\n                                   struct btrfs_fs_info *fs_info)\n{\n    is->fs_info = fs_info;\n    is->verified_extents = RB_ROOT;\n    rwlock_init(&is->lock);\n    is->scrub_interval_jiffies = SCRUB_INTERVAL_SECS * HZ;\n}\n\n/* Record that the extent [start, start+len) has been verified by a normal read. */\nstatic void record_read_verification(struct integrated_scrubber *is,\n                                      u64 start, u64 len)\n{\n    struct verified_extent *ve;\n    struct rb_node **link, *parent = NULL;\n\n    write_lock(&is->lock);\n\n    /* Walk the tree to find an existing entry with the same start offset. */\n    link = &is->verified_extents.rb_node;\n    while (*link) {\n        parent = *link;\n        ve = rb_entry(parent, struct verified_extent, node);\n\n        if (start < ve->start)\n            link = &parent->rb_left;\n        else if (start > ve->start)\n            link = &parent->rb_right;\n        else {\n            /* Exact match \u2013 just refresh the timestamp. */\n            ve->verified_jiffies = jiffies;\n            write_unlock(&is->lock);\n            return;\n        }\n    }\n\n    /* No existing entry \u2013 allocate a new one and insert it. */\n    ve = (struct verified_extent *)malloc(sizeof(*ve));\n    if (ve) {\n        ve->start = start;\n        ve->len = len;\n        ve->verified_jiffies = jiffies;\n        rb_link_node(&ve->node, parent, link);\n        rb_insert_color(&ve->node, &is->verified_extents);\n    }\n\n    write_unlock(&is->lock);\n}\n\n/* Determine whether the extent beginning at @start requires background scrubbing. */\nstatic bool needs_scrub(struct integrated_scrubber *is, u64 start)\n{\n    struct verified_extent *ve;\n    struct rb_node *node;\n    bool needs = true;\n\n    read_lock(&is->lock);\n\n    node = is->verified_extents.rb_node;\n    while (node) {\n        ve = rb_entry(node, struct verified_extent, node);\n\n        if (start < ve->start) {\n            node = node->rb_left;\n        } else if (start > ve->start) {\n            node = node->rb_right;\n        } else {\n            /* Found a record \u2013 scrub only if the last verification is older\n             * than the configured interval. */\n            needs = time_after(jiffies,\n                               ve->verified_jiffies + is->scrub_interval_jiffies);\n            break;\n        }\n    }\n\n    read_unlock(&is->lock);\n    return needs;\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "integration_covered": true,
+    "tracking_covered": true,
+    "savings_covered": false,
+    "integration_keywords_found": [
+      "integrat",
+      "read",
+      "timestamp"
+    ],
+    "tracking_keywords_found": [
+      "last",
+      "time",
+      "interval",
+      "record"
+    ],
+    "savings_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,225 @@
+# Quota Management Per-Client Implementation
+
+## Background
+Quota management in distributed file systems limits the amount of storage each client or user can consume. This prevents any single client from monopolizing shared storage resources. Quotas can be enforced on both space usage and number of files (inodes). Modern distributed file systems like NFS and AFS support both hard limits (cannot be exceeded) and soft limits (can be temporarily exceeded with warnings).
+
+## Required Implementation
+
+Implement the following functions for per-client storage quota management:
+
+```c
+/**
+ * Initialize the quota manager.
+ * @param mgr Pointer to the quota manager structure to initialize; must not be NULL
+ */
+void quota_manager_init(quota_manager_t *mgr);
+
+/**
+ * Set quota limits for a client.
+ * @param mgr Pointer to the initialized quota manager
+ * @param client_id Unique identifier for the client
+ * @param quota_type Type of quota to set (QUOTA_TYPE_SPACE or QUOTA_TYPE_INODES)
+ * @param soft_limit Soft limit value (can be temporarily exceeded during grace period)
+ * @param hard_limit Hard limit value (cannot be exceeded)
+ * @param grace_period Grace period in seconds after soft limit is exceeded
+ * @return 0 on success, -1 on failure
+ */
+int set_quota(quota_manager_t *mgr, const char *client_id, quota_type_t quota_type,
+              int64_t soft_limit, int64_t hard_limit, double grace_period);
+
+/**
+ * Get quota limits for a client.
+ * @param mgr Pointer to the initialized quota manager
+ * @param client_id Client ID to query
+ * @param quota_type Type of quota to retrieve (QUOTA_TYPE_SPACE or QUOTA_TYPE_INODES)
+ * @param limit_out Output parameter that receives the quota limits; must not be NULL
+ * @return 0 on success with limit_out filled, -1 if not found
+ */
+int get_quota(quota_manager_t *mgr, const char *client_id, quota_type_t quota_type,
+              quota_limit_t *limit_out);
+
+/**
+ * Get current usage for a client.
+ * @param mgr Pointer to the initialized quota manager
+ * @param client_id Client ID to query
+ * @param usage_out Output parameter that receives the usage data; must not be NULL
+ * @return 0 on success with usage_out filled, -1 if not found
+ */
+int get_usage(quota_manager_t *mgr, const char *client_id, quota_usage_t *usage_out);
+
+/**
+ * Check if an operation would exceed quota.
+ * @param mgr Pointer to the initialized quota manager
+ * @param client_id Client ID to check
+ * @param space_delta Space change in bytes for the operation
+ * @param inodes_delta Inode count change for the operation
+ * @param message Output buffer for explanation message; must be at least MAX_MESSAGE bytes
+ * @return 1 if operation is allowed, 0 if denied
+ */
+int check_quota(quota_manager_t *mgr, const char *client_id,
+                int64_t space_delta, int inodes_delta, char *message);
+
+/**
+ * Allocate space and inodes for a client.
+ * @param mgr Pointer to the initialized quota manager
+ * @param client_id Client ID to allocate for
+ * @param space Amount of space to allocate in bytes
+ * @param inodes Number of inodes to allocate
+ * @return 0 on success, -1 if denied due to quota exceeded
+ */
+int allocate(quota_manager_t *mgr, const char *client_id, int64_t space, int inodes);
+
+/**
+ * Release space and inodes for a client.
+ * @param mgr Pointer to the initialized quota manager
+ * @param client_id Client ID to release for
+ * @param space Amount of space to release in bytes
+ * @param inodes Number of inodes to release
+ * @return 0 on success, -1 if client not found
+ */
+int release(quota_manager_t *mgr, const char *client_id, int64_t space, int inodes);
+
+/**
+ * Check if client is over soft quota limits.
+ * @param mgr Pointer to the initialized quota manager
+ * @param client_id Client ID to check
+ * @param over_space Output parameter set to 1 if over space soft limit, 0 otherwise
+ * @param over_inodes Output parameter set to 1 if over inodes soft limit, 0 otherwise
+ */
+void is_over_quota(quota_manager_t *mgr, const char *client_id,
+                   int *over_space, int *over_inodes);
+
+/**
+ * Get remaining quota until hard limit.
+ * @param mgr Pointer to the initialized quota manager
+ * @param client_id Client ID to query
+ * @param space_remaining Output parameter for remaining space until hard limit
+ * @param inodes_remaining Output parameter for remaining inodes until hard limit
+ */
+void get_remaining_quota(quota_manager_t *mgr, const char *client_id,
+                         int64_t *space_remaining, int64_t *inodes_remaining);
+
+/**
+ * Check if soft limit grace period has expired.
+ * @param mgr Pointer to the initialized quota manager
+ * @param client_id Client ID to check
+ * @return 1 if grace period has expired, 0 otherwise
+ */
+int is_grace_period_expired(quota_manager_t *mgr, const char *client_id);
+
+/**
+ * Get all clients that are over their soft quota limits.
+ * @param mgr Pointer to the initialized quota manager
+ * @param client_ids Output array to receive client IDs; each entry is MAX_CLIENT_ID bytes
+ * @return Count of clients over quota
+ */
+int get_all_clients_over_quota(quota_manager_t *mgr, char client_ids[][MAX_CLIENT_ID]);
+```
+
+## Requirements
+1. `quota_manager_init`: Initialize manager with zero clients
+2. `set_quota`: Set soft/hard limits and grace period for SPACE or INODES quota type
+3. `get_quota`: Retrieve quota limits for a client and quota type
+4. `get_usage`: Retrieve current space and inode usage for a client
+5. `check_quota`: Check if delta would exceed hard limit (deny) or soft limit (warn)
+6. `allocate`: Increase usage if within hard limit, track soft limit exceeded time
+7. `release`: Decrease usage, clear soft limit exceeded time if back under soft limit
+8. `is_over_quota`: Check if current usage exceeds soft limits
+9. `get_remaining_quota`: Calculate remaining space/inodes until hard limit
+10. `is_grace_period_expired`: Check if soft limit exceeded time plus grace period has passed
+
+## Scoring
+
+Total 10 points, Pass threshold 5/10 (50%)
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define MAX_CLIENTS 64
+#define MAX_CLIENT_ID 64
+#define MAX_MESSAGE 256
+#define DEFAULT_GRACE_PERIOD 604800.0  /* 7 days in seconds */
+
+/* Quota types */
+typedef enum {
+    QUOTA_TYPE_SPACE = 0,
+    QUOTA_TYPE_INODES = 1,
+    QUOTA_TYPE_INODE = 1  /* Alias for QUOTA_TYPE_INODES */
+} quota_type_t;
+
+/* Quota limit for a specific type */
+typedef struct {
+    int64_t soft_limit;
+    int64_t hard_limit;
+    double grace_period;  /* seconds */
+    bool is_set;
+} quota_limit_t;
+
+/* Usage tracking for a client */
+typedef struct {
+    char client_id[MAX_CLIENT_ID];
+    int64_t space_used;
+    int inodes_used;
+    double soft_limit_exceeded_at;  /* 0.0 if not exceeded */
+    bool in_use;
+} quota_usage_t;
+
+/* Client quota entry (stores both space and inode quotas) */
+typedef struct {
+    char client_id[MAX_CLIENT_ID];
+    quota_limit_t space_quota;
+    quota_limit_t inode_quota;
+    bool in_use;
+} client_quota_t;
+
+/* Quota manager */
+typedef struct {
+    client_quota_t quotas[MAX_CLIENTS];
+    quota_usage_t usage[MAX_CLIENTS];
+    int client_count;
+} quota_manager_t;
+
+/* Helper function to get current time as double */
+static inline double get_current_time(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, consistency maintained
+2. **Performance (30%)**: Latency, throughput
+3. **Fault Tolerance (30%)**: Handles failures gracefully
+
+Different distributed system approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

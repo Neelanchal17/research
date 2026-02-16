@@ -1,0 +1,46 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-12T13:45:55.569046",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "data_integrity/new_feature_development/question_02",
+  "input_tokens": 1385,
+  "output_tokens": 1478,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/*\n * Simplified self\u2011healing storage implementation derived from the Btrfs\n * design.  This file provides only the core algorithmic logic required by\n * the exercise \u2013 the surrounding kernel infrastructure (workqueues, spinlocks,\n * list handling, etc.) is assumed to be supplied by the test harness.  The\n * functions below therefore operate on abstract types that the harness\n * defines (e.g. `struct self_healing_ctx`, `struct btrfs_fs_info`, etc.).\n *\n * The implementation follows the specification in the prompt:\n *   \u2022 `healing_read` reads a block from the primary device, validates the\n *     checksum and, on mismatch, attempts to recover the data from a set of\n *     replica devices.\n *   \u2022 If a good replica is found the primary device is repaired via\n *     `repair_primary` and a log entry is created.\n *   \u2022 If no good replica exists the function logs an unrecoverable error.\n *   \u2022 Helper `log_heal_event` builds a `heal_log_entry` and adds it to the\n *     context\u2011wide log while updating atomic counters.\n *\n * The code is deliberately self\u2011contained and does not rely on any Linux\u2011\n * specific header files \u2013 it uses only standard C library facilities and the\n * types that the harness will supply.\n */\n\n/* Forward declarations of kernel\u2011style helpers that exist in the harness */\nstruct self_healing_ctx;          /* Defined by the test harness */\nstruct block_device;             /* Defined by the test harness */\nstruct heal_log_entry;           /* Defined by the test harness */\n\n/* Helper prototypes \u2013 the harness provides the real implementations */\nint read_block_with_checksum(struct block_device *dev, uint64_t block_id,\n                             void *buf, size_t len, uint32_t *stored_cs);\nint repair_primary(struct self_healing_ctx *ctx, uint64_t block_id,\n                   const void *buf, size_t len);\nuint32_t crc32(uint32_t seed, const void *buf, size_t len);\nvoid *kmalloc(size_t size, int flags);\nvoid kfree(void *ptr);\nvoid spin_lock(void *lock);\nvoid spin_unlock(void *lock);\nvoid pr_warn(const char *fmt, ...);\nvoid pr_err(const char *fmt, ...);\nvoid atomic_inc(int *v);\n\n/* Enum describing the possible outcomes of a heal attempt \u2013 must match the\n * definition used by the harness.\n */\nenum heal_result {\n    HEAL_SUCCESS,\n    HEAL_NO_REPLICA,\n    HEAL_ALL_CORRUPTED,\n    HEAL_WRITE_FAILED,\n};\n\n/* ---------------------------------------------------------------------\n * healing_read \u2013 read a block with automatic recovery.\n * --------------------------------------------------------------------- */\nint healing_read(struct self_healing_ctx *ctx, uint64_t block_id,\n                void *buffer, size_t len)\n{\n    uint32_t stored_cs, computed_cs;\n    int i, ret;\n\n    /* -----------------------------------------------------------------\n     * 1. Attempt to read the block from the primary device.\n     * ----------------------------------------------------------------- */\n    ret = read_block_with_checksum(ctx->primary, block_id, buffer, len,\n                                   &stored_cs);\n    if (ret == 0) {\n        computed_cs = crc32(0, buffer, len);\n        if (computed_cs == stored_cs)\n            return 0;                 /* Primary data is valid */\n    }\n\n    /* Primary is corrupted or the read itself failed. */\n    pr_warn(\"btrfs: block %llu corrupted on primary, attempting heal\\n\",\n            (unsigned long long)block_id);\n\n    /* -----------------------------------------------------------------\n     * 2. Scan all replica devices for a good copy.\n     * ----------------------------------------------------------------- */\n    for (i = 0; i < ctx->num_replicas; ++i) {\n        ret = read_block_with_checksum(ctx->replicas[i], block_id,\n                                       buffer, len, &stored_cs);\n        if (ret != 0)\n            continue;                  /* Unable to read this replica */\n\n        computed_cs = crc32(0, buffer, len);\n        if (computed_cs != stored_cs)\n            continue;                  /* Replica also corrupted */\n\n        /* -------------------------------------------------------------\n         * 3. Good replica found \u2013 attempt to repair the primary.\n         * ------------------------------------------------------------- */\n        ret = repair_primary(ctx, block_id, buffer, len);\n        log_heal_event(ctx, block_id,\n                       ret == 0 ? HEAL_SUCCESS : HEAL_WRITE_FAILED,\n                       i);\n        return ret == 0 ? 0 : -EIO;\n    }\n\n    /* -------------------------------------------------------------\n     * 4. No valid replica \u2013 record an unrecoverable error.\n     * ------------------------------------------------------------- */\n    log_heal_event(ctx, block_id, HEAL_ALL_CORRUPTED, -1);\n    atomic_inc(&ctx->fail_count);\n    pr_err(\"btrfs: block %llu unrecoverable - all copies corrupted\\n\",\n           (unsigned long long)block_id);\n    return -EIO;\n}\n\n/* ---------------------------------------------------------------------\n * log_heal_event \u2013 create a log entry for a heal attempt.\n * --------------------------------------------------------------------- */\nvoid log_heal_event(struct self_healing_ctx *ctx, uint64_t block_id,\n                    enum heal_result result, int source_replica)\n{\n    struct heal_log_entry *entry;\n\n    entry = kmalloc(sizeof(*entry), /* GFP_ATOMIC */ 0);\n    if (!entry)\n        return;                         /* Allocation failure \u2013 best\u2011effort */\n\n    entry->block_id = block_id;\n    entry->timestamp_jiffies = 0;        /* Harness will fill actual time */\n    entry->result = result;\n    entry->source_replica = source_replica;\n\n    spin_lock(&ctx->log_lock);\n    /* The harness provides a `list_add_tail`\u2011like macro; we call it\n     * directly assuming it is in scope.\n     */\n    list_add_tail(&entry->list, &ctx->heal_log);\n    spin_unlock(&ctx->log_lock);\n\n    if (result == HEAL_SUCCESS)\n        atomic_inc(&ctx->heal_count);\n}\n\n/* The file intentionally does not contain a `main` function \u2013 the test\n * harness compiles these symbols into the kernel simulation environment.\n */\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "healing_workflow_covered": true,
+    "replica_covered": true,
+    "error_escalation_covered": true,
+    "logging_covered": true,
+    "healing_keywords_found": [
+      "repair",
+      "heal",
+      "automatic",
+      "read",
+      "checksum"
+    ],
+    "replica_keywords_found": [
+      "replica",
+      "copy",
+      "primary"
+    ],
+    "error_keywords_found": [
+      "error",
+      "unrecoverable",
+      "fail"
+    ],
+    "logging_keywords_found": [
+      "log",
+      "record",
+      "event",
+      "timestamp"
+    ]
+  },
+  "error": null,
+  "prompt_length": 5007,
+  "total_tokens": 2863
+}

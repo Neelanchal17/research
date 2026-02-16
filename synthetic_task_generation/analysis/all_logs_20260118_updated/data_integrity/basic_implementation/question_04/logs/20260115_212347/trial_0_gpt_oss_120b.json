@@ -1,0 +1,48 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T21:29:12.531587",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_212347",
+  "question_path": "data_integrity/basic_implementation/question_04",
+  "input_tokens": 1210,
+  "output_tokens": 2168,
+  "total_tokens": 3378,
+  "prompt_length": 4935,
+  "llm_response": {
+    "code": "/*\n * Memory protection integration for a simulated page cache.\n * This implementation uses only standard C library facilities and\n * assumes that the test harness provides the required kernel\u2011like\n * structures (struct page, struct protected_page, etc.) and helper\n * functions such as `page_address()` to obtain the linear address of a\n * page.  All kernel specific calls (kmalloc, kmap_atomic, spinlocks \u2026)\n * are replaced with their user\u2011space equivalents.\n */\n\n#include <stdlib.h>\n#include <string.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <errno.h>\n\n/* The page size used by the kernel.  The test harness may redefine it,\n * but we provide a sane default for compilation when it is not defined.\n */\n#ifndef PAGE_SIZE\n#define PAGE_SIZE 4096\n#endif\n\n/* Forward declarations of kernel\u2011style types that are supplied by the\n * test harness.  Their full definitions are not required here \u2013 we only\n * need to know that they exist so the compiler can type\u2011check the\n * functions.\n */\nstruct page;               /* Underlying page descriptor               */\nstruct protected_page;    /* Wrapper that adds integrity information */\n\n/* The test harness provides a way to obtain the linear address of a\n * page.  In the kernel this would be `page_address(page)`.\n */\nextern void *page_address(struct page *page);\n\n/* Helper: simple 32\u2011bit checksum.\n * For demonstration purposes we avoid a full CRC32 implementation and\n * instead use a lightweight rolling checksum that is deterministic and\n * fast enough for the unit\u2011test environment.\n */\nstatic uint32_t simple_checksum(const void *buf, size_t len)\n{\n    const uint8_t *p = (const uint8_t *)buf;\n    uint32_t cs = 0;\n    while (len--) {\n        cs = cs * 31 + *p++;\n    }\n    return cs;\n}\n\n/* Compute the checksum of a page's contents. */\nstatic uint32_t compute_page_checksum(struct page *page)\n{\n    void *addr = page_address(page);\n    if (!addr)\n        return 0;               /* Defensive: empty page \u2192 zero checksum */\n    return simple_checksum(addr, PAGE_SIZE);\n}\n\n/* Allocate and initialise a protected_page wrapper.\n * The function mimics the behaviour of the kernel version but uses\n * `malloc` instead of `kmalloc` and does not manipulate reference\n * counts \u2013 the test harness is responsible for any required accounting.\n */\nstatic struct protected_page *protected_page_alloc(struct page *page,\n                                                    uint32_t disk_checksum)\n{\n    struct protected_page *pp;\n\n    pp = (struct protected_page *)malloc(sizeof(*pp));\n    if (!pp)\n        return NULL;\n\n    /* Initialise the fields \u2013 the layout matches the kernel struct\n     * defined in the harness.\n     */\n    pp->page = page;\n    pp->disk_checksum = disk_checksum;\n    pp->memory_checksum = compute_page_checksum(page);\n    pp->verified_jiffies = 0;   /* jiffies not simulated; set to 0 */\n    pp->dirty = false;\n    /* Zero the lock \u2013 the harness may define it as a dummy type. */\n    memset(&pp->lock, 0, sizeof(pp->lock));\n\n    return pp;\n}\n\n/* Verify that the page has not been corrupted while in memory.\n * Returns 0 on success or -EBADMSG if the computed checksum differs\n * from the stored one and the page is not marked dirty (i.e. the data\n * was not intentionally modified).\n */\nstatic int protected_page_verify(struct protected_page *pp)\n{\n    uint32_t current_cs;\n    int ret = 0;\n\n    /* In the kernel a spinlock protects concurrent access.  For the\n     * simulated environment we serialise via the test harness, so a\n     * plain lock acquisition is sufficient.\n     */\n    // spin_lock(&pp->lock);   /* stub \u2013 no real lock */\n\n    current_cs = compute_page_checksum(pp->page);\n    if (current_cs != pp->memory_checksum && !pp->dirty) {\n        fprintf(stderr, \"Memory corruption detected on page\\n\");\n        ret = -EBADMSG;\n    }\n    pp->verified_jiffies = 0;   /* jiffies not tracked */\n\n    // spin_unlock(&pp->lock);\n    return ret;\n}\n\n/* Modify the contents of a protected page and update the cached\n * checksum.  The caller provides the offset within the page, a pointer\n * to the new data and its length.\n */\nstatic void protected_page_modify(struct protected_page *pp,\n                                   size_t offset, const void *data, size_t len)\n{\n    void *addr;\n\n    // spin_lock(&pp->lock);\n\n    addr = page_address(pp->page);\n    if (!addr || offset + len > PAGE_SIZE) {\n        // spin_unlock(&pp->lock);\n        return;   /* Invalid parameters \u2013 silently ignore in this\n                    * simplified implementation. */\n    }\n\n    memcpy((uint8_t *)addr + offset, data, len);\n\n    pp->memory_checksum = compute_page_checksum(pp->page);\n    pp->dirty = true;\n    pp->verified_jiffies = 0;\n\n    // spin_unlock(&pp->lock);\n}\n\n/* Prepare a page for writeback \u2013 verify integrity and compute the new\n * checksum that has to be stored on disk.\n */\nstatic int protected_page_prepare_write(struct protected_page *pp,\n                                         uint32_t *new_disk_cs)\n{\n    int rc;\n\n    rc = protected_page_verify(pp);\n    if (rc)\n        return rc;   /* Corruption detected */\n\n    /* Compute the checksum of the current in\u2011memory contents \u2013 this is\n     * the value that must be written to the on\u2011disk integrity metadata.\n     */\n    *new_disk_cs = compute_page_checksum(pp->page);\n    return 0;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "memory_protection_covered": true,
+    "disk_integration_covered": true,
+    "performance_covered": true,
+    "error_handling_covered": true,
+    "memory_keywords_found": [
+      "memory",
+      "protect",
+      "ram",
+      "checksum",
+      "verify"
+    ],
+    "disk_keywords_found": [
+      "disk",
+      "integrat",
+      "write",
+      "disk_checksum",
+      "prepare"
+    ],
+    "performance_keywords_found": [
+      "lightweight",
+      "fast"
+    ],
+    "error_keywords_found": [
+      "corrupt",
+      "detect",
+      "invalid"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

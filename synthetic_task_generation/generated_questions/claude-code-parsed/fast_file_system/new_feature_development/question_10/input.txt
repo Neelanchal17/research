@@ -1,0 +1,143 @@
+# New Feature Development Question 10: Extent-Based Allocation (ext4 extents)
+
+## Background
+The ext4 filesystem uses extents instead of the traditional indirect block mapping used in ext2/ext3. An extent maps a contiguous range of logical blocks to a contiguous range of physical blocks, dramatically reducing metadata overhead for large files. The extent tree provides efficient lookup and modification.
+
+## Linux Source Files to Reference
+- `fs/ext4/extents.c` - ext4_ext_map_blocks(), extent operations
+- `fs/ext4/ext4_extents.h` - struct ext4_extent, ext4_extent_header
+- `fs/ext4/inode.c` - Block mapping through extents
+- `fs/ext4/mballoc.c` - Contiguous allocation for extents
+
+## Problem Statement
+
+Design an extent-based allocation system for ext2/ext4 that replaces the traditional block pointer approach with extents for large files.
+
+## Requirements
+
+1. Hybrid approach: use block pointers for small files, extents for large
+2. Extent tree structure for efficient lookup and modification
+3. Automatic conversion between block pointers and extents
+4. Support extent merging and splitting
+5. Maintain inode structure compatibility
+
+## Expected Design
+
+Provide a design and implementation in C using kernel types:
+
+```c
+#include <linux/types.h>
+
+#define EXT4_EXTENT_MAGIC 0xF30A
+#define EXT4_EXTENT_THRESHOLD 12  /* Convert after 12 direct blocks */
+#define EXT4_EXT_MAX_LEN 32768
+
+/* Based on ext4_extent from fs/ext4/ext4_extents.h */
+struct ext4_extent {
+    __le32 ee_block;    /* First logical block */
+    __le16 ee_len;      /* Number of blocks (max 32K) */
+    __le16 ee_start_hi; /* High 16 bits of physical block */
+    __le32 ee_start_lo; /* Low 32 bits of physical block */
+};
+
+struct ext4_extent_header {
+    __le16 eh_magic;    /* Magic number (0xF30A) */
+    __le16 eh_entries;  /* Number of valid entries */
+    __le16 eh_max;      /* Maximum entries */
+    __le16 eh_depth;    /* Tree depth (0 = leaf) */
+    __le32 eh_generation;
+};
+
+struct ext4_extent_alloc {
+    struct ext4_extent_header *trees;  /* Per-inode extent trees */
+    u32 max_inodes;
+};
+
+/*
+ * Key functions to implement:
+ * - ext4_ext_init_tree(): Initialize extent tree for inode
+ * - ext4_ext_map_blocks(): Map logical to physical blocks
+ * - ext4_ext_insert_extent(): Insert new extent
+ * - ext4_ext_try_to_merge(): Merge adjacent extents
+ * - ext4_convert_to_extents(): Convert from indirect blocks
+ */
+
+/**
+ * Initialize an extent tree for a specific inode.
+ * @param ea Pointer to the extent allocator structure. Must not be NULL.
+ * @param inode Inode number to initialize the extent tree for.
+ */
+void ext4_ext_init_tree(struct ext4_extent_alloc *ea, u32 inode);
+
+/**
+ * Map a logical block to a physical block using the extent tree.
+ * @param ea Pointer to the extent allocator structure. Must not be NULL.
+ * @param inode Inode number to look up.
+ * @param logical_block Logical block number to map.
+ * @param physical_block Pointer to store the physical block number.
+ * @return 0 on success (physical_block set), -1 if logical_block not mapped.
+ */
+int ext4_ext_map_blocks(struct ext4_extent_alloc *ea, u32 inode,
+                        u32 logical_block, u32 *physical_block);
+
+/**
+ * Insert a new extent into the extent tree for an inode.
+ * @param ea Pointer to the extent allocator structure. Must not be NULL.
+ * @param inode Inode number to insert the extent for.
+ * @param extent Pointer to the extent to insert. Must not be NULL.
+ * @return 0 on success, -1 if extent tree is full or overlaps existing extent.
+ */
+int ext4_ext_insert_extent(struct ext4_extent_alloc *ea, u32 inode,
+                           struct ext4_extent *extent);
+
+/**
+ * Try to merge an extent with adjacent extents in the tree.
+ * @param ea Pointer to the extent allocator structure. Must not be NULL.
+ * @param inode Inode number to merge extents for.
+ * @param extent Pointer to the extent to merge. Must not be NULL.
+ * @return 1 if extent was merged with adjacent, 0 if no merge possible.
+ */
+int ext4_ext_try_to_merge(struct ext4_extent_alloc *ea, u32 inode,
+                          struct ext4_extent *extent);
+
+/**
+ * Convert indirect block pointers to extent-based allocation.
+ * @param ea Pointer to the extent allocator structure. Must not be NULL.
+ * @param inode Inode number to convert.
+ * @param block_pointers Array of block pointers to convert.
+ * @param count Number of block pointers in the array.
+ * @return 0 on successful conversion, -1 on failure.
+ */
+int ext4_convert_to_extents(struct ext4_extent_alloc *ea, u32 inode,
+                            u32 *block_pointers, u32 count);
+```
+
+## Submission Format
+
+Provide your design and implementation in C using kernel types and conventions. Your response should demonstrate understanding of:
+- The Linux ext4 extent tree architecture
+- Extent allocation and mapping
+- Tree balancing and extent merging
+
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, layout is valid
+2. **Locality (30%)**: Data grouping, cylinder utilization
+3. **Performance (30%)**: Sequential and random access times
+
+Different allocation strategies may achieve different locality scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

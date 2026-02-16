@@ -1,0 +1,28 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T14:08:58.738571",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "distributed_fs/performance_optimizations/question_10",
+  "input_tokens": 699,
+  "output_tokens": 2634,
+  "total_tokens": 3333,
+  "prompt_length": 2910,
+  "llm_response": {
+    "code": "import time\nimport threading\nfrom typing import Dict, Optional, Tuple\nfrom collections import defaultdict\n\nclass OptimizedConcurrentFileManager:\n    \"\"\"Optimized: Fine-grained locking with per-file reader-writer locks\"\"\"\n    \n    def __init__(self, operation_time_ms: float = 1.0):\n        self.operation_time_ms = operation_time_ms\n        self.read_count = 0\n        self.write_count = 0\n        # Maps file path to (lock, data, reader_count)\n        self._files: Dict[str, Tuple[threading.Lock, bytes, int]] = {}\n        # Lock for the _files dictionary itself\n        self._dict_lock = threading.Lock()\n        \n    def _get_file_entry(self, path: str):\n        \"\"\"Get or create file entry atomically\"\"\"\n        with self._dict_lock:\n            if path not in self._files:\n                # Create entry with lock, empty data, and 0 readers\n                self._files[path] = (threading.Lock(), b'', 0)\n            return self._files[path]\n    \n    def read(self, path: str) -> Optional[bytes]:\n        \"\"\"Read file with reader-writer lock\"\"\"\n        lock, data, reader_count = self._get_file_entry(path)\n        \n        with lock:\n            # Increment reader count\n            _, _, rc = self._files[path]\n            self._files[path] = (lock, data, rc + 1)\n        \n        # Critical section: Read while allowing other readers\n        time.sleep(self.operation_time_ms / 1000.0)\n        result = data\n        \n        with lock:\n            # Decrement reader count\n            lock, data, rc = self._files[path]\n            self._files[path] = (lock, data, rc - 1)\n            \n        with threading.Lock():  # Protect shared counter\n            self.read_count += 1\n        \n        return result if result != b'' else None\n    \n    def write(self, path: str, data: bytes):\n        \"\"\"Write file with exclusive writer lock\"\"\"\n        lock, _, reader_count = self._get_file_entry(path)\n        \n        with lock:\n            # Wait until no readers\n            while self._files[path][2] > 0:\n                lock.release()\n                time.sleep(0.001)  # Brief yield\n                lock.acquire()\n            \n            # Exclusive write access\n            time.sleep(self.operation_time_ms / 1000.0)\n            self._files[path] = (lock, data, 0)\n            \n        with threading.Lock():  # Protect shared counter\n            self.write_count += 1\n    \n    def get_stats(self) -> Dict[str, int]:\n        return {\n            \"read_count\": self.read_count,\n            \"write_count\": self.write_count\n        }\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "tests_passed": 5,
+    "total_tests": 5,
+    "test1_basic": "PASS",
+    "test2_parallel_different": "PASS: 11.6ms",
+    "test3_parallel_same": "PASS: 11.4ms",
+    "test4_writes_serial": "PASS: 26.6ms",
+    "test5_throughput": "PASS: 5.1x speedup",
+    "score": 1.0
+  },
+  "error": null,
+  "error_traceback": null
+}

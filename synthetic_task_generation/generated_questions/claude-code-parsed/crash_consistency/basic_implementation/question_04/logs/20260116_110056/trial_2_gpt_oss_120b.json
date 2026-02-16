@@ -1,0 +1,25 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-16T11:47:34.001836",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "crash_consistency/basic_implementation/question_04",
+  "input_tokens": 846,
+  "output_tokens": 1769,
+  "total_tokens": 2615,
+  "prompt_length": 3349,
+  "llm_response": {
+    "code": "/*\n * Recovery Manager implementation mimicking simplified JBD2 behaviour.\n * The functions operate on the pre\u2011declared structures provided by the\n * test harness. They maintain lists of committed and aborted transaction IDs\n * and generate a list of replay writes for committed transactions.\n */\n\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n\n/* Helper: check if a txn id is already present in the list */\nstatic bool txn_in_list(const int *list, int count, int txn_id)\n{\n    for (int i = 0; i < count; ++i) {\n        if (list[i] == txn_id)\n            return true;\n    }\n    return false;\n}\n\n/* Initialise the RecoveryManager structure */\nvoid recovery_init(RecoveryManager *rm)\n{\n    if (!rm)\n        return;\n    rm->record_count = 0;\n    rm->committed_count = 0;\n    rm->aborted_count = 0;\n    /* Zero\u2011out the arrays for safety */\n    memset(rm->records, 0, sizeof(rm->records));\n    memset(rm->committed_txns, 0, sizeof(rm->committed_txns));\n    memset(rm->aborted_txns, 0, sizeof(rm->aborted_txns));\n}\n\n/* Add a log record to the manager */\nvoid recovery_add_record(RecoveryManager *rm, RecordType type, int txn_id,\n                         int block_id, const uint8_t *data, size_t len)\n{\n    if (!rm)\n        return;\n    if (rm->record_count >= MAX_LOG_RECORDS)\n        return; /* silently ignore overflow \u2013 test harness expects safe handling */\n\n    LogRecord *rec = &rm->records[rm->record_count];\n    rec->type = type;\n    rec->txn_id = txn_id;\n    rec->block_id = block_id;\n    rec->data_len = (len > MAX_DATA_SIZE) ? MAX_DATA_SIZE : len;\n    if (data && rec->data_len)\n        memcpy(rec->data, data, rec->data_len);\n    else\n        memset(rec->data, 0, MAX_DATA_SIZE);\n\n    rm->record_count++;\n}\n\n/* Determine whether a transaction has been explicitly aborted */\nbool recovery_is_aborted(RecoveryManager *rm, int txn_id)\n{\n    if (!rm)\n        return false;\n    return txn_in_list(rm->aborted_txns, rm->aborted_count, txn_id);\n}\n\n/* Determine whether a transaction has been committed */\nbool recovery_is_committed(RecoveryManager *rm, int txn_id)\n{\n    if (!rm)\n        return false;\n    return txn_in_list(rm->committed_txns, rm->committed_count, txn_id);\n}\n\n/* Perform recovery \u2013 convert committed writes into replay writes */\nint recovery_recover(RecoveryManager *rm, ReplayWrite *out_writes, int max_writes)\n{\n    if (!rm || !out_writes || max_writes <= 0)\n        return -1;\n\n    /* First pass: gather committed and aborted transaction IDs */\n    for (int i = 0; i < rm->record_count; ++i) {\n        const LogRecord *rec = &rm->records[i];\n        if (rec->type == REC_COMMIT) {\n            if (!txn_in_list(rm->committed_txns, rm->committed_count, rec->txn_id)) {\n                if (rm->committed_count < 64)\n                    rm->committed_txns[rm->committed_count++] = rec->txn_id;\n            }\n        } else if (rec->type == REC_ABORT) {\n            if (!txn_in_list(rm->aborted_txns, rm->aborted_count, rec->txn_id)) {\n                if (rm->aborted_count < 64)\n                    rm->aborted_txns[rm->aborted_count++] = rec->txn_id;\n            }\n        }\n    }\n\n    int writes_produced = 0;\n    /* Second pass: emit writes belonging to committed (and not aborted) txns */\n    for (int i = 0; i < rm->record_count && writes_produced < max_writes; ++i) {\n        const LogRecord *rec = &rm->records[i];\n        if (rec->type != REC_WRITE)\n            continue;\n        if (!recovery_is_committed(rm, rec->txn_id))\n            continue;               /* not committed -> ignore */\n        if (recovery_is_aborted(rm, rec->txn_id))\n            continue;               /* aborted -> ignore */\n\n        ReplayWrite *rw = &out_writes[writes_produced];\n        rw->block_id = rec->block_id;\n        rw->data_len = rec->data_len;\n        if (rw->data_len)\n            memcpy(rw->data, rec->data, rw->data_len);\n        else\n            memset(rw->data, 0, MAX_DATA_SIZE);\n        writes_produced++;\n    }\n\n    return writes_produced;\n}\n"
+  },
+  "score": 0.2,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.2,
+    "passed": 1,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Committed transaction replayed... PASS\nTest 2: Committed txn in set... FAIL\nTest 3: Aborted not replayed... FAIL\nTest 4: Aborted in set... FAIL\nTest 5: Uncommitted not replayed... FAIL\n\nScore: 1/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

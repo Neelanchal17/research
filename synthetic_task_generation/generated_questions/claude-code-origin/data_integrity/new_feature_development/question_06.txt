@@ -1,0 +1,69 @@
+# New Feature Development Question 6: Memory Protection Integration
+**Type:** FEATURE_DESIGN
+**Difficulty:** Hard
+**Topics:** Memory Integrity, ECC Integration
+
+**Feature Request:**
+Extend data integrity protection to cover data while in memory (between disk and application).
+
+**Requirements:**
+- Detect corruption during memory residence
+- Protect against memory bit flips
+- Integrate with existing checksum infrastructure
+- Minimal memory overhead
+
+**Expected Design:**
+```python
+class MemoryProtectedBuffer:
+    def __init__(self, data, disk_checksum):
+        self.data = bytearray(data)
+        self.disk_checksum = disk_checksum
+        self.memory_checksum = self._compute_memory_checksum()
+        self.last_verified = time.time()
+
+    def _compute_memory_checksum(self):
+        """Lightweight checksum for memory verification"""
+        return xxhash.xxh64(self.data).intdigest()
+
+    def verify_memory(self):
+        """Check if data was corrupted in memory"""
+        current = xxhash.xxh64(self.data).intdigest()
+        return current == self.memory_checksum
+
+    def get_data(self):
+        """Return data after verifying memory integrity"""
+        if not self.verify_memory():
+            raise MemoryCorruptionError("Data corrupted in memory")
+        return bytes(self.data)
+
+    def modify(self, offset, new_data):
+        """Modify data and update memory checksum"""
+        self.data[offset:offset+len(new_data)] = new_data
+        self.memory_checksum = self._compute_memory_checksum()
+
+    def prepare_for_write(self):
+        """Verify memory and compute new disk checksum"""
+        if not self.verify_memory():
+            raise MemoryCorruptionError()
+        return bytes(self.data), compute_disk_checksum(self.data)
+
+class ProtectedPageCache:
+    def __init__(self):
+        self.pages = {}
+        self.verify_interval = 60  # Periodic re-verify
+
+    def load_page(self, page_id, data, checksum):
+        self.pages[page_id] = MemoryProtectedBuffer(data, checksum)
+
+    def periodic_verify(self):
+        """Background task to verify cached pages"""
+        for page_id, buf in self.pages.items():
+            if not buf.verify_memory():
+                self.handle_memory_corruption(page_id)
+```
+
+**Evaluation Criteria:**
+- Memory protection design (30%)
+- Integration with disk checksums (25%)
+- Performance overhead consideration (25%)
+- Error handling (20%)

@@ -1,0 +1,20 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-13T16:47:13.354160",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "raid/debugging/question_06",
+  "input_tokens": 2360,
+  "output_tokens": 771,
+  "llm_response": {
+    "answer": "The bug is on line 30, where the function writes to the first mirror without first logging the intent, leading to inconsistency if a crash occurs before the second write.",
+    "code": "// Fixed RAID-1 write with intent logging\n#include <string.h>\n#include <errno.h>\n\n// Helper to flush the intent log entry to \"stable\" storage (simulated)\nstatic void flush_log_entry(const uint8_t *entry) {\n    // In this userspace simulation we just read the memory so that the compiler\n    // does not optimise the write away. In a real kernel this would be a cache\n    // flush / DMA sync operation.\n    volatile const uint8_t *v = entry;\n    (void)v;\n}\n\nvoid raid1_write(struct raid1_array *array, int block, uint8_t *data) {\n    // Validate parameters\n    if (!array || !data || block < 0 || block >= NUM_BLOCKS)\n        return; // silently ignore invalid calls in this simplified example\n\n    // 1. Write intent log: store block number and a copy of data\n    int log_idx = (array->log_head + 1) % 10;\n    // store block number in first 4 bytes of log entry (little\u2011endian)\n    array->write_intent_log[log_idx][0] = (uint8_t)(block & 0xff);\n    array->write_intent_log[log_idx][1] = (uint8_t)((block >> 8) & 0xff);\n    array->write_intent_log[log_idx][2] = (uint8_t)((block >> 16) & 0xff);\n    array->write_intent_log[log_idx][3] = (uint8_t)((block >> 24) & 0xff);\n    memcpy(&array->write_intent_log[log_idx][4], data, BLOCK_SIZE);\n    flush_log_entry(array->write_intent_log[log_idx]);\n\n    // 2. Write to first mirror\n    memcpy(array->disk0[block], data, BLOCK_SIZE);\n\n    // 3. Write to second mirror\n    memcpy(array->disk1[block], data, BLOCK_SIZE);\n\n    // 4. Clear the intent log entry (mark as completed)\n    memset(array->write_intent_log[log_idx], 0, BLOCK_SIZE);\n    array->log_head = log_idx;\n}\n"
+  },
+  "score": 0.5,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5
+  },
+  "error": null,
+  "prompt_length": 4043,
+  "total_tokens": 3131
+}

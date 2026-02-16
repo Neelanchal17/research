@@ -1,0 +1,36 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-16T04:19:04.376662",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "data_integrity/performance_optimizations/question_03",
+  "input_tokens": 944,
+  "output_tokens": 3090,
+  "total_tokens": 4034,
+  "prompt_length": 3644,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n\n/* Hash table implementation for cache */\n#define CACHE_BITS 14\n#define CACHE_SIZE (1 << CACHE_BITS)\n#define MAX_ENTRIES 16384\n#define TTL_JIFFIES (60 * HZ)\n\ntypedef uint64_t sector_t;\ntypedef uint32_t u32;\n\ntypedef struct hlist_node {\n    struct hlist_node *next, **pprev;\n} hlist_node_t;\n\ntypedef struct hlist_head {\n    struct hlist_node *first;\n} hlist_head_t;\n\ntypedef struct rcu_head {\n    void (*func)(struct rcu_head *head);\n} rcu_head_t;\n\ntypedef struct checksum_cache_entry {\n    struct hlist_node node;\n    struct rcu_head rcu;\n    sector_t sector;\n    u32 checksum;\n    unsigned long verified_jiffies;\n} cache_entry_t;\n\ntypedef struct checksum_cache {\n    hlist_head_t table[CACHE_SIZE];\n    spinlock_t lock;\n    atomic_t entries;\n    int max_entries;\n    unsigned long ttl_jiffies;\n} cache_t;\n\ntypedef struct spinlock {\n    int locked;\n} spinlock_t;\n\ntypedef struct atomic {\n    int value;\n} atomic_t;\n\ntypedef unsigned long jiffies_t;\n\nextern jiffies_t jiffies;\nextern int HZ;\n\n/* Helper functions */\nstatic inline unsigned int hash_64(sector_t val, unsigned int bits) {\n    return (unsigned int)(val * 0x9e3779b9) >> (64 - bits);\n}\n\nstatic inline bool time_before(jiffies_t a, jiffies_t b) {\n    return (a - b) > (jiffies_t)0x80000000 ? false : true;\n}\n\nstatic inline void spin_lock(spinlock_t *lock) {\n    while (__sync_lock_test_and_set(&lock->locked, 1)) {}\n}\n\nstatic inline void spin_unlock(spinlock_t *lock) {\n    __sync_lock_release(&lock->locked);\n}\n\nstatic inline int atomic_read(atomic_t *v) {\n    return __atomic_load_n(&v->value, __ATOMIC_SEQ_CST);\n}\n\nstatic inline void atomic_inc(atomic_t *v) {\n    __atomic_add_fetch(&v->value, 1, __ATOMIC_SEQ_CST);\n}\n\nstatic inline void atomic_dec(atomic_t *v) {\n    __atomic_sub_fetch(&v->value, 1, __ATOMIC_SEQ_CST);\n}\n\nstatic void cache_entry_free_rcu(rcu_head_t *head) {\n    cache_entry_t *entry = container_of(head, cache_entry_t, rcu);\n    free(entry);\n}\n\nstatic void call_rcu(rcu_head_t *head, void (*func)(rcu_head_t *)) {\n    head->func = func;\n    /* In kernel, this schedules deferred freeing; here we simulate */\n    func(head);\n}\n\n#define container_of(ptr, type, member) ({ \\\n        const typeof(((type *)0)->member) *__mptr = (ptr); \\\n        (type *)((char *)__mptr - offsetof(type, member)); })\n\n#define rcu_read_lock() do { } while (0)\n#define rcu_read_unlock() do { } while (0)\n\n#define hlist_for_each_entry_rcu(pos, head, member) \\\n    for (pos = container_of((head)->first, typeof(*pos), member); \\\n         &pos->member != NULL; \\\n         pos = container_of(pos->member.next, typeof(*pos), member))\n\nstatic void hlist_del_rcu(hlist_node_t *n) {\n    hlist_node_t *next = n->next;\n    hlist_node_t **pprev = n->pprev;\n    *pprev = next;\n    if (next) next->pprev = pprev;\n    n->next = NULL;\n    n->pprev = NULL;\n}\n\n/* Cache lookup function */\nstatic cache_entry_t *cache_lookup(cache_t *cache, sector_t sector) {\n    cache_entry_t *entry = NULL;\n    unsigned int hash = hash_64(sector, CACHE_BITS);\n    hlist_head_t *head = &cache->table[hash];\n    \n    rcu_read_lock();\n    hlist_for_each_entry_rcu(entry, head, node) {\n        if (entry->sector == sector) {\n            if (time_before(jiffies, entry->verified_jiffies + cache->ttl_jiffies)) {\n                rcu_read_unlock();\n                return entry;\n            }\n            break;\n        }\n    }\n    rcu_read_unlock();\n    return NULL;\n}\n\n/* Cache invalidation function */\nstatic void cache_invalidate(cache_t *cache, sector_t sector) {\n    cache_entry_t *entry = NULL;\n    unsigned int hash = hash_64(sector, CACHE_BITS);\n    hlist_head_t *head = &cache->table[hash];\n    \n    spin_lock(&cache->lock);\n    hlist_for_each_entry_rcu(entry, head, node) {\n        if (entry->sector == sector) {\n            hlist_del_rcu(&entry->node);\n            call_rcu(&entry->rcu, cache_entry_free_rcu);\n            atomic_dec(&cache->entries);\n            break;\n        }\n    }\n    spin_unlock(&cache->lock);\n}\n\n/* Cache insertion function (not requested but needed for completeness) */\nstatic void cache_insert(cache_t *cache, sector_t sector, u32 checksum) {\n    unsigned int hash = hash_64(sector, CACHE_BITS);\n    hlist_head_t *head = &cache->table[hash];\n    cache_entry_t *entry, *old;\n    \n    /* Check if already exists */\n    spin_lock(&cache->lock);\n    hlist_for_each_entry_rcu(old, head, node) {\n        if (old->sector == sector) {\n            hlist_del_rcu(&old->node);\n            atomic_dec(&cache->entries);\n            call_rcu(&old->rcu, cache_entry_free_rcu);\n            break;\n        }\n    }\n    \n    /* If cache full, remove oldest entry (simple strategy) */\n    if (atomic_read(&cache->entries) >= cache->max_entries) {\n        /* For simplicity, we just remove first entry in first bucket */\n        for (int i = 0; i < CACHE_SIZE; i++) {\n            head = &cache->table[i];\n            if (head->first) {\n                old = container_of(head->first, cache_entry_t, node);\n                hlist_del_rcu(&old->node);\n                atomic_dec(&cache->entries);\n                call_rcu(&old->rcu, cache_entry_free_rcu);\n                break;\n            }\n        }\n    }\n    \n    /* Allocate new entry */\n    entry = malloc(sizeof(cache_entry_t));\n    if (!entry) {\n        spin_unlock(&cache->lock);\n        return;\n    }\n    \n    entry->sector = sector;\n    entry->checksum = checksum;\n    entry->verified_jiffies = jiffies;\n    \n    /* Add to hash table */\n    entry->node.next = head->first;\n    if (head->first) head->first->pprev = &entry->node.next;\n    head->first = &entry->node;\n    entry->node.pprev = &head->first;\n    \n    atomic_inc(&cache->entries);\n    spin_unlock(&cache->lock);\n}"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "cache_design_covered": true,
+    "invalidation_covered": true,
+    "performance_covered": false,
+    "cache_keywords_found": [
+      "cache",
+      "ttl",
+      "max_entries",
+      "lookup",
+      "hash"
+    ],
+    "invalidation_keywords_found": [
+      "invalidat",
+      "remove"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

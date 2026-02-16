@@ -1,0 +1,30 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-17T10:20:47.938326",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "file_system_implementation/performance_optimizations/question_09",
+  "input_tokens": 1002,
+  "output_tokens": 7634,
+  "total_tokens": 8636,
+  "prompt_length": 3952,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdbool.h>\n#include <string.h>\n\n#define MIN_SEQUENTIAL 2\n#define INITIAL_RA_SIZE 2\n\nvoid ra_init(struct readahead_state *ras, uint32_t file_id, uint32_t max_ra) {\n    if (!ras) return;\n    memset(ras, 0, sizeof(*ras));\n    ras->file_id = file_id;\n    ras->ra_max = max_ra;\n    ras->last_block = 0;\n    ras->active = false;\n    ras->sequential_count = 0;\n    ras->ra_start = 0;\n    ras->ra_size = 0;\n}\n\nvoid ra_reset(struct readahead_state *ras) {\n    if (!ras) return;\n    ras->last_block = 0;\n    ras->active = false;\n    ras->sequential_count = 0;\n    ras->ra_start = 0;\n    ras->ra_size = 0;\n}\n\nbool ra_should_prefetch(struct readahead_state *ras, uint32_t block) {\n    if (!ras) return false;\n    \n    if (!ras->active) {\n        /* Not active yet, check if sequential detection triggers */\n        if (ras->sequential_count >= MIN_SEQUENTIAL) {\n            return true;\n        }\n        return false;\n    }\n    \n    /* Active read-ahead: check if block is within current window */\n    if (block >= ras->ra_start && block < ras->ra_start + ras->ra_size) {\n        return true;\n    }\n    \n    return false;\n}\n\nint ra_submit(struct readahead_state *ras, struct ra_cache *cache, uint32_t block) {\n    if (!ras || !cache) return 0;\n    \n    cache->count = 0;\n    \n    /* Check if access is sequential */\n    if (ras->last_block == 0 || block == ras->last_block + 1) {\n        ras->sequential_count++;\n        \n        /* If we've seen enough sequential accesses, activate read-ahead */\n        if (!ras->active && ras->sequential_count >= MIN_SEQUENTIAL) {\n            ras->active = true;\n            ras->ra_start = block + 1;\n            ras->ra_size = INITIAL_RA_SIZE;\n            if (ras->ra_size > ras->ra_max) ras->ra_size = ras->ra_max;\n            \n            /* Fill cache with prefetch blocks */\n            for (uint32_t i = 0; i < ras->ra_size; i++) {\n                if (cache->count < MAX_READAHEAD) {\n                    cache->blocks[cache->count++] = ras->ra_start + i;\n                }\n            }\n        } else if (ras->active) {\n            /* Active read-ahead: check if we need to extend window */\n            if (block >= ras->ra_start && block < ras->ra_start + ras->ra_size) {\n                /* Access inside window - potentially extend */\n                uint32_t offset = block - ras->ra_start;\n                if (offset >= ras->ra_size / 2) {\n                    /* Move window forward */\n                    uint32_t advance = offset + 1;\n                    ras->ra_start += advance;\n                    \n                    /* Double the window size up to max */\n                    ras->ra_size = ras->ra_size * 2;\n                    if (ras->ra_size > ras->ra_max) ras->ra_size = ras->ra_max;\n                    \n                    /* Fill cache with new prefetch blocks */\n                    for (uint32_t i = 0; i < ras->ra_size; i++) {\n                        if (cache->count < MAX_READAHEAD) {\n                            cache->blocks[cache->count++] = ras->ra_start + i;\n                        }\n                    }\n                }\n            } else {\n                /* Access outside window - reset */\n                ra_reset(ras);\n                ras->sequential_count = 1; /* Current access is first sequential */\n            }\n        }\n    } else {\n        /* Random access - reset state */\n        ra_reset(ras);\n        ras->sequential_count = 1; /* Start new sequence */\n    }\n    \n    ras->last_block = block;\n    return cache->count;\n}\n"
+  },
+  "score": 0.825,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.825,
+    "correctness_score": 0.75,
+    "performance_score": 1.0,
+    "student_time": 0.011551,
+    "ref_time": 0.062268,
+    "time_ratio": 0.1855045930493994,
+    "compiled": true,
+    "passed": 3,
+    "total": 4,
+    "output": "Test 1 (init): FAIL\nTest 2 (readahead triggered): PASS\nTest 3 (random reset): PASS\nTest 4 (window growth): PASS\nScore: 3/4\nPERF_TIME: 0.011551\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

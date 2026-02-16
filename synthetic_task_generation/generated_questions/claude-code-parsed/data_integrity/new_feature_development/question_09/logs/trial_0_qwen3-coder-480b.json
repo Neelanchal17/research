@@ -1,0 +1,41 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T01:16:11.129776",
+  "model": "qwen3-coder-480b",
+  "question_path": "data_integrity/new_feature_development/question_09",
+  "input_tokens": 1490,
+  "output_tokens": 2232,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define MAX_FORMAT_VALIDATORS 32\n#define EINVAL 22\n#define ENOMEM 12\n#define GFP_KERNEL 0\n\nstruct format_validator;\ntypedef bool (*format_detect_fn)(const void *data, size_t len, const char *filename);\ntypedef int (*format_validate_fn)(const void *data, size_t len);\n\nstruct format_validator {\n    struct format_validator *next;\n    char name[32];\n    format_detect_fn detect;\n    format_validate_fn validate_format;\n    format_validate_fn validate_semantic;\n};\n\nstruct app_aware_integrity {\n    struct format_validator *validators;\n    int unknown_format_count;\n    bool strict_mode;\n};\n\nstruct validation_result {\n    bool checksum_valid;\n    bool format_valid;\n    bool semantic_valid;\n    const char *detected_format;\n    int error_code;\n};\n\nstatic void aai_init(struct app_aware_integrity *aai)\n{\n    aai->validators = NULL;\n    aai->unknown_format_count = 0;\n    aai->strict_mode = false;\n}\n\nstatic int aai_register_validator(struct app_aware_integrity *aai,\n                                   const char *name,\n                                   format_detect_fn detect,\n                                   format_validate_fn validate_format,\n                                   format_validate_fn validate_semantic)\n{\n    struct format_validator *fv;\n\n    fv = malloc(sizeof(*fv));\n    if (!fv)\n        return -ENOMEM;\n\n    strncpy(fv->name, name, sizeof(fv->name) - 1);\n    fv->name[sizeof(fv->name) - 1] = '\\0';\n    fv->detect = detect;\n    fv->validate_format = validate_format;\n    fv->validate_semantic = validate_semantic;\n    fv->next = NULL;\n\n    if (aai->validators == NULL) {\n        aai->validators = fv;\n    } else {\n        struct format_validator *temp = aai->validators;\n        while (temp->next != NULL) {\n            temp = temp->next;\n        }\n        temp->next = fv;\n    }\n\n    return 0;\n}\n\nstatic int aai_validate(struct app_aware_integrity *aai,\n                         const void *data, size_t len,\n                         const char *filename,\n                         struct validation_result *result)\n{\n    struct format_validator *fv;\n    const char *detected = \"unknown\";\n\n    memset(result, 0, sizeof(*result));\n\n    result->checksum_valid = true;\n\n    for (fv = aai->validators; fv != NULL; fv = fv->next) {\n        if (fv->detect && fv->detect(data, len, filename)) {\n            detected = fv->name;\n\n            if (fv->validate_format)\n                result->format_valid = (fv->validate_format(data, len) == 0);\n\n            if (fv->validate_semantic)\n                result->semantic_valid = (fv->validate_semantic(data, len) == 0);\n\n            break;\n        }\n    }\n\n    result->detected_format = detected;\n\n    if (strcmp(detected, \"unknown\") == 0) {\n        aai->unknown_format_count++;\n        if (aai->strict_mode) {\n            result->error_code = EINVAL;\n            return -EINVAL;\n        }\n    }\n\n    return 0;\n}\n\nstatic bool jpeg_detect(const void *data, size_t len, const char *filename)\n{\n    const uint8_t *d = (const uint8_t *)data;\n    if (len < 4)\n        return false;\n    return d[0] == 0xFF && d[1] == 0xD8;\n}\n\nstatic int jpeg_validate_format(const void *data, size_t len)\n{\n    const uint8_t *d = (const uint8_t *)data;\n    if (len < 4)\n        return -EINVAL;\n    if (d[0] != 0xFF || d[1] != 0xD8)\n        return -EINVAL;\n    if (d[len-2] != 0xFF || d[len-1] != 0xD9)\n        return -EINVAL;\n    return 0;\n}\n\nstatic int jpeg_validate_semantic(const void *data, size_t len)\n{\n    const uint8_t *d = (const uint8_t *)data;\n    if (len < 4)\n        return -EINVAL;\n    \n    size_t pos = 2;\n    while (pos < len - 1) {\n        if (d[pos] == 0xFF) {\n            uint8_t marker = d[pos + 1];\n            \n            if (marker == 0xD9) { \n                return 0;\n            }\n            \n            if (marker >= 0xD0 && marker <= 0xD7) {\n                pos += 2;\n            } else if (marker == 0xDA) {\n                pos += 2;\n                while (pos < len - 1) {\n                    if (d[pos] == 0xFF && d[pos + 1] != 0x00) {\n                        if (d[pos + 1] == 0xD9) {\n                            return 0;\n                        }\n                        break;\n                    }\n                    pos++;\n                }\n            } else {\n                if (pos + 3 >= len) return -EINVAL;\n                uint16_t length = (d[pos + 2] << 8) | d[pos + 3];\n                pos += 2 + length;\n            }\n        } else {\n            pos++;\n        }\n    }\n    \n    return -EINVAL;\n}\n\nstatic bool png_detect(const void *data, size_t len, const char *filename)\n{\n    const uint8_t *d = (const uint8_t *)data;\n    if (len < 8)\n        return false;\n    return d[0] == 0x89 && d[1] == 'P' && d[2] == 'N' && d[3] == 'G' &&\n           d[4] == 0x0D && d[5] == 0x0A && d[6] == 0x1A && d[7] == 0x0A;\n}\n\nstatic int png_validate_format(const void *data, size_t len)\n{\n    const uint8_t *d = (const uint8_t *)data;\n    if (len < 8)\n        return -EINVAL;\n    if (d[0] != 0x89 || d[1] != 'P' || d[2] != 'N' || d[3] != 'G' ||\n        d[4] != 0x0D || d[5] != 0x0A || d[6] != 0x1A || d[7] != 0x0A)\n        return -EINVAL;\n    \n    if (len < 22)\n        return -EINVAL;\n    \n    uint32_t ihdr_len = (d[8] << 24) | (d[9] << 16) | (d[10] << 8) | d[11];\n    if (ihdr_len != 13)\n        return -EINVAL;\n    \n    if (d[12] != 'I' || d[13] != 'H' || d[14] != 'D' || d[15] != 'R')\n        return -EINVAL;\n    \n    return 0;\n}\n\nstatic int png_validate_semantic(const void *data, size_t len)\n{\n    const uint8_t *d = (const uint8_t *)data;\n    if (len < 8)\n        return -EINVAL;\n    \n    size_t pos = 8;\n    bool found_ihdr = false;\n    bool found_idat = false;\n    bool found_iend = false;\n    \n    while (pos + 8 <= len) {\n        if (pos + 12 > len) return -EINVAL;\n        \n        uint32_t chunk_len = (d[pos] << 24) | (d[pos+1] << 16) | (d[pos+2] << 8) | d[pos+3];\n        \n        if (pos + 12 + chunk_len > len) return -EINVAL;\n        \n        char chunk_type[5] = {d[pos+4], d[pos+5], d[pos+6], d[pos+7], '\\0'};\n        \n        if (strcmp(chunk_type, \"IHDR\") == 0) {\n            found_ihdr = true;\n            if (chunk_len != 13) return -EINVAL;\n        } else if (strcmp(chunk_type, \"IDAT\") == 0) {\n            found_idat = true;\n        } else if (strcmp(chunk_type, \"IEND\") == 0) {\n            found_iend = true;\n            if (chunk_len != 0) return -EINVAL;\n        }\n        \n        pos += 12 + chunk_len;\n        \n        if (pos + 4 > len) return -EINVAL;\n        pos += 4; \n    }\n    \n    if (!found_ihdr || !found_idat || !found_iend)\n        return -EINVAL;\n    \n    return 0;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "validator_covered": true,
+    "multi_level_covered": true,
+    "format_covered": true,
+    "fallback_covered": true,
+    "validator_keywords_found": [
+      "validator",
+      "register"
+    ],
+    "multi_level_keywords_found": [
+      "checksum",
+      "format",
+      "semantic",
+      "validate"
+    ],
+    "format_keywords_found": [
+      "format",
+      "detect",
+      "type"
+    ],
+    "fallback_keywords_found": [
+      "unknown"
+    ]
+  },
+  "error": null,
+  "prompt_length": 5900,
+  "total_tokens": 3722
+}

@@ -1,0 +1,25 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T02:36:17.478791",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_003558",
+  "question_path": "crash_consistency/new_feature_development/question_10",
+  "input_tokens": 815,
+  "output_tokens": 2888,
+  "total_tokens": 3703,
+  "prompt_length": 3198,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Function implementations */\nvoid ojw_init(OrderedJournalWriter *ojw) {\n    if (!ojw) return;\n    \n    memset(ojw, 0, sizeof(OrderedJournalWriter));\n    ojw->next_entry_id = 1; /* Start entry IDs at 1, 0 is reserved for no dependency */\n    ojw->current_group = 0;\n}\n\nint ojw_add_entry(OrderedJournalWriter *ojw, int block_id, const uint8_t *data, int depends_on) {\n    if (!ojw) return -EINVAL;\n    if (ojw->entry_count >= MAX_ENTRIES) return -ENOSPC;\n    if (depends_on < -1) return -EINVAL;\n    \n    int idx = ojw->entry_count;\n    JournalEntry *entry = &ojw->entries[idx];\n    \n    entry->entry_id = ojw->next_entry_id++;\n    entry->block_id = block_id;\n    entry->depends_on = depends_on;\n    entry->written = false;\n    entry->order_group = ojw->current_group;\n    \n    if (data) {\n        memcpy(entry->data, data, BLOCK_SIZE);\n    } else {\n        memset(entry->data, 0, BLOCK_SIZE);\n    }\n    \n    ojw->entry_count++;\n    return entry->entry_id;\n}\n\nvoid ojw_insert_barrier(OrderedJournalWriter *ojw) {\n    if (!ojw) return;\n    ojw->current_group++;\n}\n\nstatic bool can_write_entry(const OrderedJournalWriter *ojw, const JournalEntry *entry, const bool *written_map) {\n    /* Dependency check */\n    if (entry->depends_on >= 0) {\n        /* Find the dependency entry */\n        bool dep_written = false;\n        for (int i = 0; i < ojw->entry_count; i++) {\n            if (ojw->entries[i].entry_id == entry->depends_on) {\n                dep_written = written_map[i];\n                break;\n            }\n        }\n        if (!dep_written) {\n            return false;\n        }\n    }\n    \n    /* Order group barrier check - all previous group entries must be written */\n    for (int i = 0; i < ojw->entry_count; i++) {\n        if (ojw->entries[i].order_group < entry->order_group && !written_map[i]) {\n            return false;\n        }\n    }\n    \n    return true;\n}\n\nint ojw_flush(OrderedJournalWriter *ojw) {\n    if (!ojw) return -EINVAL;\n    \n    bool *written = calloc(ojw->entry_count, sizeof(bool));\n    if (!written) return -ENOMEM;\n    \n    bool progress = true;\n    int remaining = ojw->entry_count;\n    \n    while (remaining > 0 && progress) {\n        progress = false;\n        \n        for (int i = 0; i < ojw->entry_count; i++) {\n            if (written[i]) continue;\n            \n            JournalEntry *entry = &ojw->entries[i];\n            if (can_write_entry(ojw, entry, written)) {\n                /* Simulate write */\n                entry->written = true;\n                written[i] = true;\n                ojw->writes_performed++;\n                remaining--;\n                progress = true;\n                \n                /* Simulate barrier between order groups */\n                bool needs_barrier = false;\n                for (int j = 0; j < ojw->entry_count; j++) {\n                    if (!written[j] && ojw->entries[j].order_group > entry->order_group) {\n                        needs_barrier = true;\n                        break;\n                    }\n                }\n                if (needs_barrier) {\n                    ojw->flushes_performed++; /* Simulate blkdev_issue_flush() */\n                }\n            }\n        }\n    }\n    \n    free(written);\n    \n    if (remaining > 0) {\n        return -EDEADLK; /* Circular dependency or ordering violation */\n    }\n    \n    return 0;\n}\n\nbool ojw_is_written(OrderedJournalWriter *ojw, int entry_id) {\n    if (!ojw) return false;\n    \n    for (int i = 0; i < ojw->entry_count; i++) {\n        if (ojw->entries[i].entry_id == entry_id) {\n            return ojw->entries[i].written;\n        }\n    }\n    \n    return false;\n}\n\nvoid ojw_get_stats(OrderedJournalWriter *ojw, int *entries, int *writes, int *flushes) {\n    if (!ojw) return;\n    \n    if (entries) *entries = ojw->entry_count;\n    if (writes) *writes = ojw->writes_performed;\n    if (flushes) *flushes = ojw->flushes_performed;\n}\n"
+  },
+  "score": 0.8,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8,
+    "passed": 4,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Initialize ordered writer... PASS\nTest 2: Add entries... PASS\nTest 3: Barrier creates new group... PASS\nTest 4: Flush writes entries... FAIL\nTest 5: Dependencies respected... PASS\n\nScore: 4/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

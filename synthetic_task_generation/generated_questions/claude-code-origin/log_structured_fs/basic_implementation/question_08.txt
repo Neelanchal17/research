@@ -1,0 +1,149 @@
+# Basic Implementation Question 8: Versioned Inode Map
+**Type:** UNIT_TEST
+**Difficulty:** Medium
+**Topics:** LFS, Version Numbers, Garbage Collection
+**Language:** C
+
+**Task:**
+Version numbers enable quick block liveness checks during GC. Implement a versioned inode map.
+
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+typedef struct {
+    int32_t addr;
+    uint32_t version;
+} InodeEntry;
+
+typedef struct {
+    InodeEntry *entries;
+    size_t max_inodes;
+} VersionedImap;
+
+/* Initialize versioned imap */
+void vimap_init(VersionedImap *vim, InodeEntry *storage, size_t max_inodes);
+
+/* Allocate inode. Returns (inode_num, version) via out params. Returns inode_num or -1 */
+int vimap_allocate(VersionedImap *vim, uint32_t *version_out);
+
+/* Update inode address, increment version. Returns new version or 0 on error */
+uint32_t vimap_update(VersionedImap *vim, int inode_num, int32_t new_addr);
+
+/* Get inode info. Returns addr via out param, returns version or 0 if invalid */
+uint32_t vimap_get_info(VersionedImap *vim, int inode_num, int32_t *addr_out);
+
+/* Free inode (set addr to -1, keep version) */
+bool vimap_free(VersionedImap *vim, int inode_num);
+
+/* Check if version is current */
+bool vimap_is_version_current(VersionedImap *vim, int inode_num, uint32_t version);
+
+/* Check block liveness. Returns: 0=LIVE, 1=DEAD_VERSION, 2=DEAD_DELETED */
+int vimap_check_liveness(VersionedImap *vim, int inode_num, uint32_t version, int32_t block_addr);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+typedef struct {
+    int32_t addr;
+    uint32_t version;
+} InodeEntry;
+
+typedef struct {
+    InodeEntry *entries;
+    size_t max_inodes;
+} VersionedImap;
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    InodeEntry storage[10];
+    VersionedImap vim;
+
+    /* Test 1: Allocate inode */
+    vimap_init(&vim, storage, 10);
+    uint32_t ver;
+    int inum = vimap_allocate(&vim, &ver);
+    if (inum == 0 && ver == 1) {
+        printf("Test 1 (allocate): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (allocate): FAIL\n");
+    }
+
+    /* Test 2: Update increments version */
+    uint32_t new_ver = vimap_update(&vim, 0, 100);
+    if (new_ver == 2) {
+        printf("Test 2 (update version): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (update version): FAIL\n");
+    }
+
+    /* Test 3: Get info */
+    int32_t addr;
+    uint32_t v = vimap_get_info(&vim, 0, &addr);
+    if (addr == 100 && v == 2) {
+        printf("Test 3 (get info): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (get info): FAIL\n");
+    }
+
+    /* Test 4: Version check */
+    if (vimap_is_version_current(&vim, 0, 2) == true &&
+        vimap_is_version_current(&vim, 0, 1) == false) {
+        printf("Test 4 (version check): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (version check): FAIL\n");
+    }
+
+    /* Test 5: Free keeps version */
+    vimap_free(&vim, 0);
+    v = vimap_get_info(&vim, 0, &addr);
+    if (addr == -1 && v == 2) {
+        printf("Test 5 (free keeps version): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (free keeps version): FAIL\n");
+    }
+
+    /* Test 6: Liveness check */
+    vimap_init(&vim, storage, 10);
+    vimap_allocate(&vim, &ver);
+    vimap_update(&vim, 0, 200);
+    int live = vimap_check_liveness(&vim, 0, 2, 200);
+    int dead_ver = vimap_check_liveness(&vim, 0, 1, 200);
+    if (live == 0 && dead_ver == 1) {
+        printf("Test 6 (liveness): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (liveness): FAIL\n");
+    }
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 5/6 (83%)

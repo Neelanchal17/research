@@ -1,0 +1,123 @@
+Linux md RAID Deferred Parity Update
+
+## Background
+In RAID-5, each partial stripe write requires a "read-modify-write" cycle: read old data, read old parity, compute new parity, write data, write parity. Deferred parity batches multiple writes to the same stripe before computing parity, performing a single "full stripe write" that computes parity directly from all data blocks without reading anything. If four writes hit the same stripe, deferred parity computes parity once instead of four times, saving three parity update operations. This optimization is especially effective for workloads with localized write patterns that cluster updates within stripes.
+
+In the Linux kernel, RAID-5 write optimization is handled through the stripe cache in `drivers/md/raid5.c`. The `STRIPE_BATCH` mechanism allows grouping related stripe operations. The `handle_stripe()` function checks if all data blocks for a stripe are available before computing parity, enabling full stripe writes. The `R5_UPTODATE` flag tracks which blocks have current data.
+
+**Language:** C (Linux Kernel Module Style)
+**Difficulty:** Hard
+**Topics:** RAID, Deferred Parity, Write Optimization, Full Stripe Writes, Linux md
+
+**Linux Source Files to Reference:**
+- `drivers/md/raid5.c` - Stripe handling and parity computation
+- `drivers/md/raid5.h` - STRIPE_BATCH and R5_* flags
+- `drivers/md/raid5-cache.c` - Write-back cache for batching
+
+## Your Task
+
+Implement the functions declared in the provided code structure. Implement deferred parity updates for a RAID array that batches writes to the same stripe before computing parity.
+
+
+**Output:** Provide complete C code implementing all required functions. Do not include explanations, only output the C function implementations.
+
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, data integrity maintained
+2. **Efficiency (30%)**: Read/write performance, space utilization
+3. **Reliability (30%)**: Fault tolerance, degraded mode operation
+
+Different RAID implementations may achieve different efficiency scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define NUM_DISKS 5
+#define NUM_STRIPES 10
+#define BLOCK_SIZE 8
+#define MAX_PENDING 16
+
+typedef struct {
+    int stripe;
+    int disk;
+    uint8_t data[BLOCK_SIZE];
+} PendingWrite;
+
+typedef struct {
+    uint8_t disks[NUM_DISKS][NUM_STRIPES][BLOCK_SIZE];
+    PendingWrite pending[MAX_PENDING];
+    int pending_count;
+    bool stripe_dirty[NUM_STRIPES];
+    int parity_updates_saved;
+    int total_writes;
+} DeferredRAID;
+
+/* Function prototypes */
+
+/**
+ * deferred_init - Initialize a deferred parity RAID array.
+ * @param array: Pointer to the DeferredRAID structure to initialize; must not be NULL
+ */
+void deferred_init(DeferredRAID *array);
+
+/**
+ * deferred_write - Queue a write operation with deferred parity computation.
+ * @param array: Pointer to an initialized DeferredRAID structure; must not be NULL
+ * @param stripe: Stripe number to write to; valid range is 0 to (NUM_STRIPES - 1)
+ * @param disk: Disk number within the stripe; valid range is 0 to (NUM_DISKS - 2)
+ * @param data: Pointer to data to write; must not be NULL and sized to BLOCK_SIZE
+ * @return 0 on success (queues write in pending buffer), -1 if pending buffer full
+ */
+int deferred_write(DeferredRAID *array, int stripe, int disk, uint8_t *data);
+
+/**
+ * deferred_flush_stripe - Commit all pending writes for a stripe and compute parity.
+ * @param array: Pointer to an initialized DeferredRAID structure; must not be NULL
+ * @param stripe: Stripe number to flush; valid range is 0 to (NUM_STRIPES - 1)
+ * @return number of pending writes committed for the stripe, computes parity once for all batched writes
+ */
+int deferred_flush_stripe(DeferredRAID *array, int stripe);
+
+/**
+ * deferred_pending_count - Get the number of pending writes for a stripe.
+ * @param array: Pointer to an initialized DeferredRAID structure; must not be NULL
+ * @param stripe: Stripe number to query; valid range is 0 to (NUM_STRIPES - 1)
+ * @return number of pending (unflushed) writes for the specified stripe
+ */
+int deferred_pending_count(DeferredRAID *array, int stripe);
+
+/**
+ * deferred_updates_saved - Get the total parity updates saved by batching.
+ * @param array: Pointer to an initialized DeferredRAID structure; must not be NULL
+ * @return total parity update operations saved by batching
+ */
+int deferred_updates_saved(DeferredRAID *array);
+
+/**
+ * deferred_parity_valid - Check if parity is consistent for a stripe.
+ * @param array: Pointer to an initialized DeferredRAID structure; must not be NULL
+ * @param stripe: Stripe number to check; valid range is 0 to (NUM_STRIPES - 1)
+ * @return true if parity is consistent (stripe has been flushed), false if dirty or inconsistent
+ */
+bool deferred_parity_valid(DeferredRAID *array, int stripe);
+```

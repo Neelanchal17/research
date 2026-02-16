@@ -1,0 +1,46 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T15:25:24.341041",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "file_system_api/new_feature_development/question_05",
+  "input_tokens": 1815,
+  "output_tokens": 3243,
+  "total_tokens": 5058,
+  "prompt_length": 6921,
+  "llm_response": {
+    "code": "/*\n * POSIX ACL implementation compatible with the simplified test harness.\n * The implementation provides functions to initialise an ACL from mode bits,\n * add/remove entries, check access, compute effective permissions and\n * convert an ACL back to traditional mode bits.\n */\n\n#include <errno.h>\n#include <stdbool.h>\n#include <stddef.h>\n\n/* The test harness already defines the following types and constants:\n *   - u8, u16, u32, u64, s8, s16, s32, s64\n *   - MAX_ACL_ENTRIES, ACL_USER_OBJ, ACL_USER, ACL_GROUP_OBJ,\n *     ACL_GROUP, ACL_MASK, ACL_OTHER, ACL_READ, ACL_WRITE, ACL_EXEC\n *   - struct acl_entry_t (as acl_entry_t) and struct acl_t (as acl_t)\n */\n\n/* Helper: find index of entry matching tag & qualifier. Returns -1 if not found. */\nstatic int find_entry_index(const acl_t *acl, s32 tag, s32 qualifier)\n{\n    for (int i = 0; i < acl->count; ++i) {\n        if (acl->entries[i].tag == tag && acl->entries[i].qualifier == qualifier)\n            return i;\n    }\n    return -1;\n}\n\n/* Helper: retrieve mask permissions (if mask entry present). */\nstatic s32 get_acl_mask(const acl_t *acl)\n{\n    int idx = find_entry_index(acl, ACL_MASK, 0);\n    if (idx >= 0)\n        return acl->entries[idx].permissions & 0x7; // ensure only rwx bits\n    return 0x7; // no mask means all permissions allowed\n}\n\nvoid acl_init_from_mode(acl_t *acl, s32 owner_perms, s32 group_perms, s32 other_perms)\n{\n    if (!acl)\n        return;\n    acl->count = 0;\n    /* Owner (user_obj) */\n    acl_set_entry(acl, ACL_USER_OBJ, 0, owner_perms & 0x7);\n    /* Group (group_obj) */\n    acl_set_entry(acl, ACL_GROUP_OBJ, 0, group_perms & 0x7);\n    /* Mask \u2013 required when there are named users/groups.  For a simple\n       conversion from mode we store the group permissions as the mask. */\n    acl_set_entry(acl, ACL_MASK, 0, group_perms & 0x7);\n    /* Other */\n    acl_set_entry(acl, ACL_OTHER, 0, other_perms & 0x7);\n}\n\nint acl_set_entry(acl_t *acl, s32 tag, s32 qualifier, s32 permissions)\n{\n    if (!acl)\n        return -EINVAL;\n\n    permissions &= 0x7; // keep only rwx bits\n\n    int idx = find_entry_index(acl, tag, qualifier);\n    if (idx >= 0) {\n        acl->entries[idx].permissions = permissions;\n        return 0;\n    }\n\n    if (acl->count >= MAX_ACL_ENTRIES)\n        return -ENOSPC;\n\n    acl->entries[acl->count].tag = tag;\n    acl->entries[acl->count].qualifier = qualifier;\n    acl->entries[acl->count].permissions = permissions;\n    ++acl->count;\n    return 0;\n}\n\nint acl_remove_entry(acl_t *acl, s32 tag, s32 qualifier)\n{\n    if (!acl)\n        return -EINVAL;\n    int idx = find_entry_index(acl, tag, qualifier);\n    if (idx < 0)\n        return -ENOENT;\n    /* Shift remaining entries left */\n    for (int i = idx; i < acl->count - 1; ++i) {\n        acl->entries[i] = acl->entries[i + 1];\n    }\n    --acl->count;\n    return 0;\n}\n\n/* Compute effective permissions for a given entry, applying the mask when\n   appropriate (named users, named groups, and the owning group). */\nstatic s32 effective_permission(const acl_t *acl, const acl_entry_t *entry)\n{\n    if (!entry)\n        return 0;\n\n    /* Owner and Other are not limited by the mask */\n    if (entry->tag == ACL_USER_OBJ || entry->tag == ACL_OTHER)\n        return entry->permissions & 0x7;\n\n    /* For GROUP_OBJ, USER, GROUP \u2013 mask applies */\n    s32 mask = get_acl_mask(acl);\n    return (entry->permissions & mask) & 0x7;\n}\n\nint acl_check_access(acl_t *acl, s32 owner_uid, s32 owner_gid,\n                     s32 user_uid, s32 user_gid,\n                     s32 *groups, int ngroups,\n                     s32 requested)\n{\n    if (!acl)\n        return -EINVAL;\n    requested &= 0x7;\n    s32 granted = 0;\n\n    /* 1. Owner */\n    if (user_uid == owner_uid) {\n        int idx = find_entry_index(acl, ACL_USER_OBJ, 0);\n        if (idx >= 0)\n            granted = acl->entries[idx].permissions & 0x7;\n        else\n            granted = 0; // should not happen\n        goto evaluate;\n    }\n\n    /* 2. Named user entry */\n    int idx = find_entry_index(acl, ACL_USER, user_uid);\n    if (idx >= 0) {\n        granted = effective_permission(acl, &acl->entries[idx]);\n        goto evaluate;\n    }\n\n    /* 3. Group based permissions \u2013 start with owning group */\n    bool group_match = false;\n    if (user_gid == owner_gid)\n        group_match = true;\n    else {\n        for (int i = 0; i < ngroups; ++i) {\n            if (groups[i] == owner_gid) {\n                group_match = true;\n                break;\n            }\n        }\n    }\n    if (group_match) {\n        idx = find_entry_index(acl, ACL_GROUP_OBJ, 0);\n        if (idx >= 0)\n            granted |= effective_permission(acl, &acl->entries[idx]);\n    }\n\n    /* 4. Named group entries */\n    for (int i = 0; i < ngroups; ++i) {\n        int g = groups[i];\n        idx = find_entry_index(acl, ACL_GROUP, g);\n        if (idx >= 0) {\n            granted |= effective_permission(acl, &acl->entries[idx]);\n        }\n    }\n    /* Also consider the file's owning group if not already handled above */\n    if (!group_match) {\n        // still need to check if there is a named group entry matching owner_gid\n        idx = find_entry_index(acl, ACL_GROUP, owner_gid);\n        if (idx >= 0)\n            granted |= effective_permission(acl, &acl->entries[idx]);\n    }\n\n    if (granted)\n        ; // continue\n    else {\n        /* 5. Fallback to other */\n        idx = find_entry_index(acl, ACL_OTHER, 0);\n        if (idx >= 0)\n            granted = acl->entries[idx].permissions & 0x7;\n    }\n\nevaluate:\n    if ((granted & requested) == requested)\n        return 0;\n    return -EACCES;\n}\n\ns32 acl_get_effective(acl_t *acl, s32 tag, s32 qualifier)\n{\n    if (!acl)\n        return -EINVAL;\n    int idx = find_entry_index(acl, tag, qualifier);\n    if (idx < 0)\n        return 0; // not found \u2013 treated as no permission\n    return effective_permission(acl, &acl->entries[idx]);\n}\n\ns32 acl_to_mode(acl_t *acl)\n{\n    if (!acl)\n        return -EINVAL;\n    s32 mode = 0;\n    int idx;\n\n    /* Owner */\n    idx = find_entry_index(acl, ACL_USER_OBJ, 0);\n    if (idx >= 0)\n        mode |= (acl->entries[idx].permissions & 0x7) << 6;\n\n    /* Group \u2013 use effective permissions for GROUP_OBJ (mask applied) */\n    idx = find_entry_index(acl, ACL_GROUP_OBJ, 0);\n    if (idx >= 0) {\n        s32 grp_perm = effective_permission(acl, &acl->entries[idx]);\n        mode |= (grp_perm & 0x7) << 3;\n    }\n\n    /* Other */\n    idx = find_entry_index(acl, ACL_OTHER, 0);\n    if (idx >= 0)\n        mode |= (acl->entries[idx].permissions & 0x7);\n\n    return mode;\n}\n"
+  },
+  "score": 0.44166666666666665,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.44166666666666665,
+    "compiled": true,
+    "tests_passed": 5,
+    "tests_total": 12,
+    "passed_tests": [
+      "named user no exec",
+      "mask effective",
+      "named group",
+      "remove entry",
+      "group priority"
+    ],
+    "failed_tests": [
+      "init from mode",
+      "owner access",
+      "named user",
+      "stress 500 ops",
+      "complex groups",
+      "mask semantics",
+      "mode reconstruction"
+    ],
+    "correctness_score": 0.4166666666666667,
+    "performance_score": 0.5,
+    "student_time": 0.002273,
+    "reference_time": 0.00084,
+    "performance_ratio": 2.7059523809523807,
+    "output": "Test 1 (init from mode): FAIL (mode=504)\nTest 2 (owner access): FAIL\nTest 3 (named user): FAIL\nTest 4 (named user no exec): PASS\nTest 5 (mask effective): PASS\nTest 6 (named group): PASS\nTest 7 (remove entry): PASS\nTest 8 (stress 500 ops): FAIL\nTest 9 (complex groups): FAIL\nTest 10 (mask semantics): FAIL\nTest 11 (group priority): PASS\nTest 12 (mode reconstruction): FAIL (mode=404)\nScore: 5/12\nPERF_TIME: 0.002273\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

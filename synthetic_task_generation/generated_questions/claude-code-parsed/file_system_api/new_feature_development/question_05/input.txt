@@ -1,0 +1,178 @@
+# New Feature Development Question 5: Access Control Lists (Linux VFS Compatible)
+
+## Background
+Linux implements POSIX Access Control Lists (ACLs) through the VFS layer in `fs/posix_acl.c`. ACLs extend the traditional owner/group/other permission model with named user and group entries. The kernel stores ACLs as extended attributes (`system.posix_acl_access` and `system.posix_acl_default`). The `posix_acl_permission()` function checks access against ACL entries, applying the ACL mask to limit effective permissions for named entries. Each filesystem implements ACL support through `struct posix_acl_xattr_handler`.
+
+## Linux Source Files Reference
+- `fs/posix_acl.c` - Core ACL implementation (posix_acl_permission, posix_acl_valid)
+- `include/linux/posix_acl.h` - ACL structures and constants
+- `fs/xattr.c` - Extended attribute interface for ACL storage
+- `include/uapi/linux/posix_acl.h` - User-visible ACL definitions (ACL_USER, ACL_GROUP, etc.)
+
+## Task
+Implement POSIX-style Access Control Lists for fine-grained file permissions.
+
+## Required Implementation
+
+You must implement the following functions using Linux kernel-compatible types:
+
+```c
+#include <linux/types.h>
+#include <linux/posix_acl.h>
+
+#define MAX_ACL_ENTRIES 32
+#define ACL_USER_OBJ   0x01  /* Owner permissions */
+#define ACL_USER       0x02  /* Named user */
+#define ACL_GROUP_OBJ  0x04  /* Owning group */
+#define ACL_GROUP      0x08  /* Named group */
+#define ACL_MASK       0x10  /* Maximum group/named permissions */
+#define ACL_OTHER      0x20  /* Other permissions */
+
+#define ACL_READ   4
+#define ACL_WRITE  2
+#define ACL_EXEC   1
+
+/* ACL entry - similar to struct posix_acl_entry */
+struct acl_entry {
+    s32 tag;            /* ACL_USER, ACL_GROUP, etc. */
+    s32 qualifier;      /* uid or gid (0 for OBJ types) */
+    s32 permissions;    /* rwx bits */
+};
+
+/* ACL - similar to struct posix_acl */
+struct acl {
+    struct acl_entry entries[MAX_ACL_ENTRIES];
+    u32 count;
+};
+
+/**
+ * Initializes an ACL from traditional Unix permission bits for owner, group, and other.
+ * @param acl Pointer to the ACL structure to initialize (must not be NULL)
+ * @param owner_perms Owner permissions (0-7): ACL_READ=4, ACL_WRITE=2, ACL_EXEC=1
+ * @param group_perms Group permissions (0-7)
+ * @param other_perms Other permissions (0-7)
+ */
+void acl_init_from_mode(acl_t *acl, s32 owner_perms, s32 group_perms, s32 other_perms);
+
+/**
+ * Adds or updates an ACL entry with the specified tag, qualifier, and permissions.
+ * @param acl Pointer to the ACL structure (must not be NULL)
+ * @param tag Entry type: ACL_USER_OBJ, ACL_USER, ACL_GROUP_OBJ, ACL_GROUP, ACL_MASK, or ACL_OTHER
+ * @param qualifier User or group ID (0 for ACL_USER_OBJ, ACL_GROUP_OBJ, ACL_MASK, ACL_OTHER)
+ * @param permissions Permission bits (0-7): ACL_READ=4, ACL_WRITE=2, ACL_EXEC=1
+ * @return 0 on success, -1 if ACL is full
+ */
+int acl_set_entry(acl_t *acl, s32 tag, s32 qualifier, s32 permissions);
+
+/**
+ * Removes an ACL entry matching the specified tag and qualifier.
+ * @param acl Pointer to the ACL structure (must not be NULL)
+ * @param tag Entry type to remove
+ * @param qualifier User or group ID to match
+ * @return 0 on success, -1 if entry not found
+ */
+int acl_remove_entry(acl_t *acl, s32 tag, s32 qualifier);
+
+/**
+ * Checks if a user has the requested access permissions according to the ACL.
+ * @param acl Pointer to the ACL structure (must not be NULL)
+ * @param owner_uid File owner's user ID
+ * @param owner_gid File owner's group ID
+ * @param user_uid User's user ID
+ * @param user_gid User's primary group ID
+ * @param groups Array of supplementary group IDs (can be NULL if ngroups is 0)
+ * @param ngroups Number of supplementary groups
+ * @param requested Requested permissions (0-7): ACL_READ=4, ACL_WRITE=2, ACL_EXEC=1
+ * @return 0 if access granted, -EACCES if access denied
+ */
+int acl_check_access(acl_t *acl, s32 owner_uid, s32 owner_gid, s32 user_uid, s32 user_gid, s32 *groups, int ngroups, s32 requested);
+
+/**
+ * Calculates effective permissions for an entry after applying the ACL mask.
+ * @param acl Pointer to the ACL structure (must not be NULL)
+ * @param tag Entry type to check
+ * @param qualifier User or group ID
+ * @return Effective permissions after mask is applied (0-7)
+ */
+s32 acl_get_effective(acl_t *acl, s32 tag, s32 qualifier);
+
+/**
+ * Converts the ACL to traditional Unix mode bits.
+ * @param acl Pointer to the ACL structure (must not be NULL)
+ * @return Mode bits in octal format (e.g., 0755)
+ */
+s32 acl_to_mode(acl_t *acl);
+```
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions. Do NOT redefine these in your code:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define MAX_ACL_ENTRIES 32
+#define ACL_USER_OBJ   0x01
+#define ACL_USER       0x02
+#define ACL_GROUP_OBJ  0x04
+#define ACL_GROUP      0x08
+#define ACL_MASK       0x10
+#define ACL_OTHER      0x20
+
+#define ACL_READ   4
+#define ACL_WRITE  2
+#define ACL_EXEC   1
+
+typedef struct {
+    int tag;
+    int qualifier;
+    int permissions;
+} acl_entry_t;
+
+typedef struct {
+    acl_entry_t entries[MAX_ACL_ENTRIES];
+    int count;
+} acl_t;
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (70%)**: All tests pass, API behaves as specified
+2. **Performance (30%)**: Your implementation's performance is compared against a reference implementation. Performance tests measure ACL initialization throughput (10000 ops), access check throughput (50000 ops), entry manipulation (20000 ops), and effective permission calculation (100000 ops).
+
+**Performance Scoring (relative to reference implementation):**
+- Within 1.5x of reference time: Full performance credit (100%)
+- Within 2.0x of reference time: Good performance credit (75%)
+- Within 3.0x of reference time: Partial performance credit (50%)
+- Slower than 3.0x: No performance credit (0%)
+
+Different implementation approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

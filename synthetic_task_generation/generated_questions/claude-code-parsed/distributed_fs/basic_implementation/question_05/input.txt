@@ -1,0 +1,119 @@
+# RPC Request/Response Handler with Sequence Numbers
+
+## Background
+Remote Procedure Call (RPC) systems need reliable message delivery over unreliable networks. To ensure exactly-once semantics and handle duplicate requests (which can occur when clients retry after timeouts), RPC systems use sequence numbers. Each message has a sequence counter that both sender and receiver track; when a duplicate is detected (same sequence number), the receiver returns the cached response without re-executing the operation.
+
+This approach is essential in distributed file systems like NFS, where idempotent operations combined with sequence tracking enable robust crash recovery.
+
+## Required Implementation
+
+Implement an RPC request tracker with sequence number handling:
+
+```c
+/**
+ * Initialize the RPC tracker with no active clients.
+ * @param tracker Pointer to the tracker structure to initialize; must not be NULL
+ */
+void rpc_tracker_init(rpc_tracker_t *tracker);
+
+/**
+ * Register a new client with the RPC tracker.
+ * @param tracker Pointer to the initialized tracker structure
+ * @param client_id Unique identifier for the client (any uint32_t value is valid)
+ * @return Client slot index (0 to MAX_CLIENTS-1) on success, -1 if tracker is full
+ */
+int rpc_register_client(rpc_tracker_t *tracker, uint32_t client_id);
+
+/**
+ * Check if an incoming request is new or a duplicate.
+ * @param tracker Pointer to the initialized tracker structure
+ * @param client_id Identifier of the client sending the request
+ * @param seq_num Sequence number of the request; starts at 1 and increments with each new request
+ * @param cached_result Output parameter that receives the cached result if request is duplicate; may be NULL if not needed
+ * @return 0 if new request (proceed with execution), 1 if duplicate with cached response available, -1 on error (client not found or sequence invalid)
+ */
+int rpc_check_request(rpc_tracker_t *tracker, uint32_t client_id, uint32_t seq_num, int32_t *cached_result);
+
+/**
+ * Record the response for a completed request to enable duplicate detection.
+ * @param tracker Pointer to the initialized tracker structure
+ * @param client_id Identifier of the client that sent the request
+ * @param seq_num Sequence number of the completed request
+ * @param result Result value to cache for potential duplicate requests
+ * @return 0 on success, -1 if client not found
+ */
+int rpc_record_response(rpc_tracker_t *tracker, uint32_t client_id, uint32_t seq_num, int32_t result);
+
+/**
+ * Get the expected sequence number for the next request from a client.
+ * @param tracker Pointer to the initialized tracker structure
+ * @param client_id Identifier of the client to query
+ * @param seq_out Output parameter that receives the expected sequence number; must not be NULL
+ * @return 0 on success with expected sequence in seq_out, -1 if client not found
+ */
+int rpc_get_expected_seq(rpc_tracker_t *tracker, uint32_t client_id, uint32_t *seq_out);
+```
+
+## Requirements
+1. `rpc_tracker_init`: Initialize tracker with no active clients
+2. `rpc_register_client`: Add a client, set expected_seq to 1
+3. `rpc_check_request`: If seq_num matches expected, return 0 (new). If seq_num < expected and cached, return 1 and fill cached_result. Otherwise return -1
+4. `rpc_record_response`: Cache the response, increment expected_seq
+5. `rpc_get_expected_seq`: Return the expected sequence number for the client
+
+## Scoring
+
+Total 6 points, Pass threshold 4/6 (67%)
+
+Provide your implementation of the five functions.
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define MAX_CLIENTS 16
+#define CACHE_SIZE 8
+
+typedef struct {
+    uint32_t seq_num;
+    int32_t result;
+    bool valid;
+} cached_response_t;
+
+typedef struct {
+    uint32_t client_id;
+    uint32_t expected_seq;
+    cached_response_t cache[CACHE_SIZE];
+    bool active;
+} client_state_t;
+
+typedef struct {
+    client_state_t clients[MAX_CLIENTS];
+    int client_count;
+} rpc_tracker_t;
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

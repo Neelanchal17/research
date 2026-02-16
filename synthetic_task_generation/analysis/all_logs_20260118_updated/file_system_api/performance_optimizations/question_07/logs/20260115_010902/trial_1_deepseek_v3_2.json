@@ -1,0 +1,21 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T02:18:53.435136",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "file_system_api/performance_optimizations/question_07",
+  "input_tokens": 729,
+  "output_tokens": 4268,
+  "total_tokens": 4997,
+  "prompt_length": 2900,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <fcntl.h>\n#include <unistd.h>\n#include <time.h>\n\nvoid fdp_init(struct fd_pool *pool)\n{\n    if (!pool) return;\n    \n    memset(pool, 0, sizeof(struct fd_pool));\n    for (int i = 0; i < MAX_POOL_SIZE; i++) {\n        pool->entries[i].fd = -1;\n        pool->entries[i].valid = false;\n        pool->entries[i].ref_count = 0;\n        pool->entries[i].path[0] = '\\0';\n        pool->entries[i].last_use = 0;\n    }\n    pool->count = 0;\n    pool->opens = 0;\n    pool->closes = 0;\n    pool->hits = 0;\n}\n\nstatic u64 get_timestamp(void)\n{\n    struct timespec ts;\n    clock_gettime(CLOCK_MONOTONIC, &ts);\n    return (u64)ts.tv_sec * 1000000000 + (u64)ts.tv_nsec;\n}\n\nstatic int find_entry(struct fd_pool *pool, const char *path)\n{\n    for (int i = 0; i < MAX_POOL_SIZE; i++) {\n        if (pool->entries[i].valid &&\n            strcmp(pool->entries[i].path, path) == 0) {\n            return i;\n        }\n    }\n    return -1;\n}\n\nstatic int allocate_slot(struct fd_pool *pool)\n{\n    for (int i = 0; i < MAX_POOL_SIZE; i++) {\n        if (!pool->entries[i].valid) {\n            return i;\n        }\n    }\n    \n    int lru_idx = -1;\n    u64 oldest = get_timestamp();\n    \n    for (int i = 0; i < MAX_POOL_SIZE; i++) {\n        if (pool->entries[i].valid && pool->entries[i].ref_count == 0) {\n            if (pool->entries[i].last_use < oldest) {\n                oldest = pool->entries[i].last_use;\n                lru_idx = i;\n            }\n        }\n    }\n    \n    if (lru_idx >= 0) {\n        close(pool->entries[lru_idx].fd);\n        pool->closes++;\n        pool->entries[lru_idx].valid = false;\n        pool->entries[lru_idx].path[0] = '\\0';\n        pool->count--;\n        return lru_idx;\n    }\n    \n    return -1;\n}\n\nint fdp_open(struct fd_pool *pool, const char *path, int flags)\n{\n    if (!pool || !path) return -1;\n    \n    int idx = find_entry(pool, path);\n    if (idx >= 0) {\n        pool->entries[idx].ref_count++;\n        pool->entries[idx].last_use = get_timestamp();\n        pool->hits++;\n        return pool->entries[idx].fd;\n    }\n    \n    int new_fd = open(path, flags);\n    if (new_fd < 0) {\n        return -1;\n    }\n    \n    pool->opens++;\n    \n    int slot = allocate_slot(pool);\n    if (slot >= 0) {\n        pool->entries[slot].fd = new_fd;\n        strncpy(pool->entries[slot].path, path, sizeof(pool->entries[slot].path) - 1);\n        pool->entries[slot].path[sizeof(pool->entries[slot].path) - 1] = '\\0';\n        pool->entries[slot].ref_count = 1;\n        pool->entries[slot].valid = true;\n        pool->entries[slot].last_use = get_timestamp();\n        pool->count++;\n    } else {\n        return new_fd;\n    }\n    \n    return new_fd;\n}\n\nvoid fdp_close(struct fd_pool *pool, int fd)\n{\n    if (!pool || fd < 0) return;\n    \n    for (int i = 0; i < MAX_POOL_SIZE; i++) {\n        if (pool->entries[i].valid && pool->entries[i].fd == fd) {\n            if (pool->entries[i].ref_count > 0) {\n                pool->entries[i].ref_count--;\n            }\n            \n            if (pool->entries[i].ref_count == 0) {\n                pool->entries[i].last_use = get_timestamp();\n            }\n            return;\n        }\n    }\n    \n    close(fd);\n    pool->closes++;\n}\n\nu32 fdp_get_open_count(struct fd_pool *pool)\n{\n    if (!pool) return 0;\n    \n    u32 open_count = 0;\n    for (int i = 0; i < MAX_POOL_SIZE; i++) {\n        if (pool->entries[i].valid && pool->entries[i].ref_count > 0) {\n            open_count++;\n        }\n    }\n    return open_count;\n}\n\nfloat fdp_hit_rate(struct fd_pool *pool)\n{\n    if (!pool || pool->opens == 0) return 0.0f;\n    return (float)pool->hits / (float)pool->opens;\n}\n"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0
+  },
+  "error": null,
+  "error_traceback": null
+}

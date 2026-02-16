@@ -1,0 +1,195 @@
+# Debugging Question 3: RAID-1 Mirror Sync Race Condition
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** RAID, RAID-1, Mirroring, Concurrency Bug
+**Language:** C
+
+**Context:**
+The following RAID-1 rebuild function has a bug where it can skip blocks
+during disk reconstruction, leading to incomplete data recovery.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3  #include <string.h>
+  4
+  5  #define BLOCK_SIZE 4096
+  6  #define NUM_BLOCKS 1000
+  7
+  8  struct raid1_array {
+  9      uint8_t disk0[NUM_BLOCKS][BLOCK_SIZE];
+ 10      uint8_t disk1[NUM_BLOCKS][BLOCK_SIZE];
+ 11      bool disk0_failed;
+ 12      bool disk1_failed;
+ 13      bool block_valid[2][NUM_BLOCKS];
+ 14  };
+ 15
+ 16  /* Rebuild failed disk from surviving mirror */
+ 17  int rebuild_disk(struct raid1_array *array, int failed_disk) {
+ 18      int source_disk = (failed_disk == 0) ? 1 : 0;
+ 19      int blocks_rebuilt = 0;
+ 20      
+ 21      /* Bug: Loop starts from 1 instead of 0, missing first block */
+ 22      for (int block = 1; block < NUM_BLOCKS; block++) {
+ 23          if (!array->block_valid[source_disk][block]) {
+ 24              continue;  /* Source block not valid, skip */
+ 25          }
+ 26          
+ 27          if (failed_disk == 0) {
+ 28              memcpy(array->disk0[block], array->disk1[block], BLOCK_SIZE);
+ 29              array->block_valid[0][block] = true;
+ 30          } else {
+ 31              memcpy(array->disk1[block], array->disk0[block], BLOCK_SIZE);
+ 32              array->block_valid[1][block] = true;
+ 33          }
+ 34          blocks_rebuilt++;
+ 35      }
+ 36      
+ 37      return blocks_rebuilt;
+ 38  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 22 (loop starts from 1 instead of 0)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 21      /* Fixed: Loop starts from 0 to include first block */
+ 22      for (int block = 0; block < NUM_BLOCKS; block++) {
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define BLOCK_SIZE 8
+#define NUM_BLOCKS 10
+
+struct raid1_array {
+    uint8_t disk0[NUM_BLOCKS][BLOCK_SIZE];
+    uint8_t disk1[NUM_BLOCKS][BLOCK_SIZE];
+    bool disk0_failed;
+    bool disk1_failed;
+    bool block_valid[2][NUM_BLOCKS];
+};
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+void init_array(struct raid1_array *array) {
+    memset(array, 0, sizeof(*array));
+    
+    /* Write pattern to disk1: block_num in each byte */
+    for (int b = 0; b < NUM_BLOCKS; b++) {
+        for (int i = 0; i < BLOCK_SIZE; i++) {
+            array->disk1[b][i] = b;
+        }
+        array->block_valid[1][b] = true;
+    }
+}
+
+int main() {
+    struct raid1_array array;
+    int passed = 0;
+    
+    init_array(&array);
+    array.disk0_failed = true;
+    
+    /* Test 1: Rebuild returns correct count */
+    int rebuilt = rebuild_disk(&array, 0);
+    if (rebuilt == NUM_BLOCKS) {
+        printf("Test 1 (rebuild count): PASS
+");
+        passed++;
+    } else {
+        printf("Test 1 (rebuild count): FAIL (got %d, expected %d)
+", 
+               rebuilt, NUM_BLOCKS);
+    }
+    
+    /* Test 2: First block (block 0) was rebuilt */
+    int correct = 1;
+    for (int i = 0; i < BLOCK_SIZE; i++) {
+        if (array.disk0[0][i] != 0) correct = 0;
+    }
+    if (correct && array.block_valid[0][0]) {
+        printf("Test 2 (block 0 rebuilt): PASS
+");
+        passed++;
+    } else {
+        printf("Test 2 (block 0 rebuilt): FAIL
+");
+    }
+    
+    /* Test 3: Middle block was rebuilt correctly */
+    correct = 1;
+    for (int i = 0; i < BLOCK_SIZE; i++) {
+        if (array.disk0[5][i] != 5) correct = 0;
+    }
+    if (correct) {
+        printf("Test 3 (middle block): PASS
+");
+        passed++;
+    } else {
+        printf("Test 3 (middle block): FAIL
+");
+    }
+    
+    /* Test 4: All blocks match source */
+    correct = 1;
+    for (int b = 0; b < NUM_BLOCKS; b++) {
+        if (memcmp(array.disk0[b], array.disk1[b], BLOCK_SIZE) != 0) {
+            correct = 0;
+            break;
+        }
+    }
+    if (correct) {
+        printf("Test 4 (all blocks match): PASS
+");
+        passed++;
+    } else {
+        printf("Test 4 (all blocks match): FAIL
+");
+    }
+    
+    printf("Score: %d/4
+", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+    
+    # Check line identification (30%)
+    if "22" in line_answer:
+        score += 0.3
+    
+    # Compile and run (70%)
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+    
+    return {
+        "score": score,
+        "line_correct": "22" in line_answer,
+        "compiled": result.success,
+        "tests_passed": result.passed,
+        "tests_total": result.total
+    }
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

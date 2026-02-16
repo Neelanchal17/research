@@ -1,0 +1,37 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-14T12:07:54.517305",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "data_integrity/performance_optimizations/question_03",
+  "input_tokens": 893,
+  "output_tokens": 766,
+  "total_tokens": 1659,
+  "prompt_length": 3644,
+  "llm_response": {
+    "code": "/* Kernel-compatible checksum cache design */\n#include <stdint.h>\n#include <stdbool.h>\n\n#define CACHE_BITS 14\n\nstruct checksum_cache_entry {\n    struct hlist_node node;\n    struct rcu_head rcu;\n    uint64_t sector;\n    uint32_t checksum;\n    unsigned long verified_jiffies;\n};\n\nstruct checksum_cache {\n    struct hlist_head table[1 << CACHE_BITS];\n    spinlock_t lock;\n    int entries;\n    int max_entries;\n    unsigned long ttl_jiffies;\n};\n\nstatic struct checksum_cache_entry *cache_lookup(\n    struct checksum_cache *cache, uint64_t sector)\n{\n    struct checksum_cache_entry *entry;\n    uint32_t hash = (sector * 1234567) >> (64 - CACHE_BITS);\n    \n    __rcu_read_lock();\n    struct hlist_head *head = &cache->table[hash];\n    hlist_for_each_entry_rcu(entry, head, node) {\n        if (entry->sector == sector) {\n            if (jiffies < entry->verified_jiffies + cache->ttl_jiffies) {\n                __rcu_read_unlock();\n                return entry;\n            }\n        }\n    }\n    __rcu_read_unlock();\n    return NULL;\n}\n\nstatic void cache_invalidate(struct checksum_cache *cache, uint64_t sector)\n{\n    struct checksum_cache_entry *entry;\n    uint32_t hash = (sector * 1234567) >> (64 - CACHE_BITS);\n    \n    __spin_lock(&cache->lock);\n    struct hlist_head *head = &cache->table[hash];\n    hlist_for_each_entry_rcu(entry, head, node) {\n        if (entry->sector == sector) {\n            hlist_del_rcu(&entry->node);\n            __call_rcu(&entry->rcu, cache_entry_free_rcu);\n            cache->entries--;\n            break;\n        }\n    }\n    __spin_unlock(&cache->lock);\n}\n\nstatic void cache_insert(struct checksum_cache *cache, uint64_t sector, uint32_t checksum)\n{\n    struct checksum_cache_entry *entry;\n    uint32_t hash = (sector * 1234567) >> (64 - CACHE_BITS);\n\n    entry = malloc(sizeof(struct checksum_cache_entry));\n    if (!entry) return;\n\n    entry->sector = sector;\n    entry->checksum = checksum;\n    entry->verified_jiffies = jiffies;\n\n    __spin_lock(&cache->lock);\n    if (cache->entries >= cache->max_entries) {\n        /* Simple eviction: remove first entry in table */\n        struct hlist_head *head = &cache->table[0];\n        struct checksum_cache_entry *victim;\n        hlist_for_each_entry_rcu(victim, head, node) {\n            hlist_del_rcu(&victim->node);\n            __call_rcu(&victim->rcu, cache_entry_free_rcu);\n            cache->entries--;\n            break;\n        }\n    }\n\n    hlist_add_head_rcu(&entry->node, &cache->table[hash]);\n    cache->entries++;\n    __spin_unlock(&cache->lock);\n}"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "cache_design_covered": true,
+    "invalidation_covered": true,
+    "performance_covered": false,
+    "cache_keywords_found": [
+      "cache",
+      "ttl",
+      "max_entries",
+      "lookup",
+      "hash"
+    ],
+    "invalidation_keywords_found": [
+      "invalidat",
+      "evict",
+      "remove"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,234 @@
+# Directory Change Notifications (inotify-style) Implementation
+
+## Background
+Directory change notifications allow applications to be notified when files or directories change, rather than polling for changes. Linux's inotify interface provides events for file creation, deletion, modification, and moves. In distributed file systems, implementing such notifications requires tracking watches and propagating events from the server to clients.
+
+## Required Implementation
+
+Implement the following functions for an inotify-style notification manager:
+
+```c
+/**
+ * Initialize the notification manager with maximum queued events per client.
+ * @param mgr Pointer to the notification manager structure to initialize; must not be NULL
+ * @param max_queued_events Maximum number of events to queue per client before dropping
+ */
+void notification_manager_init(notification_manager_t *mgr, int max_queued_events);
+
+/**
+ * Add a watch on a directory for specific events.
+ * @param mgr Pointer to the initialized notification manager
+ * @param client_id Unique identifier for the client registering the watch
+ * @param inode_num Inode number of the directory to watch
+ * @param mask Bitmask of event types to watch for (EVENT_CREATE, EVENT_DELETE, etc.)
+ * @param recursive If true, watch subdirectories as well
+ * @param wd_out Output parameter that receives the watch descriptor; must not be NULL
+ * @return 0 on success with wd_out populated, -1 on failure
+ */
+int add_watch(notification_manager_t *mgr, const char *client_id, uint32_t inode_num,
+              uint32_t mask, bool recursive, watch_descriptor_t *wd_out);
+
+/**
+ * Remove a watch by its descriptor ID.
+ * @param mgr Pointer to the initialized notification manager
+ * @param wd Watch descriptor ID to remove
+ * @return 0 on success, -1 if watch not found
+ */
+int remove_watch(notification_manager_t *mgr, int wd);
+
+/**
+ * Get all watches registered by a client.
+ * @param mgr Pointer to the initialized notification manager
+ * @param client_id The client ID to query
+ * @param watches Output array to receive watch descriptors
+ * @param max_watches Maximum number of watches the array can hold
+ * @return Count of watches found
+ */
+int get_watches_for_client(notification_manager_t *mgr, const char *client_id,
+                            watch_descriptor_t watches[], int max_watches);
+
+/**
+ * Generate an event for a directory operation and notify watchers.
+ * @param mgr Pointer to the initialized notification manager
+ * @param inode_num Inode number of the directory where the event occurred
+ * @param event_type Type of event (EVENT_CREATE, EVENT_DELETE, EVENT_MODIFY, etc.)
+ * @param name Name of the file or directory that triggered the event
+ * @return Count of watchers notified
+ */
+int generate_event(notification_manager_t *mgr, uint32_t inode_num,
+                   uint32_t event_type, const char *name);
+
+/**
+ * Get pending events for a client, removing them from the queue.
+ * @param mgr Pointer to the initialized notification manager
+ * @param client_id The client ID to retrieve events for
+ * @param events Output array to receive the events
+ * @param max_events Maximum number of events to retrieve
+ * @return Count of events retrieved
+ */
+int get_pending_events(notification_manager_t *mgr, const char *client_id,
+                       event_t events[], int max_events);
+
+/**
+ * Peek at pending events without removing them from the queue.
+ * @param mgr Pointer to the initialized notification manager
+ * @param client_id The client ID to query
+ * @param events Output array to receive copies of the events
+ * @param max_events Maximum number of events to return
+ * @return Count of events returned
+ */
+int peek_pending_events(notification_manager_t *mgr, const char *client_id,
+                        event_t events[], int max_events);
+
+/**
+ * Clear all pending events for a client.
+ * @param mgr Pointer to the initialized notification manager
+ * @param client_id The client ID whose events should be cleared
+ * @return Count of events cleared
+ */
+int clear_events(notification_manager_t *mgr, const char *client_id);
+
+/**
+ * Get count of pending events for a client.
+ * @param mgr Pointer to the initialized notification manager
+ * @param client_id The client ID to query
+ * @return Count of pending events, or 0 if client not found
+ */
+int get_pending_event_count(notification_manager_t *mgr, const char *client_id);
+
+/**
+ * Set a callback function to be called immediately when events occur.
+ * @param mgr Pointer to the initialized notification manager
+ * @param client_id The client ID to set the callback for
+ * @param callback Function pointer to call when events occur; receives event and user_data
+ * @param user_data User-defined data passed to the callback
+ * @return 0 on success
+ */
+int set_event_callback(notification_manager_t *mgr, const char *client_id,
+                       void (*callback)(event_t *event, void *user_data), void *user_data);
+
+/**
+ * Remove all watches for a client.
+ * @param mgr Pointer to the initialized notification manager
+ * @param client_id The client ID whose watches should be removed
+ * @return Count of watches removed
+ */
+int remove_client_watches(notification_manager_t *mgr, const char *client_id);
+```
+
+## Requirements
+1. `notification_manager_init`: Initialize all data structures, set max_queued_events
+2. `add_watch`: Create new watch with unique wd, associate with client and inode
+3. `remove_watch`: Remove watch from all tracking structures
+4. `get_watches_for_client`: Return list of watch descriptors for a client
+5. `generate_event`: Create events for matching watches, respecting event mask filtering
+6. `get_pending_events`: Retrieve and remove events from client's queue
+7. `peek_pending_events`: View events without removing them
+8. `clear_events`: Remove all pending events for a client
+9. `get_pending_event_count`: Return count of pending events
+10. `set_event_callback`: Register callback for immediate event notification
+11. `remove_client_watches`: Remove all watches belonging to a specific client
+
+## Scoring
+
+Total 10 points, Pass threshold 5/10 (50%)
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define MAX_WATCHES 64
+#define MAX_CLIENTS 16
+#define MAX_EVENTS_PER_CLIENT 100
+#define MAX_CLIENT_ID 64
+#define MAX_NAME_LEN 128
+
+/* Event type flags */
+#define EVENT_CREATE     0x01
+#define EVENT_DELETE     0x02
+#define EVENT_MODIFY     0x04
+#define EVENT_ATTRIB     0x08
+#define EVENT_MOVE_FROM  0x10
+#define EVENT_MOVE_TO    0x20
+#define EVENT_CLOSE_WRITE 0x40
+#define EVENT_ALL        0x7F
+
+typedef struct {
+    int wd;                         /* Watch descriptor ID */
+    char client_id[MAX_CLIENT_ID];
+    uint32_t inode_num;
+    uint32_t mask;                  /* Event types to watch for */
+    bool recursive;
+    bool in_use;
+} watch_descriptor_t;
+
+typedef struct {
+    int wd;                         /* Watch descriptor that triggered this */
+    uint32_t mask;                  /* Event type */
+    char name[MAX_NAME_LEN];        /* Name of file/dir that triggered event */
+    uint32_t inode_num;             /* Directory being watched */
+    double timestamp;
+    bool in_use;
+} event_t;
+
+typedef struct {
+    char client_id[MAX_CLIENT_ID];
+    event_t events[MAX_EVENTS_PER_CLIENT];
+    int head;                       /* Index of first event */
+    int tail;                       /* Index after last event */
+    int count;                      /* Number of events in queue */
+    void (*callback)(event_t *event, void *user_data);
+    void *user_data;
+    bool in_use;
+} client_queue_t;
+
+typedef struct {
+    int max_queued_events;
+    int next_wd;
+    watch_descriptor_t watches[MAX_WATCHES];
+    client_queue_t client_queues[MAX_CLIENTS];
+} notification_manager_t;
+
+/* Helper function to get current time as double */
+static inline double get_current_time(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, consistency maintained
+2. **Performance (30%)**: Latency, throughput
+3. **Fault Tolerance (30%)**: Handles failures gracefully
+
+Different distributed system approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

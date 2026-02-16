@@ -1,0 +1,97 @@
+# Debugging Question 8: Inode CG Offset Calculation Error
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** Fast File System, Inode Table, Offset
+**Language:** C
+
+**Buggy Code:**
+```c
+#define NUM_CG 8
+#define INODES_PER_CG 256
+
+struct inode {
+    uint32_t mode;
+    uint32_t size;
+};
+
+struct inode inode_table[NUM_CG * INODES_PER_CG];
+
+struct inode* get_inode(int inum) {
+    if (inum < 0 || inum >= NUM_CG * INODES_PER_CG) return NULL;
+
+    int cg = inum / INODES_PER_CG;
+    // BUG ON LINE 15: Wrong offset within CG
+    int offset = inum / INODES_PER_CG;  // Line 15
+
+    return &inode_table[cg * INODES_PER_CG + offset];
+}
+
+int get_inode_cg(int inum) {
+    return inum / INODES_PER_CG;
+}
+```
+
+**Expected Answer:**
+- Bug Location: Line 15
+- Bug Type: Uses division instead of modulo for offset calculation
+- Should use `inum % INODES_PER_CG` to get position within the CG
+
+**Expected Fix:**
+```c
+// Line 15 should be:
+int offset = inum % INODES_PER_CG;  // Modulo for offset within CG
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define NUM_CG 8
+#define INODES_PER_CG 256
+
+struct inode {
+    uint32_t mode;
+    uint32_t size;
+};
+
+struct inode inode_table[NUM_CG * INODES_PER_CG];
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+
+    /* Initialize with unique values */
+    for (int i = 0; i < NUM_CG * INODES_PER_CG; i++) {
+        inode_table[i].mode = i;
+        inode_table[i].size = i * 100;
+    }
+
+    /* Test 1: First inode in first CG */
+    struct inode *ip = get_inode(0);
+    if (ip && ip->mode == 0) {
+        printf("Test 1 (inode 0): PASS\n"); passed++;
+    } else { printf("Test 1 (inode 0): FAIL\n"); }
+
+    /* Test 2: Inode in second CG */
+    ip = get_inode(INODES_PER_CG + 5);
+    if (ip && ip->mode == INODES_PER_CG + 5) {
+        printf("Test 2 (cg 1 inode): PASS\n"); passed++;
+    } else { printf("Test 2 (cg 1 inode): FAIL (got mode=%u)\n", ip ? ip->mode : 0); }
+
+    /* Test 3: Last inode in CG */
+    ip = get_inode(INODES_PER_CG - 1);
+    if (ip && ip->mode == INODES_PER_CG - 1) {
+        printf("Test 3 (last in cg): PASS\n"); passed++;
+    } else { printf("Test 3 (last in cg): FAIL\n"); }
+
+    printf("Score: %d/3\n", passed);
+    return passed == 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 3 points

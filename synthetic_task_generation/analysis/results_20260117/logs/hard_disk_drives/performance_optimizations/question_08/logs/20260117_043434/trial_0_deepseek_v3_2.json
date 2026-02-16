@@ -1,0 +1,30 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-17T06:15:23.031422",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "hard_disk_drives/performance_optimizations/question_08",
+  "input_tokens": 1091,
+  "output_tokens": 1679,
+  "total_tokens": 2770,
+  "prompt_length": 4338,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n\nvoid ncq_init(struct ncq_optimizer *ncq, int queue_depth, int rpm) {\n    memset(ncq, 0, sizeof(struct ncq_optimizer));\n    ncq->queue_depth = (queue_depth <= NCQ_DEPTH) ? queue_depth : NCQ_DEPTH;\n    ncq->rpm = rpm;\n    ncq->submission_counter = 0;\n}\n\nint ncq_enqueue(struct ncq_optimizer *ncq, int lba, int num_sectors, bool is_read) {\n    for (int i = 0; i < ncq->queue_depth; i++) {\n        if (!ncq->queue[i].active) {\n            ncq->queue[i].lba = lba;\n            ncq->queue[i].num_sectors = num_sectors;\n            ncq->queue[i].is_read = is_read;\n            ncq->queue[i].active = true;\n            ncq->queue[i].submission_order = ncq->submission_counter++;\n            return i;\n        }\n    }\n    return -1;\n}\n\nstatic int seek_distance(int lba1, int lba2) {\n    int dist = lba1 - lba2;\n    return (dist < 0) ? -dist : dist;\n}\n\nstatic int find_nearest(struct ncq_optimizer *ncq, int current_lba, bool *visited) {\n    int min_dist = 0x7FFFFFFF;\n    int min_idx = -1;\n    for (int i = 0; i < ncq->queue_depth; i++) {\n        if (ncq->queue[i].active && !visited[i]) {\n            int dist = seek_distance(current_lba, ncq->queue[i].lba);\n            if (dist < min_dist) {\n                min_dist = dist;\n                min_idx = i;\n            }\n        }\n    }\n    return min_idx;\n}\n\nint ncq_get_optimal_order(struct ncq_optimizer *ncq, int current_lba, int *out_tags, int max_tags) {\n    bool visited[NCQ_DEPTH] = {0};\n    int count = 0;\n    int naive_seek = 0;\n    int opt_seek = 0;\n    int cur_naive = current_lba;\n    int cur_opt = current_lba;\n    \n    for (int i = 0; i < ncq->queue_depth; i++) {\n        if (ncq->queue[i].active) {\n            for (int j = i + 1; j < ncq->queue_depth; j++) {\n                if (ncq->queue[j].active && ncq->queue[i].submission_order > ncq->queue[j].submission_order) {\n                    ncq->commands_reordered++;\n                }\n            }\n        }\n    }\n    \n    for (int i = 0; i < ncq->queue_depth; i++) {\n        if (!ncq->queue[i].active) continue;\n        int next = -1;\n        for (int j = 0; j < ncq->queue_depth; j++) {\n            if (ncq->queue[j].active && ncq->queue[j].submission_order == i) {\n                next = j;\n                break;\n            }\n        }\n        if (next != -1) {\n            naive_seek += seek_distance(cur_naive, ncq->queue[next].lba);\n            cur_naive = ncq->queue[next].lba;\n        }\n    }\n    \n    for (int i = 0; i < max_tags; i++) {\n        int idx = find_nearest(ncq, cur_opt, visited);\n        if (idx == -1) break;\n        visited[idx] = true;\n        out_tags[count++] = idx;\n        opt_seek += seek_distance(cur_opt, ncq->queue[idx].lba);\n        cur_opt = ncq->queue[idx].lba;\n    }\n    \n    ncq->total_seek_naive += naive_seek;\n    ncq->total_seek_optimized += opt_seek;\n    return count;\n}\n\nvoid ncq_complete(struct ncq_optimizer *ncq, int tag) {\n    if (tag >= 0 && tag < ncq->queue_depth) {\n        ncq->queue[tag].active = false;\n    }\n}\n\nint ncq_get_commands_reordered(struct ncq_optimizer *ncq) {\n    return ncq->commands_reordered;\n}\n\nint ncq_get_seek_savings(struct ncq_optimizer *ncq) {\n    return ncq->total_seek_naive - ncq->total_seek_optimized;\n}\n"
+  },
+  "score": 0.4666666666666666,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.4666666666666666,
+    "correctness_score": 0.6666666666666666,
+    "performance_score": 0.0,
+    "passed": 2,
+    "total": 3,
+    "compiled": true,
+    "output": "Test 1 (near LBAs first): PASS\nTest 2 (reordered 0): FAIL\nTest 3 (seek savings 2998400): PASS\nScore: 2/3\nPERF_TIME: 0.010324\n",
+    "student_time": 0.010324,
+    "reference_time": 0.001634,
+    "time_ratio": 6.318237454100367
+  },
+  "error": null,
+  "error_traceback": null
+}

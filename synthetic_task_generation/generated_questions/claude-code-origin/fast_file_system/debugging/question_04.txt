@@ -1,0 +1,92 @@
+# Debugging Question 4: Rotational Delay Calculation Wrong
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** Fast File System, Rotational Delay, Block Layout
+**Language:** C
+
+**Buggy Code:**
+```c
+#define BLOCKS_PER_TRACK 32
+#define SECTORS_PER_BLOCK 8
+#define READ_TIME_SECTORS 2  /* Sectors disk rotates during block read */
+
+int calculate_optimal_next_block(int current_block) {
+    int current_sector = current_block * SECTORS_PER_BLOCK;
+
+    // BUG ON LINE 9: Wrong sector position after read
+    int next_sector = current_sector + SECTORS_PER_BLOCK;  // Line 9
+
+    int optimal_block = next_sector / SECTORS_PER_BLOCK;
+    return optimal_block % BLOCKS_PER_TRACK;
+}
+
+int alloc_next_sequential(uint32_t *track_bitmap, int current_block) {
+    int optimal = calculate_optimal_next_block(current_block);
+    int search_start = optimal;
+
+    do {
+        if (!(*track_bitmap & (1 << optimal))) {
+            *track_bitmap |= (1 << optimal);
+            return optimal;
+        }
+        optimal = (optimal + 1) % BLOCKS_PER_TRACK;
+    } while (optimal != search_start);
+
+    return -1;
+}
+```
+
+**Expected Answer:**
+- Bug Location: Line 9
+- Bug Type: Fails to account for rotation during read time
+- Should add READ_TIME_SECTORS to account for disk rotation during the read
+
+**Expected Fix:**
+```c
+// Line 9 should be:
+int next_sector = current_sector + SECTORS_PER_BLOCK + READ_TIME_SECTORS;
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define BLOCKS_PER_TRACK 32
+#define SECTORS_PER_BLOCK 8
+#define READ_TIME_SECTORS 2
+
+__STUDENT_CODE__
+
+int main() {
+    uint32_t bitmap = 0;
+    int passed = 0;
+
+    /* Test 1: Optimal next is not immediately adjacent */
+    int opt = calculate_optimal_next_block(0);
+    if (opt != 1) {
+        printf("Test 1 (not adjacent): PASS (got %d)\n", opt); passed++;
+    } else { printf("Test 1 (not adjacent): FAIL\n"); }
+
+    /* Test 2: Sequential allocation skips correctly */
+    bitmap = 0;
+    int b1 = alloc_next_sequential(&bitmap, 5);
+    if (b1 != 6) {  /* Should skip due to rotation */
+        printf("Test 2 (skip rotation): PASS\n"); passed++;
+    } else { printf("Test 2 (skip rotation): FAIL\n"); }
+
+    /* Test 3: Wrap around at track boundary */
+    int opt_wrap = calculate_optimal_next_block(31);
+    if (opt_wrap < BLOCKS_PER_TRACK) {
+        printf("Test 3 (wrap): PASS\n"); passed++;
+    } else { printf("Test 3 (wrap): FAIL\n"); }
+
+    printf("Score: %d/3\n", passed);
+    return passed == 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 3 points

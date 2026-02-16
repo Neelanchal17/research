@@ -1,0 +1,25 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-16T11:31:54.439668",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "flash_ssd/performance_optimizations/question_08",
+  "input_tokens": 756,
+  "output_tokens": 2410,
+  "total_tokens": 3166,
+  "prompt_length": 2986,
+  "llm_response": {
+    "code": "/*\n * TRIM buffer implementation for SSD discard batching.\n * This code follows the required API and uses standard C library\n * allocation functions to emulate kmalloc/kfree semantics.\n */\n\n#include <stdlib.h>\n#include <stddef.h>\n\n/* Global statistics for latency calculation */\nstatic long long g_total_latency_us = 0;   /* sum of all latencies */\nstatic int        g_processed_trims = 0;   /* number of trims processed */\n\n/* Destroy a TRIM buffer \u2013 free allocated memory */\nvoid tbuf_destroy(TRIMBuffer *tb)\n{\n    if (!tb)\n        return;\n\n    if (tb->pending) {\n        free(tb->pending);\n        tb->pending = NULL;\n    }\n    if (tb->timestamps) {\n        free(tb->timestamps);\n        tb->timestamps = NULL;\n    }\n\n    tb->pending_count = 0;\n    tb->batch_size    = 0;\n    tb->timeout_ms    = 0;\n    tb->batches_sent  = 0;\n    tb->total_trims   = 0;\n}\n\n/* Return the average latency (in micro\u2011seconds) of processed trims */\nint tbuf_get_avg_latency(TRIMBuffer *tb)\n{\n    (void)tb; /* unused \u2013 latency is kept in global counters */\n    if (g_processed_trims == 0)\n        return 0;\n    return (int)(g_total_latency_us / g_processed_trims);\n}\n\n/* Return the batching efficiency as a percentage (0\u2011100). */\nint tbuf_get_efficiency(TRIMBuffer *tb)\n{\n    if (tb->total_trims == 0)\n        return 100;\n\n    /* Efficiency = (trim commands saved) / total trims * 100 */\n    /* One batch replaces \"batch_size\" individual commands, so the number\n     * of commands saved is total_trims - batches_sent.\n     */\n    int saved = tb->total_trims - tb->batches_sent;\n    if (saved < 0)\n        saved = 0;\n    return (saved * 100) / tb->total_trims;\n}\n\n/* Initialise a TRIM buffer. n = batch size, n2 = timeout in ms */\nvoid tbuf_init(TRIMBuffer *tb, int n, int n2)\n{\n    if (!tb)\n        return;\n\n    tb->pending = (int *)malloc(sizeof(int) * (size_t)n);\n    tb->timestamps = (int *)malloc(sizeof(int) * (size_t)n);\n    if (!tb->pending || !tb->timestamps) {\n        /* Clean up partially allocated memory */\n        if (tb->pending)\n            free(tb->pending);\n        if (tb->timestamps)\n            free(tb->timestamps);\n        tb->pending = NULL;\n        tb->timestamps = NULL;\n        tb->batch_size = 0;\n        return;\n    }\n\n    tb->pending_count = 0;\n    tb->batch_size    = n;\n    tb->timeout_ms    = n2;\n    tb->batches_sent  = 0;\n    tb->total_trims   = 0;\n}\n\n/* Process the pending trims as a batch. \"t\" is the current time (\u00b5s). */\nvoid tbuf_process(TRIMBuffer *tb, int t)\n{\n    int i;\n\n    if (!tb || tb->pending_count == 0)\n        return;\n\n    /* Compute latency for each pending trim and update global stats */\n    for (i = 0; i < tb->pending_count; ++i) {\n        int latency = t - tb->timestamps[i];\n        if (latency < 0)\n            latency = 0;\n        g_total_latency_us += latency;\n        g_processed_trims++;\n    }\n\n    tb->batches_sent++;\n    tb->pending_count = 0;    /* clear the buffer */\n}\n\n/* Submit a trim request with identifier \"i\" at time \"t\" (\u00b5s). */\nvoid tbuf_submit(TRIMBuffer *tb, int i, int t)\n{\n    if (!tb)\n        return;\n\n    tb->total_trims++;\n\n    /* If the buffer is already full, process it first */\n    if (tb->pending_count >= tb->batch_size) {\n        tbuf_process(tb, t);\n    }\n\n    /* Store the new request */\n    if (tb->pending && tb->timestamps && tb->pending_count < tb->batch_size) {\n        tb->pending[tb->pending_count] = i;\n        tb->timestamps[tb->pending_count] = t;\n        tb->pending_count++;\n    }\n\n    /* If after insertion the buffer reached the batch size, send it */\n    if (tb->pending_count == tb->batch_size) {\n        tbuf_process(tb, t);\n    }\n}\n"
+  },
+  "score": 0.5,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5,
+    "passed": 1,
+    "total": 2,
+    "compiled": true,
+    "output": "Test 1 (efficiency > 60%): FAIL (0.00)\nTest 2 (latency < 100ms): PASS (1.00)\nScore: 1/2\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

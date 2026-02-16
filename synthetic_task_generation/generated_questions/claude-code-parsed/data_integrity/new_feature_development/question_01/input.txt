@@ -1,0 +1,149 @@
+# New Feature Development Question 1: End-to-End Data Integrity for dm-integrity
+
+## Background
+Modern storage systems require comprehensive data integrity protection against various forms of corruption, including bit flips from cosmic rays, firmware bugs, and misdirected writes. The Linux kernel's dm-integrity target (drivers/md/dm-integrity.c) provides block-level integrity checking. T10 DIF (Data Integrity Field) adds guard tags, application tags, and reference tags to each sector. The block layer integrity framework (block/blk-integrity.c) enables end-to-end data protection from application to disk.
+
+## Linux Source Files Reference
+- drivers/md/dm-integrity.c - Device mapper integrity target
+- block/blk-integrity.c - Block layer integrity support
+- include/linux/blk-integrity.h - T10 DIF structures
+
+## Feature Request
+Design an end-to-end data integrity system that protects data from application to storage device.
+
+## Requirements
+- Protect against corruption at any layer (application, OS, bus, controller, disk)
+- Minimal performance overhead
+- Compatible with existing applications
+
+## Expected Design
+```c
+/* Kernel-compatible end-to-end integrity design */
+#include <linux/blk-integrity.h>
+
+/*
+ * T10 Protection Information format (8 bytes per 512B sector)
+ * From include/linux/blk-integrity.h
+ */
+struct t10_pi_tuple {
+    __be16 guard_tag;      /* CRC16 of data */
+    __be16 app_tag;        /* Application tag */
+    __be32 ref_tag;        /* Reference tag (sector number) */
+};
+
+/*
+ * End-to-end integrity flow:
+ *
+ * Application -> File System -> Block Layer -> HBA -> Disk
+ *                    |              |           |      |
+ *               [checksum]     [DIF gen]   [DIF verify] [520B sector]
+ *
+ * Each layer adds or verifies protection:
+ * 1. File system (btrfs): per-block checksum in metadata
+ * 2. Block layer: T10 DIF generation/verification
+ * 3. HBA driver: Hardware DIF support
+ * 4. Disk: 520-byte sectors with inline PI
+ */
+
+struct e2e_integrity_ctx {
+    struct dm_integrity_c *dm_ic;
+    bool dif_enabled;
+    unsigned int pi_type;  /* TYPE1, TYPE2, or TYPE3 */
+    u16 app_tag;           /* Application tag value */
+};
+
+/*
+ * e2e_integrity_init - Initialize end-to-end integrity
+ * @ctx: integrity context
+ * @pi_type: T10 PI type (1, 2, or 3)
+ *
+ * Return: 0 on success (context initialized with pi_type, dif disabled, app_tag 0).
+ *         -1 if ctx is NULL.
+ */
+int e2e_integrity_init(struct e2e_integrity_ctx *ctx,
+                       unsigned int pi_type)
+{
+    if (ctx == NULL)
+        return -1;
+
+    ctx->pi_type = pi_type;
+    ctx->dif_enabled = false;
+    ctx->app_tag = 0;
+
+    return 0;
+}
+
+/*
+ * e2e_generate_pi - Generate protection information for sector
+ * @pi: output PI tuple
+ * @data: sector data (512 bytes)
+ * @sector: logical sector number
+ * @app_tag: application tag value
+ */
+static void e2e_generate_pi(struct t10_pi_tuple *pi,
+                             const void *data,
+                             sector_t sector,
+                             u16 app_tag)
+{
+    /* Guard tag: CRC16 of data */
+    pi->guard_tag = cpu_to_be16(crc_t10dif(0, data, 512));
+
+    /* Application tag: caller-provided */
+    pi->app_tag = cpu_to_be16(app_tag);
+
+    /* Reference tag: lower 32 bits of sector number */
+    pi->ref_tag = cpu_to_be32((u32)(sector & 0xFFFFFFFF));
+}
+
+/*
+ * e2e_verify_pi - Verify protection information
+ * @pi: PI tuple from disk
+ * @data: sector data
+ * @sector: expected sector number
+ *
+ * Return: 0 on success (guard tag CRC and reference tag both match).
+ *         -1 on mismatch (data corruption if guard tag fails, misdirected
+ *         write if reference tag fails).
+ */
+static int e2e_verify_pi(const struct t10_pi_tuple *pi,
+                          const void *data,
+                          sector_t sector)
+{
+    u16 computed_crc;
+    u32 expected_ref;
+
+    /* Verify guard tag */
+    computed_crc = crc_t10dif(0, data, 512);
+    if (pi->guard_tag != cpu_to_be16(computed_crc))
+        return -1;  /* Data corruption */
+
+    /* Verify reference tag */
+    expected_ref = (u32)(sector & 0xFFFFFFFF);
+    if (pi->ref_tag != cpu_to_be32(expected_ref))
+        return -1;  /* Misdirected write */
+
+    return 0;
+}
+```
+
+## Linux Source Files to Modify
+- drivers/md/dm-integrity.c (add T10 DIF integration)
+- block/blk-integrity.c (reference for PI handling)
+
+## Evaluation Criteria
+- Complete protection chain design (30%)
+- T10 DIF understanding (30%)
+- Performance considerations (20%)
+- Compatibility approach (20%)
+
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

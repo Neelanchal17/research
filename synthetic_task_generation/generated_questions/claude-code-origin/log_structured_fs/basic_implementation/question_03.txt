@@ -1,0 +1,166 @@
+# Basic Implementation Question 3: Block Liveness Check
+**Type:** UNIT_TEST
+**Difficulty:** Medium
+**Topics:** LFS, Segment Summary, Garbage Collection
+**Language:** C
+
+**Task:**
+In LFS, the segment summary block stores metadata about each block in the segment. During garbage collection, we need to determine which blocks are still "live" by checking if the current version of the file still references that block.
+
+Implement block liveness checking functions in C:
+
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#define MAX_BLOCK_POINTERS 16
+
+typedef struct {
+    int32_t block_pointers[MAX_BLOCK_POINTERS];
+    int num_blocks;
+} InodeData;
+
+typedef struct {
+    int32_t *imap;           /* inode_num -> disk_addr */
+    InodeData *inodes;       /* disk_addr -> inode data */
+    size_t imap_size;
+    size_t inodes_size;
+    size_t blocks_per_segment;
+} LivenessChecker;
+
+/* Initialize liveness checker */
+void liveness_init(LivenessChecker *lc, int32_t *imap, size_t imap_size,
+                   InodeData *inodes, size_t inodes_size, size_t blocks_per_seg);
+
+/* Get disk address from segment and offset */
+int32_t liveness_get_disk_addr(LivenessChecker *lc, int segment, int offset);
+
+/* Check if block is live. entry_inode=-1 for inode blocks, else file block offset */
+bool liveness_is_live(LivenessChecker *lc, int segment, int offset,
+                      int entry_inode, int entry_block_offset);
+
+/* Count live blocks in segment given summary (array of inode,offset pairs) */
+int liveness_count_live(LivenessChecker *lc, int segment, int *summary_inodes,
+                        int *summary_offsets, int num_entries);
+
+/* Calculate segment utilization (0.0 to 1.0) */
+double liveness_utilization(LivenessChecker *lc, int segment, int *summary_inodes,
+                            int *summary_offsets, int num_entries);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <math.h>
+
+#define MAX_BLOCK_POINTERS 16
+
+typedef struct {
+    int32_t block_pointers[MAX_BLOCK_POINTERS];
+    int num_blocks;
+} InodeData;
+
+typedef struct {
+    int32_t *imap;
+    InodeData *inodes;
+    size_t imap_size;
+    size_t inodes_size;
+    size_t blocks_per_segment;
+} LivenessChecker;
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+
+    /* Setup: imap and inodes */
+    int32_t imap[10] = {-1, 5, 12, -1, -1, -1, -1, -1, -1, -1};
+    imap[1] = 5;   /* Inode 1 at addr 5 */
+    imap[2] = 12;  /* Inode 2 at addr 12 */
+
+    InodeData inodes[20];
+    memset(inodes, -1, sizeof(inodes));
+    inodes[5].num_blocks = 3;
+    inodes[5].block_pointers[0] = 0;
+    inodes[5].block_pointers[1] = 1;
+    inodes[5].block_pointers[2] = 2;
+    inodes[12].num_blocks = 2;
+    inodes[12].block_pointers[0] = 8;
+    inodes[12].block_pointers[1] = 9;
+
+    LivenessChecker lc;
+    liveness_init(&lc, imap, 10, inodes, 20, 8);
+
+    /* Test 1: Live data block */
+    if (liveness_is_live(&lc, 0, 0, 1, 0) == true) {
+        printf("Test 1 (live data block): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (live data block): FAIL\n");
+    }
+
+    /* Test 2: Dead data block (old version) */
+    if (liveness_is_live(&lc, 0, 3, 1, 0) == false) {
+        printf("Test 2 (dead data block): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (dead data block): FAIL\n");
+    }
+
+    /* Test 3: Live inode block */
+    if (liveness_is_live(&lc, 0, 5, 1, -1) == true) {
+        printf("Test 3 (live inode): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (live inode): FAIL\n");
+    }
+
+    /* Test 4: Dead inode block */
+    if (liveness_is_live(&lc, 0, 6, 1, -1) == false) {
+        printf("Test 4 (dead inode): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (dead inode): FAIL\n");
+    }
+
+    /* Test 5: Count live blocks */
+    int sum_inodes[] = {1, 1, 1, 1, 99, 1, 1};
+    int sum_offsets[] = {0, 1, 2, 0, 0, -1, -1};
+    int live_count = liveness_count_live(&lc, 0, sum_inodes, sum_offsets, 7);
+    if (live_count == 4) {  /* blocks 0,1,2 live data + block 5 live inode */
+        printf("Test 5 (count live): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (count live): FAIL (got %d)\n", live_count);
+    }
+
+    /* Test 6: Utilization calculation */
+    double util = liveness_utilization(&lc, 0, sum_inodes, sum_offsets, 7);
+    if (fabs(util - (4.0/7.0)) < 0.01) {
+        printf("Test 6 (utilization): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (utilization): FAIL (got %.2f)\n", util);
+    }
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 5/6 (83%)

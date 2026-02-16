@@ -1,0 +1,210 @@
+# Debugging Question 2: RAID-0 Stripe Boundary Bug
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** RAID, RAID-0, Striping, Off-by-One Error
+**Language:** C
+
+**Context:**
+The following RAID-0 read function has an off-by-one error that causes reads
+near stripe boundaries to return incorrect data.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <string.h>
+  3
+  4  #define NUM_DISKS 4
+  5  #define STRIPE_SIZE 4096
+  6  #define BLOCKS_PER_DISK 1000
+  7
+  8  struct raid0_array {
+  9      uint8_t disks[NUM_DISKS][BLOCKS_PER_DISK * STRIPE_SIZE];
+ 10  };
+ 11
+ 12  /* Read data spanning multiple stripes */
+ 13  int raid0_read(struct raid0_array *array, uint64_t offset,
+ 14                 uint8_t *buffer, size_t length) {
+ 15      size_t bytes_read = 0;
+ 16      
+ 17      while (bytes_read < length) {
+ 18          /* Calculate which stripe and position within stripe */
+ 19          uint64_t logical_pos = offset + bytes_read;
+ 20          uint64_t stripe_num = logical_pos / STRIPE_SIZE;
+ 21          uint64_t stripe_offset = logical_pos % STRIPE_SIZE;
+ 22          
+ 23          /* Calculate disk and block within disk */
+ 24          int disk = stripe_num % NUM_DISKS;
+ 25          uint64_t disk_block = stripe_num / NUM_DISKS;
+ 26          
+ 27          /* BUG: Using > instead of >= causes reading past stripe boundary */
+ 28          size_t bytes_in_stripe = STRIPE_SIZE - stripe_offset;
+ 29          size_t to_read = length - bytes_read;
+ 30          if (to_read > bytes_in_stripe) {
+ 31              to_read = bytes_in_stripe;
+ 32          }
+ 33          
+ 34          /* Bug is actually here - disk offset calculation is wrong */
+ 35          uint64_t disk_offset = disk_block * STRIPE_SIZE + stripe_offset + 1;
+ 36          
+ 37          memcpy(buffer + bytes_read,
+ 38                 array->disks[disk] + disk_offset,
+ 39                 to_read);
+ 40          
+ 41          bytes_read += to_read;
+ 42      }
+ 43      
+ 44      return 0;
+ 45  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 35 (incorrect +1 offset causes off-by-one error)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 34          /* Correct disk offset calculation */
+ 35          uint64_t disk_offset = disk_block * STRIPE_SIZE + stripe_offset;
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define NUM_DISKS 4
+#define STRIPE_SIZE 8
+#define BLOCKS_PER_DISK 100
+
+struct raid0_array {
+    uint8_t disks[NUM_DISKS][BLOCKS_PER_DISK * STRIPE_SIZE];
+};
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+void init_array(struct raid0_array *array) {
+    /* Fill with pattern: disk_num * 16 + position */
+    for (int d = 0; d < NUM_DISKS; d++) {
+        for (int i = 0; i < BLOCKS_PER_DISK * STRIPE_SIZE; i++) {
+            array->disks[d][i] = (d * 16) + (i % 16);
+        }
+    }
+}
+
+int main() {
+    struct raid0_array array;
+    int passed = 0;
+    
+    init_array(&array);
+    
+    /* Test 1: Read from start of first stripe */
+    uint8_t buffer[32];
+    raid0_read(&array, 0, buffer, 8);
+    
+    /* First 8 bytes should be from disk 0, offset 0-7 */
+    int correct = 1;
+    for (int i = 0; i < 8; i++) {
+        if (buffer[i] != (0 * 16) + i) {
+            correct = 0;
+            break;
+        }
+    }
+    if (correct) {
+        printf("Test 1 (first stripe read): PASS
+");
+        passed++;
+    } else {
+        printf("Test 1 (first stripe read): FAIL
+");
+    }
+    
+    /* Test 2: Read spanning two stripes (disk 0 and disk 1) */
+    raid0_read(&array, 4, buffer, 8);
+    
+    /* Bytes 4-7 from disk 0, then bytes 0-3 from disk 1 */
+    correct = 1;
+    for (int i = 0; i < 4; i++) {
+        if (buffer[i] != (0 * 16) + (4 + i)) correct = 0;
+    }
+    for (int i = 0; i < 4; i++) {
+        if (buffer[4 + i] != (1 * 16) + i) correct = 0;
+    }
+    if (correct) {
+        printf("Test 2 (cross stripe read): PASS
+");
+        passed++;
+    } else {
+        printf("Test 2 (cross stripe read): FAIL
+");
+    }
+    
+    /* Test 3: Read from second round of stripes */
+    raid0_read(&array, 32, buffer, 8);  /* Offset 32 = stripe 4 = disk 0, block 1 */
+    
+    correct = 1;
+    for (int i = 0; i < 8; i++) {
+        if (buffer[i] != (0 * 16) + (8 + i) % 16) correct = 0;
+    }
+    if (correct) {
+        printf("Test 3 (second stripe round): PASS
+");
+        passed++;
+    } else {
+        printf("Test 3 (second stripe round): FAIL
+");
+    }
+    
+    /* Test 4: Read exactly at stripe boundary */
+    raid0_read(&array, 8, buffer, 8);  /* Start of stripe 1 = disk 1 */
+    
+    correct = 1;
+    for (int i = 0; i < 8; i++) {
+        if (buffer[i] != (1 * 16) + i) correct = 0;
+    }
+    if (correct) {
+        printf("Test 4 (stripe boundary read): PASS
+");
+        passed++;
+    } else {
+        printf("Test 4 (stripe boundary read): FAIL
+");
+    }
+    
+    printf("Score: %d/4
+", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+    
+    # Check line identification (30%)
+    if "35" in line_answer:
+        score += 0.3
+    
+    # Compile and run (70%)
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+    
+    return {
+        "score": score,
+        "line_correct": "35" in line_answer,
+        "compiled": result.success,
+        "tests_passed": result.passed,
+        "tests_total": result.total
+    }
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

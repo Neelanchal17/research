@@ -1,0 +1,212 @@
+# Performance Optimizations Question 2: Directory Traversal Optimization
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** File System API, Optimization, Minimizing System Calls
+**Language:** C
+
+**Performance Metric:** System calls per file indexed
+**Measurement Method:** Count stat() calls relative to files processed
+**Baseline:** 2+ syscalls per entry (opendir, readdir, stat for each)
+**Target:** <1.2 syscalls per entry (use d_type to skip unnecessary stat)
+
+**Potential Optimization Methods:**
+- Use d_type field from struct dirent to determine file type
+- Use fstatat() with directory fd instead of stat() with full path
+- Batch operations with getdents64() for lower overhead
+- Use openat() to avoid path string operations
+
+**Scenario:**
+A file indexing application traverses a directory tree containing 100,000 files. The current implementation calls stat() for every entry.
+
+**Unoptimized Code:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <dirent.h>
+#include <sys/stat.h>
+
+/* Baseline: stat() for every entry */
+void index_directory_slow(const char* path) {
+    DIR* dir = opendir(path);
+    struct dirent* entry;
+    while ((entry = readdir(dir)) != NULL) {
+        char fullpath[PATH_MAX];
+        snprintf(fullpath, PATH_MAX, "%s/%s", path, entry->d_name);
+        struct stat st;
+        stat(fullpath, &st);  /* Always called */
+        if (S_ISDIR(st.st_mode)) {
+            /* recurse */
+        } else {
+            /* index file */
+        }
+    }
+    closedir(dir);
+}
+```
+
+**Required Implementation:**
+```c
+#include <dirent.h>
+#include <sys/stat.h>
+
+struct index_stats {
+    int files_indexed;
+    int dirs_indexed;
+    int stat_calls;
+    int total_entries;
+};
+
+/* Initialize stats */
+void stats_init(struct index_stats *stats);
+
+/* Index directory with optimized traversal.
+ * Uses d_type to avoid stat() when possible.
+ * Uses fstatat() with dirfd for efficiency.
+ */
+void index_directory_fast(int parent_fd, const char *name, struct index_stats *stats);
+
+/* Get stat call ratio (stat_calls / total_entries) */
+double get_stat_ratio(struct index_stats *stats);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+
+#define DT_REG 8
+#define DT_DIR 4
+#define DT_UNKNOWN 0
+
+struct index_stats {
+    int files_indexed;
+    int dirs_indexed;
+    int stat_calls;
+    int total_entries;
+};
+
+static struct dirent sim_entries[100];
+static int sim_entry_count = 0;
+static int sim_entry_idx = 0;
+
+void setup_sim_dir(int num_files, int num_dirs, int num_unknown) {
+    sim_entry_count = 0;
+    sim_entry_idx = 0;
+
+    /* Add . and .. */
+    strcpy(sim_entries[sim_entry_count].d_name, ".");
+    sim_entries[sim_entry_count].d_type = DT_DIR;
+    sim_entry_count++;
+    strcpy(sim_entries[sim_entry_count].d_name, "..");
+    sim_entries[sim_entry_count].d_type = DT_DIR;
+    sim_entry_count++;
+
+    for (int i = 0; i < num_files; i++) {
+        snprintf(sim_entries[sim_entry_count].d_name, 256, "file%d.txt", i);
+        sim_entries[sim_entry_count].d_type = DT_REG;
+        sim_entry_count++;
+    }
+    for (int i = 0; i < num_dirs; i++) {
+        snprintf(sim_entries[sim_entry_count].d_name, 256, "dir%d", i);
+        sim_entries[sim_entry_count].d_type = DT_DIR;
+        sim_entry_count++;
+    }
+    for (int i = 0; i < num_unknown; i++) {
+        snprintf(sim_entries[sim_entry_count].d_name, 256, "unknown%d", i);
+        sim_entries[sim_entry_count].d_type = DT_UNKNOWN;
+        sim_entry_count++;
+    }
+}
+
+DIR* opendir(const char *name) { return (DIR*)1; }
+int closedir(DIR *dir) { return 0; }
+struct dirent* readdir(DIR *dir) {
+    if (sim_entry_idx >= sim_entry_count) return NULL;
+    return &sim_entries[sim_entry_idx++];
+}
+int openat(int fd, const char *path, int flags) { return 10; }
+int close(int fd) { return 0; }
+int fstatat(int fd, const char *path, struct stat *st, int flag) {
+    st->st_mode = S_IFREG;  /* Default to file */
+    return 0;
+}
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct index_stats stats;
+
+    /* Test 1: Files with known d_type don't need stat */
+    setup_sim_dir(50, 0, 0);  /* 50 files, all DT_REG */
+    stats_init(&stats);
+    index_directory_fast(-1, "/test", &stats);
+    double ratio1 = get_stat_ratio(&stats);
+    if (ratio1 < 0.1) {  /* Should need almost no stat calls */
+        printf("Test 1 (known file types): PASS (ratio=%.2f)\n", ratio1);
+        passed++;
+    } else {
+        printf("Test 1 (known file types): FAIL (ratio=%.2f)\n", ratio1);
+    }
+
+    /* Test 2: Unknown types need stat */
+    setup_sim_dir(0, 0, 20);  /* 20 unknown type */
+    stats_init(&stats);
+    index_directory_fast(-1, "/test", &stats);
+    double ratio2 = get_stat_ratio(&stats);
+    if (stats.stat_calls >= 18) {  /* Should stat most unknowns */
+        printf("Test 2 (unknown types): PASS (stat_calls=%d)\n", stats.stat_calls);
+        passed++;
+    } else {
+        printf("Test 2 (unknown types): FAIL\n");
+    }
+
+    /* Test 3: Mixed directory */
+    setup_sim_dir(40, 5, 5);  /* 40 files, 5 dirs, 5 unknown */
+    stats_init(&stats);
+    index_directory_fast(-1, "/test", &stats);
+    double ratio3 = get_stat_ratio(&stats);
+    if (ratio3 < 0.3) {  /* Should be efficient */
+        printf("Test 3 (mixed types): PASS (ratio=%.2f)\n", ratio3);
+        passed++;
+    } else {
+        printf("Test 3 (mixed types): FAIL (ratio=%.2f)\n", ratio3);
+    }
+
+    /* Test 4: Entry counting */
+    if (stats.files_indexed + stats.dirs_indexed >= 45) {
+        printf("Test 4 (entry count): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (entry count): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed >= 3 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2")
+    if not result.success:
+        return {"score": 0, "error": "Compilation failed"}
+
+    return {
+        "score": result.passed / 4,
+        "passed": result.passed,
+        "total": 4
+    }
+```
+
+**Scoring:**
+- Each test: 25%
+- Pass threshold: 3/4 tests (75%)

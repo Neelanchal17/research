@@ -1,0 +1,25 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-16T07:52:02.559600",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "io_devices/performance_optimizations/question_12",
+  "input_tokens": 896,
+  "output_tokens": 4352,
+  "total_tokens": 5248,
+  "prompt_length": 3719,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdatomic.h>\n\nvoid lfq_init(struct lockfree_queue *q, int n, struct completion_entry *buffer) {\n    q->size = n;\n    q->mask = n - 1;\n    q->buffer = buffer;\n    atomic_store(&q->head, 0);\n    atomic_store(&q->tail, 0);\n    atomic_store(&q->contention_count, 0);\n    atomic_store(&q->push_count, 0);\n    atomic_store(&q->pop_count, 0);\n}\n\nbool lfq_push(struct lockfree_queue *q, struct completion_entry *entry) {\n    int current_tail, current_head, new_tail;\n    \n    do {\n        current_tail = atomic_load(&q->tail);\n        current_head = atomic_load(&q->head);\n        \n        if (((current_tail + 1) & q->mask) == current_head) {\n            return false;\n        }\n        \n        new_tail = (current_tail + 1) & q->mask;\n        \n        if (atomic_compare_exchange_weak(&q->tail, &current_tail, new_tail)) {\n            break;\n        }\n        \n        atomic_fetch_add(&q->contention_count, 1);\n    } while (1);\n    \n    q->buffer[current_tail] = *entry;\n    atomic_fetch_add(&q->push_count, 1);\n    return true;\n}\n\nbool lfq_pop(struct lockfree_queue *q, struct completion_entry *e) {\n    int current_head = atomic_load(&q->head);\n    int current_tail = atomic_load(&q->tail);\n    \n    if (current_head == current_tail) {\n        return false;\n    }\n    \n    *e = q->buffer[current_head];\n    \n    int new_head = (current_head + 1) & q->mask;\n    atomic_store(&q->head, new_head);\n    \n    atomic_fetch_add(&q->pop_count, 1);\n    return true;\n}\n\nint lfq_batch_pop(struct lockfree_queue *q, struct completion_entry *batch, int n2) {\n    int popped = 0;\n    int current_head = atomic_load(&q->head);\n    int current_tail = atomic_load(&q->tail);\n    \n    int available = (current_tail - current_head) & q->mask;\n    if (available == 0) {\n        return 0;\n    }\n    \n    int to_pop = available < n2 ? available : n2;\n    \n    for (int i = 0; i < to_pop; i++) {\n        batch[i] = q->buffer[(current_head + i) & q->mask];\n    }\n    \n    int new_head = (current_head + to_pop) & q->mask;\n    atomic_store(&q->head, new_head);\n    \n    atomic_fetch_add(&q->pop_count, to_pop);\n    return to_pop;\n}\n\nbool lfq_is_empty(struct lockfree_queue *q) {\n    int current_head = atomic_load(&q->head);\n    int current_tail = atomic_load(&q->tail);\n    return current_head == current_tail;\n}\n\nuint64_t lfq_get_contention_count(struct lockfree_queue *q) {\n    return atomic_load(&q->contention_count);\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1 (FIFO order): PASS\nTest 2 (full queue, pushed=15, popped=15): PASS\nTest 3 (batch pop 30): PASS\nTest 4 (is_empty): PASS\nTest 5 (contention tracking, count=0): PASS\nScore: 5/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

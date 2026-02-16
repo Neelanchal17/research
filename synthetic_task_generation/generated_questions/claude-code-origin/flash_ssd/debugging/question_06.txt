@@ -1,0 +1,106 @@
+# Flash SSD Debugging - Question 06
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** Flash SSD, TRIM, Race Condition
+**Language:** C
+
+**Context:**
+The TRIM handler has a race condition with concurrent writes.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3
+  4  #define INVALID_PPA -1
+  5
+  6  typedef struct {
+  7      int64_t *l2p_map;
+  8  } FTL;
+  9
+ 10  void mark_page_invalid(FTL *ftl, int64_t ppa);
+ 11
+ 12  void handle_trim(FTL *ftl, uint64_t lba) {
+ 13      int64_t ppa = ftl->l2p_map[lba];         /* LINE 13: Read mapping */
+ 14
+ 15      if (ppa != INVALID_PPA) {
+ 16          /* Time gap - another thread could modify l2p_map[lba] */
+ 17          mark_page_invalid(ftl, ppa);          /* LINE 17 */
+ 18          ftl->l2p_map[lba] = INVALID_PPA;      /* LINE 18: BUG */
+ 19      }
+ 20  }
+```
+
+**Question 1:** What race condition exists?
+
+**Expected Answer:** TRIM may invalidate a page from a concurrent write, losing new data.
+
+**Question 2:** Provide a fix using atomic operations.
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdlib.h>
+
+#define INVALID_PPA -1
+#define NUM_PAGES 100
+
+typedef struct {
+    int64_t *l2p_map;
+    int trim_success;
+    int trim_skip;
+} FTL;
+
+void mark_page_invalid(FTL *ftl, int64_t ppa) { }
+
+bool atomic_cas(int64_t *ptr, int64_t expected, int64_t desired) {
+    if (*ptr == expected) {
+        *ptr = desired;
+        return true;
+    }
+    return false;
+}
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+int main() {
+    FTL ftl;
+    int passed = 0;
+    ftl.l2p_map = calloc(NUM_PAGES, sizeof(int64_t));
+    for (int i = 0; i < NUM_PAGES; i++) ftl.l2p_map[i] = INVALID_PPA;
+    ftl.trim_success = 0;
+    ftl.trim_skip = 0;
+
+    ftl.l2p_map[5] = 100;
+    handle_trim(&ftl, 5);
+
+    if (ftl.l2p_map[5] == INVALID_PPA) {
+        printf("Test 1 (trim works): PASS\n"); passed++;
+    } else {
+        printf("Test 1 (trim works): FAIL\n");
+    }
+
+    ftl.l2p_map[10] = 200;
+    int64_t *ptr = &ftl.l2p_map[10];
+    int64_t old = *ptr;
+    *ptr = 300;
+
+    if (!atomic_cas(ptr, old, INVALID_PPA)) {
+        printf("Test 2 (CAS detects change): PASS\n"); passed++;
+    } else {
+        printf("Test 2 (CAS detects change): FAIL\n");
+    }
+
+    free(ftl.l2p_map);
+    printf("Score: %d/2\n", passed);
+    return 0;
+}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

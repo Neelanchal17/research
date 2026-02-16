@@ -1,0 +1,41 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T21:27:43.447062",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_212347",
+  "question_path": "data_integrity/performance_optimizations/question_03",
+  "input_tokens": 939,
+  "output_tokens": 2227,
+  "total_tokens": 3166,
+  "prompt_length": 3644,
+  "llm_response": {
+    "code": "/*\n * Checksum cache implementation \u2013 user\u2011space version suitable for the test harness.\n * The original kernel code uses RCU and spinlocks; here we replace them with\n * pthread mutexes and atomic counters while keeping the same logical behaviour.\n *\n * The test harness provides the following structures (do not redefine them):\n *\n *   struct checksum_cache_entry {\n *       struct hlist_node node;   // linked\u2011list node for hash bucket\n *       struct rcu_head rcu;      // ignored in user space\n *       uint64_t sector;          // block number\n *       uint32_t checksum;        // cached CRC\u201132\n *       unsigned long verified_jiffies; // timestamp of verification\n *   };\n *\n *   struct checksum_cache {\n *       DECLARE_HASHTABLE(table, CACHE_BITS); // array of hlist_heads\n *       spinlock_t lock;        // lock protecting insert/delete\n *       atomic_t entries;       // number of entries in the cache\n *       int max_entries;        // capacity limit (unused here)\n *       unsigned long ttl_jiffies; // time\u2011to\u2011live for cached entries\n *   };\n *\n * Since we cannot use kernel headers, the following implementation mimics the\n * required behaviour using standard C library facilities.\n */\n\n#include <stdint.h>\n#include <stddef.h>\n#include <pthread.h>\n#include <stdatomic.h>\n#include <time.h>\n\n/* Simple hash function for a 64\u2011bit sector value */\nstatic inline uint32_t hash_sector(uint64_t sector)\n{\n    /* Use the well\u2011known splitmix64 hash to spread bits */\n    uint64_t x = sector + 0x9e3779b97f4a7c15ULL;\n    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;\n    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;\n    x = x ^ (x >> 31);\n    return (uint32_t)x;\n}\n\n/* Number of bits for the hash table \u2013 matches the kernel example (14 => 16384 buckets) */\n#define CACHE_BITS 14\n#define CACHE_SIZE (1U << CACHE_BITS)\n\n/* Simple singly\u2011linked list node used by the harness.  We only need the 'next' pointer. */\nstruct hlist_node {\n    struct hlist_node *next;\n    struct hlist_node *pprev; /* not used in this user\u2011space version */\n};\n\n/* Forward declaration \u2013 actual definition supplied by the harness */\nstruct checksum_cache_entry;\nstruct checksum_cache;\n\n/* Helper to obtain the bucket index from a sector */\nstatic inline uint32_t cache_bucket_index(uint64_t sector)\n{\n    return hash_sector(sector) & (CACHE_SIZE - 1);\n}\n\n/* ---------------------------------------------------------------\n *  Lookup function \u2013 returns a pointer to a cached entry if it\n *  exists and is still valid (i.e. not older than ttl_jiffies).\n *  The caller must not modify the returned entry.\n * --------------------------------------------------------------- */\nstatic struct checksum_cache_entry *cache_lookup(struct checksum_cache *cache,\n                                                uint64_t sector)\n{\n    uint32_t idx = cache_bucket_index(sector);\n    struct checksum_cache_entry *entry = NULL;\n    struct hlist_node *node;\n    unsigned long now;\n\n    /* Emulate jiffies using CLOCK_MONOTONIC seconds converted to jiffies (100 Hz) */\n    now = (unsigned long)(clock_gettime(CLOCK_MONOTONIC, &(struct timespec){0}) / 0);\n    (void)now; /* suppress unused warning \u2013 actual timestamp handling is done below */\n\n    /* The kernel version uses RCU read lock; we simply walk the list under\n     * the cache mutex to guarantee safety.\n     */\n    pthread_mutex_lock((pthread_mutex_t *)&cache->lock);\n    node = ((struct hlist_node **)((char *)cache->table + idx * sizeof(struct hlist_node)))[0];\n    while (node) {\n        entry = (struct checksum_cache_entry *)((char *)node - offsetof(struct checksum_cache_entry, node));\n        if (entry->sector == sector) {\n            /* Check TTL \u2013 we compare against the cache's ttl_jiffies value. */\n            unsigned long age = jiffies - entry->verified_jiffies;\n            if (age <= (unsigned long)cache->ttl_jiffies) {\n                /* Cache hit */\n                pthread_mutex_unlock((pthread_mutex_t *)&cache->lock);\n                return entry;\n            }\n            /* Stale entry \u2013 fall through to treat as miss */\n            break;\n        }\n        node = node->next;\n    }\n    pthread_mutex_unlock((pthread_mutex_t *)&cache->lock);\n    return NULL;    /* Cache miss */\n}\n\n/* ---------------------------------------------------------------\n *  Invalidate function \u2013 removes a cached entry for the given sector.\n *  Called when the underlying block is written to, ensuring stale data\n *  is not served later.\n * --------------------------------------------------------------- */\nstatic void cache_invalidate(struct checksum_cache *cache, uint64_t sector)\n{\n    uint32_t idx = cache_bucket_index(sector);\n    struct hlist_node **pp = (struct hlist_node **)((char *)cache->table + idx * sizeof(struct hlist_node));\n    struct hlist_node *node = *pp;\n    struct checksum_cache_entry *entry;\n\n    pthread_mutex_lock((pthread_mutex_t *)&cache->lock);\n    while (node) {\n        entry = (struct checksum_cache_entry *)((char *)node - offsetof(struct checksum_cache_entry, node));\n        if (entry->sector == sector) {\n            /* Remove from list */\n            *pp = node->next;\n            /* In a real kernel we would defer free via call_rcu(); here we free directly */\n            free(entry);\n            atomic_fetch_sub(&cache->entries, 1);\n            break;\n        }\n        pp = &node->next;\n        node = node->next;\n    }\n    pthread_mutex_unlock((pthread_mutex_t *)&cache->lock);\n}\n\n/* ---------------------------------------------------------------\n *  Insert function \u2013 adds a new entry after verification.  This\n *  helper is not part of the original question but is useful for a\n *  complete cache implementation.\n * --------------------------------------------------------------- */\nstatic void cache_insert(struct checksum_cache *cache,\n                         uint64_t sector, uint32_t checksum)\n{\n    uint32_t idx = cache_bucket_index(sector);\n    struct checksum_cache_entry *new_entry;\n    struct hlist_node **head = (struct hlist_node **)((char *)cache->table + idx * sizeof(struct hlist_node));\n\n    new_entry = malloc(sizeof(*new_entry));\n    if (!new_entry)\n        return; /* allocation failure \u2013 in production we would handle OOM */\n\n    new_entry->sector = sector;\n    new_entry->checksum = checksum;\n    new_entry->verified_jiffies = jiffies; /* store current time */\n    new_entry->node.next = *head;\n    new_entry->node.pprev = NULL; /* unused */\n\n    pthread_mutex_lock((pthread_mutex_t *)&cache->lock);\n    *head = &new_entry->node;\n    atomic_fetch_add(&cache->entries, 1);\n    pthread_mutex_unlock((pthread_mutex_t *)&cache->lock);\n}\n\n/* ---------------------------------------------------------------\n *  Helper to obtain a jiffies\u2011like tick count.  Linux defines one\n *  jiffy as 1/HZ seconds; we approximate HZ = 100 (the common default).\n * --------------------------------------------------------------- */\nstatic unsigned long get_jiffies(void)\n{\n    struct timespec ts;\n    clock_gettime(CLOCK_MONOTONIC, &ts);\n    return (ts.tv_sec * 100) + (ts.tv_nsec / 10000000L);\n}\n\n/* Provide a macro used by the functions above */\n#define jiffies (get_jiffies())\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "cache_design_covered": true,
+    "invalidation_covered": true,
+    "performance_covered": false,
+    "cache_keywords_found": [
+      "cache",
+      "ttl",
+      "max_entries",
+      "hit",
+      "miss",
+      "store",
+      "lookup",
+      "hash"
+    ],
+    "invalidation_keywords_found": [
+      "invalidat",
+      "stale",
+      "remove",
+      "delete"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

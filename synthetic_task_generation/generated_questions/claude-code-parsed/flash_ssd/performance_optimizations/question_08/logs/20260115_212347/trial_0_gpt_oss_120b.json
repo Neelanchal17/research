@@ -1,0 +1,25 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T21:54:19.773545",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_212347",
+  "question_path": "flash_ssd/performance_optimizations/question_08",
+  "input_tokens": 756,
+  "output_tokens": 2635,
+  "total_tokens": 3391,
+  "prompt_length": 2986,
+  "llm_response": {
+    "code": "/*\n * TRIM buffer implementation for SSD discard batching.\n * The functions operate on the pre\u2011declared TRIMBuffer structure.\n * Memory is allocated with malloc()/free() which plays the role of\n * kmalloc()/kfree() in this user\u2011space adaptation.\n */\n\n#include <stdlib.h>\n#include <string.h>\n\n/* Static variables to keep latency statistics across the buffer\n * instance.  They are per\u2011module (i.e., shared by all buffers) because\n * the original kernel code uses global counters for such metrics.\n */\nstatic long long cumulative_latency_us = 0;   /* total latency (\u00b5s) */\nstatic int        processed_trims_cnt   = 0;  /* number of trims that have been sent */\n\nvoid tbuf_destroy(TRIMBuffer *tb)\n{\n    if (!tb)\n        return;\n\n    if (tb->pending) {\n        free(tb->pending);\n        tb->pending = NULL;\n    }\n    if (tb->timestamps) {\n        free(tb->timestamps);\n        tb->timestamps = NULL;\n    }\n    tb->pending_count = 0;\n    tb->batch_size    = 0;\n    tb->timeout_ms    = 0;\n    tb->batches_sent  = 0;\n    tb->total_trims   = 0;\n}\n\nint tbuf_get_avg_latency(TRIMBuffer *tb)\n{\n    (void)tb; /* parameter kept for API compatibility */\n    if (processed_trims_cnt == 0)\n        return 0;\n    return (int)(cumulative_latency_us / processed_trims_cnt);\n}\n\nint tbuf_get_efficiency(TRIMBuffer *tb)\n{\n    if (!tb || tb->total_trims == 0)\n        return 0;\n    /* Efficiency is the percentage of submitted trims that have been\n     * processed (i.e., sent to the device).\n     */\n    return (int)((processed_trims_cnt * 100) / tb->total_trims);\n}\n\nvoid tbuf_init(TRIMBuffer *tb, int n, int n2)\n{\n    if (!tb || n <= 0)\n        return;\n\n    tb->pending = (int *)malloc(sizeof(int) * n);\n    tb->timestamps = (int *)malloc(sizeof(int) * n);\n    if (!tb->pending || !tb->timestamps) {\n        /* Clean up on allocation failure */\n        if (tb->pending)\n            free(tb->pending);\n        if (tb->timestamps)\n            free(tb->timestamps);\n        tb->pending = NULL;\n        tb->timestamps = NULL;\n        return;\n    }\n    memset(tb->pending, 0, sizeof(int) * n);\n    memset(tb->timestamps, 0, sizeof(int) * n);\n\n    tb->pending_count = 0;\n    tb->batch_size    = n;   /* maximum number of trims per batch */\n    tb->timeout_ms    = n2;  /* timeout before a partial batch is sent */\n    tb->batches_sent  = 0;\n    tb->total_trims   = 0;\n}\n\n/* Internal helper: process pending trims if a batch is ready or the\n * oldest entry has exceeded the timeout.\n */\nvoid tbuf_process(TRIMBuffer *tb, int t)\n{\n    if (!tb || tb->pending_count == 0)\n        return;\n\n    int need_send = 0;\n    if (tb->pending_count >= tb->batch_size)\n        need_send = 1;\n    else if (tb->pending_count > 0 && (t - tb->timestamps[0]) >= tb->timeout_ms)\n        need_send = 1;\n\n    if (!need_send)\n        return;\n\n    /* Compute latency for each trim in the batch */\n    for (int i = 0; i < tb->pending_count; ++i) {\n        int latency = t - tb->timestamps[i];\n        if (latency < 0)\n            latency = 0;   /* safeguard against clock skew */\n        cumulative_latency_us += latency;\n    }\n    processed_trims_cnt += tb->pending_count;\n    tb->batches_sent++;\n    tb->pending_count = 0;   /* batch has been sent, buffer is now empty */\n}\n\nvoid tbuf_submit(TRIMBuffer *tb, int i, int t)\n{\n    if (!tb)\n        return;\n\n    /* If the buffer is full, process it first to make room. */\n    if (tb->pending_count >= tb->batch_size)\n        tbuf_process(tb, t);\n\n    /* Add the new trim request */\n    tb->pending[tb->pending_count] = i;\n    tb->timestamps[tb->pending_count] = t;\n    tb->pending_count++;\n    tb->total_trims++;\n\n    /* Attempt to process the batch immediately \u2013 the logic inside\n     * tbuf_process will decide whether the batch size or timeout\n     * condition has been satisfied.\n     */\n    tbuf_process(tb, t);\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 2,
+    "total": 2,
+    "compiled": true,
+    "output": "Test 1 (efficiency > 60%): PASS (100.00)\nTest 2 (latency < 100ms): PASS (25.00)\nScore: 2/2\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

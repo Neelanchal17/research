@@ -1,0 +1,292 @@
+# New Feature Development Question 10: RAID Online Disk Replacement
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Medium
+**Topics:** RAID, Hot Swap, Online Replacement, Data Rebuild
+**Language:** C
+
+**Task:**
+Implement online disk replacement for a RAID-5 array that allows replacing
+a failed or healthy disk while the array remains operational. The replacement
+process should rebuild data from parity onto the new disk.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define NUM_DISKS 5
+#define NUM_STRIPES 100
+#define BLOCK_SIZE 64
+
+typedef enum {
+    DISK_ONLINE,
+    DISK_FAILED,
+    DISK_REBUILDING,
+    DISK_REMOVED
+} DiskState;
+
+typedef struct {
+    uint8_t disks[NUM_DISKS][NUM_STRIPES][BLOCK_SIZE];
+    DiskState disk_state[NUM_DISKS];
+    int rebuild_disk;
+    int rebuild_progress;
+    bool rebuild_active;
+} ReplaceableRAID;
+
+/* Initialize array */
+void replace_init(ReplaceableRAID *array);
+
+/* Mark disk as failed */
+int replace_fail_disk(ReplaceableRAID *array, int disk);
+
+/* Start replacement with new disk */
+int replace_start(ReplaceableRAID *array, int disk);
+
+/* Rebuild one stripe, returns 0 when complete */
+int replace_rebuild_stripe(ReplaceableRAID *array);
+
+/* Get rebuild progress (0-100%) */
+int replace_progress(ReplaceableRAID *array);
+
+/* Check if rebuild is complete */
+bool replace_is_complete(ReplaceableRAID *array);
+
+/* Read during rebuild (uses reconstruction if needed) */
+int replace_read(ReplaceableRAID *array, int stripe, int disk,
+                 uint8_t *output);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define NUM_DISKS 5
+#define NUM_STRIPES 10
+#define BLOCK_SIZE 8
+
+typedef enum {
+    DISK_ONLINE,
+    DISK_FAILED,
+    DISK_REBUILDING,
+    DISK_REMOVED
+} DiskState;
+
+typedef struct {
+    uint8_t disks[NUM_DISKS][NUM_STRIPES][BLOCK_SIZE];
+    DiskState disk_state[NUM_DISKS];
+    int rebuild_disk;
+    int rebuild_progress;
+    bool rebuild_active;
+} ReplaceableRAID;
+
+__STUDENT_CODE__
+
+void setup_valid_array(ReplaceableRAID *array) {
+    for (int s = 0; s < NUM_STRIPES; s++) {
+        for (int d = 0; d < NUM_DISKS - 1; d++) {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                array->disks[d][s][i] = (d * 10 + s + i) & 0xFF;
+            }
+        }
+        /* Compute parity */
+        memset(array->disks[NUM_DISKS-1][s], 0, BLOCK_SIZE);
+        for (int d = 0; d < NUM_DISKS - 1; d++) {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                array->disks[NUM_DISKS-1][s][i] ^= array->disks[d][s][i];
+            }
+        }
+    }
+}
+
+int main() {
+    ReplaceableRAID array;
+    uint8_t output[BLOCK_SIZE];
+    int passed = 0;
+
+    /* Test 1: Fail disk changes state */
+    replace_init(&array);
+    replace_fail_disk(&array, 2);
+
+    if (array.disk_state[2] == DISK_FAILED) {
+        printf("Test 1 (fail disk): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (fail disk): FAIL\n");
+    }
+
+    /* Test 2: Start replacement begins rebuild */
+    replace_init(&array);
+    setup_valid_array(&array);
+    replace_fail_disk(&array, 1);
+    replace_start(&array, 1);
+
+    if (array.disk_state[1] == DISK_REBUILDING && array.rebuild_active) {
+        printf("Test 2 (start rebuild): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (start rebuild): FAIL\n");
+    }
+
+    /* Test 3: Rebuild completes correctly */
+    uint8_t original[BLOCK_SIZE];
+    memcpy(original, array.disks[1][0], BLOCK_SIZE);
+
+    /* Corrupt the failed disk data */
+    memset(array.disks[1], 0xFF, sizeof(array.disks[1]));
+
+    replace_start(&array, 1);
+    while (!replace_is_complete(&array)) {
+        replace_rebuild_stripe(&array);
+    }
+
+    if (array.disk_state[1] == DISK_ONLINE &&
+        memcmp(array.disks[1][0], original, BLOCK_SIZE) == 0) {
+        printf("Test 3 (rebuild complete): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (rebuild complete): FAIL\n");
+    }
+
+    /* Test 4: Read during rebuild works */
+    replace_init(&array);
+    setup_valid_array(&array);
+    memcpy(original, array.disks[2][5], BLOCK_SIZE);
+    replace_fail_disk(&array, 2);
+    memset(array.disks[2], 0xFF, sizeof(array.disks[2]));
+    replace_start(&array, 2);
+
+    /* Read before rebuild reaches stripe 5 */
+    replace_read(&array, 5, 2, output);
+
+    if (memcmp(output, original, BLOCK_SIZE) == 0) {
+        printf("Test 4 (read during rebuild): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (read during rebuild): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void replace_init(ReplaceableRAID *array) {
+    memset(array, 0, sizeof(ReplaceableRAID));
+    for (int i = 0; i < NUM_DISKS; i++) {
+        array->disk_state[i] = DISK_ONLINE;
+    }
+    array->rebuild_disk = -1;
+    array->rebuild_progress = 0;
+    array->rebuild_active = false;
+}
+
+int replace_fail_disk(ReplaceableRAID *array, int disk) {
+    if (disk < 0 || disk >= NUM_DISKS) {
+        return -1;
+    }
+    array->disk_state[disk] = DISK_FAILED;
+    return 0;
+}
+
+int replace_start(ReplaceableRAID *array, int disk) {
+    if (disk < 0 || disk >= NUM_DISKS) {
+        return -1;
+    }
+
+    array->disk_state[disk] = DISK_REBUILDING;
+    array->rebuild_disk = disk;
+    array->rebuild_progress = 0;
+    array->rebuild_active = true;
+
+    return 0;
+}
+
+int replace_rebuild_stripe(ReplaceableRAID *array) {
+    if (!array->rebuild_active) {
+        return -1;
+    }
+
+    int disk = array->rebuild_disk;
+    int stripe = array->rebuild_progress;
+
+    if (stripe >= NUM_STRIPES) {
+        array->disk_state[disk] = DISK_ONLINE;
+        array->rebuild_active = false;
+        return 0;
+    }
+
+    /* Reconstruct via XOR of all other disks */
+    memset(array->disks[disk][stripe], 0, BLOCK_SIZE);
+    for (int d = 0; d < NUM_DISKS; d++) {
+        if (d != disk) {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                array->disks[disk][stripe][i] ^= array->disks[d][stripe][i];
+            }
+        }
+    }
+
+    array->rebuild_progress++;
+
+    if (array->rebuild_progress >= NUM_STRIPES) {
+        array->disk_state[disk] = DISK_ONLINE;
+        array->rebuild_active = false;
+        return 0;
+    }
+
+    return 1;  /* More work to do */
+}
+
+int replace_progress(ReplaceableRAID *array) {
+    if (NUM_STRIPES == 0) return 0;
+    return (array->rebuild_progress * 100) / NUM_STRIPES;
+}
+
+bool replace_is_complete(ReplaceableRAID *array) {
+    return !array->rebuild_active;
+}
+
+int replace_read(ReplaceableRAID *array, int stripe, int disk,
+                 uint8_t *output) {
+    if (stripe < 0 || stripe >= NUM_STRIPES ||
+        disk < 0 || disk >= NUM_DISKS) {
+        return -1;
+    }
+
+    /* If disk is online and stripe is rebuilt, read directly */
+    if (array->disk_state[disk] == DISK_ONLINE) {
+        memcpy(output, array->disks[disk][stripe], BLOCK_SIZE);
+        return 0;
+    }
+
+    /* If rebuilding and stripe already rebuilt, read directly */
+    if (array->disk_state[disk] == DISK_REBUILDING &&
+        stripe < array->rebuild_progress) {
+        memcpy(output, array->disks[disk][stripe], BLOCK_SIZE);
+        return 0;
+    }
+
+    /* Otherwise reconstruct on-the-fly */
+    memset(output, 0, BLOCK_SIZE);
+    for (int d = 0; d < NUM_DISKS; d++) {
+        if (d != disk && array->disk_state[d] != DISK_FAILED &&
+            array->disk_state[d] != DISK_REMOVED) {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                output[i] ^= array->disks[d][stripe][i];
+            }
+        }
+    }
+
+    return 0;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 4 points
+- Pass threshold: 4/4 (100%)

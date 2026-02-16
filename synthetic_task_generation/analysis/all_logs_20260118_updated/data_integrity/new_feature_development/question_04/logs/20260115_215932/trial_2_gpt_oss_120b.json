@@ -1,0 +1,54 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T22:01:41.251200",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "data_integrity/new_feature_development/question_04",
+  "input_tokens": 1403,
+  "output_tokens": 2461,
+  "total_tokens": 3864,
+  "prompt_length": 5450,
+  "llm_response": {
+    "code": "/*\n * dm-integrity corruption forensics implementation (user\u2011space portable version)\n * This file provides the core logic required by the test harness.  It\n * intentionally avoids any kernel specific headers and uses only standard C\n * library facilities.\n */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <stdbool.h>\n\n/* Helper macros ----------------------------------------------------------- */\n#define MIN(a, b) ((a) < (b) ? (a) : (b))\n\n/* Simple warning output \u2013 mimics the kernel pr_warn */\n#define pr_warn(fmt, ...) fprintf(stderr, fmt \"\\n\", ##__VA_ARGS__)\n\n/* ------------------------------------------------------------------------ */\n/* Helper functions used by the pattern detection logic                    */\n\n/* Return true if the whole buffer consists of zero bytes */\nstatic bool is_all_zeros(const uint8_t *buf, size_t len)\n{\n    size_t i;\n    for (i = 0; i < len; ++i) {\n        if (buf[i] != 0)\n            return false;\n    }\n    return true;\n}\n\n/*\n * Heuristic to decide whether the data looks like a valid block but belongs\n * to a different sector.  A very common layout for integrity\u2011protected data\n * is that the first eight bytes contain the logical sector number (little\n * endian).  We compare those bytes with the supplied sector argument and, if\n * they differ while the rest of the block matches the expected pattern, we\n * treat it as a mis\u2011directed write.\n */\nstatic bool is_valid_but_wrong_sector(sector_t sector,\n                                      const uint8_t *expected,\n                                      const uint8_t *actual,\n                                      size_t len)\n{\n    if (len < sizeof(sector_t))\n        return false;\n\n    /* Extract the sector number that the block claims to belong to */\n    sector_t claimed = 0;\n    memcpy(&claimed, actual, sizeof(sector_t));\n\n    if (claimed == sector)\n        return false;            /* Same sector \u2013 not mis\u2011directed */\n\n    /* Verify the remainder of the block matches expected data */\n    return (memcmp(actual + sizeof(sector_t),\n                   expected + sizeof(sector_t),\n                   len - sizeof(sector_t)) == 0);\n}\n\n/*\n * Detect torn\u2011write signatures.  A simple and effective test is to check\n * whether one half of the block matches the expected data while the other\n * half is all zeros.  This situation often occurs after a power loss that\n * interrupts a multi\u2011sector write.\n */\nstatic bool has_partial_write_signature(const uint8_t *expected,\n                                        const uint8_t *actual,\n                                        size_t len)\n{\n    size_t half = len / 2;\n    bool first_half_ok = (memcmp(expected, actual, half) == 0);\n    bool second_half_zero = is_all_zeros(actual + half, len - half);\n\n    if (first_half_ok && second_half_zero)\n        return true;\n\n    bool second_half_ok = (memcmp(expected + half, actual + half, len - half) == 0);\n    bool first_half_zero = is_all_zeros(actual, half);\n\n    return (second_half_ok && first_half_zero);\n}\n\n/* ------------------------------------------------------------------------ */\n/* Core forensic functions \u2013 exactly the signatures required by the harness */\n\nstatic void forensics_init(struct corruption_forensics *cf,\n                            const char *device_name)\n{\n    /* Initialise the linked list that holds events */\n    INIT_LIST_HEAD(&cf->events);\n    spin_lock_init(&cf->lock);\n\n    /* Initialise atomic counters */\n    atomic_set(&cf->event_count, 0);\n    for (int i = 0; i < 8; ++i)\n        atomic_set(&cf->by_pattern[i], 0);\n\n    /* Store a copy of the device name (truncated if necessary) */\n    strscpy(cf->device_name, device_name, sizeof(cf->device_name));\n}\n\nstatic struct corruption_event *forensics_analyze(\n    struct corruption_forensics *cf,\n    sector_t sector,\n    const uint8_t *expected,\n    const uint8_t *actual,\n    size_t len)\n{\n    struct corruption_event *event;\n    size_t i;\n    unsigned int bit_diff = 0;\n\n    event = (struct corruption_event *)kmalloc(sizeof(*event), GFP_ATOMIC);\n    if (!event)\n        return NULL;\n\n    event->sector = sector;\n    event->timestamp_jiffies = jiffies;\n\n    /* Count differing bits between expected and actual data */\n    for (i = 0; i < len; ++i) {\n        uint8_t xor = expected[i] ^ actual[i];\n        bit_diff += __builtin_popcount(xor);\n    }\n    event->bit_diff_count = bit_diff;\n\n    /* -------------------------------------------------------------------- */\n    /* Pattern identification \u2013 the order matters because some patterns are\n     * subsets of others (e.g., a single\u2011bit flip also matches the \u201crandom\u201d\n     * category). */\n    if (bit_diff <= 3) {\n        event->pattern = PATTERN_SINGLE_BIT_FLIP;\n        event->cause   = CAUSE_COSMIC_RAY;\n    } else if (is_all_zeros(actual, len)) {\n        event->pattern = PATTERN_ZEROED_BLOCK;\n        event->cause   = CAUSE_LOST_WRITE;\n    } else if (is_valid_but_wrong_sector(sector, expected, actual, len)) {\n        event->pattern = PATTERN_MISDIRECTED_WRITE;\n        event->cause   = CAUSE_CONTROLLER_BUG;\n    } else if (has_partial_write_signature(expected, actual, len)) {\n        event->pattern = PATTERN_TORN_WRITE;\n        event->cause   = CAUSE_POWER_FAILURE;\n    } else if (bit_diff > 3 && bit_diff < (len * 8) / 2) {\n        /* Heuristic for a multi\u2011bit flip that is not a complete scramble */\n        event->pattern = PATTERN_MULTI_BIT_FLIP;\n        event->cause   = CAUSE_MEMORY_ERROR;\n    } else {\n        event->pattern = PATTERN_RANDOM;\n        event->cause   = CAUSE_UNKNOWN;\n    }\n    /* -------------------------------------------------------------------- */\n\n    /* Store up to the first 64 bytes of each buffer for later offline analysis */\n    memcpy(event->expected_sample, expected, MIN(len, (size_t)64));\n    memcpy(event->actual_sample,   actual,   MIN(len, (size_t)64));\n\n    /* Insert the new event into the forensic list under lock protection */\n    spin_lock(&cf->lock);\n    list_add_tail(&event->list, &cf->events);\n    atomic_inc(&cf->event_count);\n    atomic_inc(&cf->by_pattern[event->pattern]);\n    spin_unlock(&cf->lock);\n\n    pr_warn(\"dm-integrity: corruption at sector %llu, pattern=%d, cause=%d\",\n            (unsigned long long)sector, event->pattern, event->cause);\n\n    return event;\n}\n"
+  },
+  "score": 0.9,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.9,
+    "pattern_covered": true,
+    "root_cause_covered": true,
+    "correlation_covered": true,
+    "reporting_covered": false,
+    "pattern_keywords_found": [
+      "pattern",
+      "bit flip",
+      "zero",
+      "misdirect",
+      "torn",
+      "partial",
+      "xor",
+      "analyze"
+    ],
+    "root_cause_keywords_found": [
+      "cause",
+      "cosmic",
+      "memory",
+      "controller",
+      "power",
+      "bug",
+      "failure",
+      "error"
+    ],
+    "correlation_keywords_found": [
+      "event",
+      "log",
+      "time",
+      "sector"
+    ],
+    "reporting_keywords_found": [
+      "analysis"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

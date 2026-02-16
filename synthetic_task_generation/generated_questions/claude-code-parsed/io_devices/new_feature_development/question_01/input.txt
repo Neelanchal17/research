@@ -1,0 +1,163 @@
+# New Feature Development Question 1: Add Timeout Support to Device Driver
+
+## Background
+
+I/O device drivers must handle various real-world conditions including device timeouts, error recovery, and varying device response times. Modern drivers often implement features like configurable timeouts, retry mechanisms, and statistics collection for monitoring and debugging. The interaction between CPU and devices follows a canonical protocol using status, command, and data registers, with communication occurring through either polling or interrupt-driven I/O. Adding new features to drivers requires careful consideration of concurrency, error handling, and maintaining compatibility with existing functionality.
+
+## Linux Kernel Reference
+This task is modeled after Linux kernel device driver timeout handling. See:
+- `drivers/block/loop.c` - Block device with timeout handling
+- `drivers/nvme/host/core.c` - NVMe timeout and retry mechanisms
+- `include/linux/timer.h` - Kernel timer API
+
+## Task
+
+Add timeout support to a polling-based device driver. The driver should track
+timeout counts and support configurable timeout values per operation.
+
+## Required Implementation
+
+```c
+#include <linux/types.h>
+#include <linux/io.h>
+
+#define STATUS_OK      0
+#define STATUS_TIMEOUT 1
+#define STATUS_ERROR   2
+
+struct device {
+    void __iomem *status_reg;
+    void __iomem *data_reg;
+};
+
+struct timeout_driver {
+    struct device *dev;
+    u32 default_timeout_us;
+    u32 timeout_count;
+    u32 total_ops;
+};
+
+/**
+ * Initialize the timeout driver with a device and default timeout value.
+ * @param drv Pointer to the timeout_driver structure to initialize; must not be NULL
+ * @param dev Pointer to the device structure for I/O operations; must not be NULL
+ * @param default_timeout_us Default timeout in microseconds for operations when no explicit timeout is specified
+ */
+void driver_init(struct timeout_driver *drv, struct device *dev, uint32_t default_timeout_us);
+
+/**
+ * Read data from the device with a configurable timeout.
+ * @param drv Pointer to the timeout_driver structure; must not be NULL
+ * @param data Output buffer to receive the read data; must not be NULL
+ * @param timeout_us Timeout in microseconds; use 0 to use the default timeout
+ * @return STATUS_OK (0) on success, STATUS_TIMEOUT (1) if operation times out, STATUS_ERROR (2) if device reports error
+ */
+int driver_read_with_timeout(struct timeout_driver *drv, uint32_t *data, uint32_t timeout_us);
+
+/**
+ * Write data to the device with a configurable timeout.
+ * @param drv Pointer to the timeout_driver structure; must not be NULL
+ * @param data 32-bit value to write to the device
+ * @param timeout_us Timeout in microseconds; use 0 to use the default timeout
+ * @return STATUS_OK (0) on success, STATUS_TIMEOUT (1) if operation times out, STATUS_ERROR (2) if device reports error
+ */
+int driver_write_with_timeout(struct timeout_driver *drv, uint32_t data, uint32_t timeout_us);
+
+/**
+ * Set a new default timeout value for the driver.
+ * @param drv Pointer to the timeout_driver structure; must not be NULL
+ * @param timeout_us New default timeout in microseconds
+ */
+void driver_set_default_timeout(struct timeout_driver *drv, uint32_t timeout_us);
+
+/**
+ * Get the number of operations that have timed out.
+ * @param drv Pointer to the timeout_driver structure; must not be NULL
+ * @return Number of operations that timed out
+ */
+uint32_t driver_get_timeout_count(struct timeout_driver *drv);
+
+/**
+ * Get the total number of operations attempted.
+ * @param drv Pointer to the timeout_driver structure; must not be NULL
+ * @return Total number of read and write operations attempted
+ */
+uint32_t driver_get_total_ops(struct timeout_driver *drv);
+
+```
+
+
+**Output:** Provide complete C code implementing all required functions. Do not include explanations, only output the C function implementations.
+
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, device operations work
+2. **Throughput (30%)**: Operations per second
+3. **Latency (30%)**: Average and tail latency
+
+Different I/O scheduling approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define STATUS_OK      0
+#define STATUS_TIMEOUT 1
+#define STATUS_ERROR   2
+#define DEV_STATUS_BUSY  0
+#define DEV_STATUS_READY 1
+#define DEV_STATUS_ERROR 2
+
+struct device {
+    volatile uint32_t *status_reg;
+    volatile uint32_t *data_reg;
+};
+
+struct timeout_driver {
+    struct device *dev;
+    uint32_t default_timeout_us;
+    uint32_t timeout_count;
+    uint32_t total_ops;
+};
+
+/* Function prototypes */
+
+/* Returns: Number of operations that have timed out. */
+uint32_t driver_get_timeout_count(struct timeout_driver *drv);
+
+/* Returns: Total number of operations attempted (reads + writes). */
+uint32_t driver_get_total_ops(struct timeout_driver *drv);
+
+void driver_init(struct timeout_driver *drv, struct device *dev, uint32_t default_timeout_us);
+
+/* Returns: STATUS_OK (0) on success,
+ *          STATUS_TIMEOUT (1) if operation times out,
+ *          STATUS_ERROR (2) if device reports error. */
+int driver_read_with_timeout(struct timeout_driver *drv, uint32_t *data, uint32_t timeout_us);
+
+/* Returns: STATUS_OK (0) on success,
+ *          STATUS_TIMEOUT (1) if operation times out,
+ *          STATUS_ERROR (2) if device reports error. */
+int driver_write_with_timeout(struct timeout_driver *drv, uint32_t data, uint32_t timeout_us);
+
+void driver_set_default_timeout(struct timeout_driver *drv, uint32_t timeout_us);
+```

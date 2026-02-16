@@ -1,0 +1,45 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T23:01:21.821256",
+  "model": "deepseek_v3",
+  "run_timestamp": "20260117_225128",
+  "question_path": "file_system_api/new_feature_development/question_11",
+  "input_tokens": 1542,
+  "output_tokens": 1669,
+  "total_tokens": 3211,
+  "llm_response": {
+    "code": "#include <string.h>\n#include <errno.h>\n\nvoid aio_init(aio_queue_t *q) {\n    if (!q) return;\n    \n    memset(q, 0, sizeof(aio_queue_t));\n    q->next_id = 0;\n    q->pending_count = 0;\n    q->completed_count = 0;\n    \n    for (int i = 0; i < MAX_REQUESTS; i++) {\n        q->requests[i].in_use = false;\n        q->requests[i].id = -1;\n        q->requests[i].status = AIO_PENDING;\n    }\n}\n\nstatic int find_free_slot(aio_queue_t *q) {\n    for (int i = 0; i < MAX_REQUESTS; i++) {\n        if (!q->requests[i].in_use) {\n            return i;\n        }\n    }\n    return -1;\n}\n\nstatic int find_request_by_id(aio_queue_t *q, s32 req_id) {\n    for (int i = 0; i < MAX_REQUESTS; i++) {\n        if (q->requests[i].in_use && q->requests[i].id == req_id) {\n            return i;\n        }\n    }\n    return -1;\n}\n\nstatic void insert_sorted_by_priority(aio_queue_t *q, int slot) {\n    int i = slot - 1;\n    aio_request_t temp = q->requests[slot];\n    \n    while (i >= 0 && q->requests[i].in_use && \n           q->requests[i].priority < temp.priority) {\n        q->requests[i + 1] = q->requests[i];\n        i--;\n    }\n    q->requests[i + 1] = temp;\n}\n\ns32 aio_submit_read(aio_queue_t *q, int fd, size_t offset, size_t length, int priority) {\n    if (!q || length > MAX_DATA) return -1;\n    \n    int slot = find_free_slot(q);\n    if (slot == -1) return -1;\n    \n    q->requests[slot].id = q->next_id++;\n    q->requests[slot].fd = fd;\n    q->requests[slot].op = AIO_READ;\n    q->requests[slot].offset = offset;\n    q->requests[slot].length = length;\n    q->requests[slot].priority = priority;\n    q->requests[slot].status = AIO_PENDING;\n    q->requests[slot].result = 0;\n    q->requests[slot].in_use = true;\n    \n    q->pending_count++;\n    \n    insert_sorted_by_priority(q, slot);\n    \n    return q->requests[slot].id;\n}\n\ns32 aio_submit_write(aio_queue_t *q, int fd, size_t offset, const char *data, size_t length, int priority) {\n    if (!q || !data || length > MAX_DATA) return -1;\n    \n    int slot = find_free_slot(q);\n    if (slot == -1) return -1;\n    \n    q->requests[slot].id = q->next_id++;\n    q->requests[slot].fd = fd;\n    q->requests[slot].op = AIO_WRITE;\n    q->requests[slot].offset = offset;\n    q->requests[slot].length = length;\n    q->requests[slot].priority = priority;\n    q->requests[slot].status = AIO_PENDING;\n    q->requests[slot].result = 0;\n    q->requests[slot].in_use = true;\n    \n    memcpy(q->requests[slot].data, data, length);\n    \n    q->pending_count++;\n    \n    insert_sorted_by_priority(q, slot);\n    \n    return q->requests[slot].id;\n}\n\naio_status_t aio_get_status(aio_queue_t *q, s32 req_id) {\n    if (!q) return AIO_ERROR;\n    \n    int slot = find_request_by_id(q, req_id);\n    if (slot == -1) return AIO_ERROR;\n    \n    return q->requests[slot].status;\n}\n\nssize_t aio_wait(aio_queue_t *q, s32 req_id) {\n    if (!q) return -EINVAL;\n    \n    int slot = find_request_by_id(q, req_id);\n    if (slot == -1) return -ENOENT;\n    \n    while (q->requests[slot].status == AIO_PENDING || \n           q->requests[slot].status == AIO_IN_PROGRESS) {\n        aio_process_one(q);\n    }\n    \n    if (q->requests[slot].status == AIO_COMPLETED) {\n        return q->requests[slot].result;\n    } else {\n        return -EIO;\n    }\n}\n\ns32 aio_process_one(aio_queue_t *q) {\n    if (!q || q->pending_count == 0) return -1;\n    \n    int slot = -1;\n    for (int i = 0; i < MAX_REQUESTS; i++) {\n        if (q->requests[i].in_use && q->requests[i].status == AIO_PENDING) {\n            slot = i;\n            break;\n        }\n    }\n    \n    if (slot == -1) return -1;\n    \n    q->requests[slot].status = AIO_IN_PROGRESS;\n    \n    if (q->requests[slot].op == AIO_READ) {\n        q->requests[slot].result = q->requests[slot].length;\n    } else if (q->requests[slot].op == AIO_WRITE) {\n        q->requests[slot].result = q->requests[slot].length;\n    }\n    \n    q->requests[slot].status = AIO_COMPLETED;\n    q->pending_count--;\n    q->completed_count++;\n    \n    return q->requests[slot].id;\n}\n\nint aio_cancel(aio_queue_t *q, s32 req_id) {\n    if (!q) return -1;\n    \n    int slot = find_request_by_id(q, req_id);\n    if (slot == -1) return -1;\n    \n    if (q->requests[slot].status == AIO_COMPLETED || \n        q->requests[slot].status == AIO_ERROR) {\n        return -1;\n    }\n    \n    q->requests[slot].in_use = false;\n    q->requests[slot].status = AIO_ERROR;\n    q->pending_count--;\n    \n    return 0;\n}\n\nu32 aio_pending_count(aio_queue_t *q) {\n    if (!q) return 0;\n    return q->pending_count;\n}\n"
+  },
+  "score": 0.9416666666666667,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.9416666666666667,
+    "compiled": true,
+    "tests_passed": 11,
+    "tests_total": 12,
+    "passed_tests": [
+      "submit read",
+      "submit write",
+      "pending status",
+      "process one",
+      "completed status",
+      "cancel",
+      "stress 500 ops",
+      "cancel+process",
+      "write request",
+      "unique IDs",
+      "cancel completed"
+    ],
+    "failed_tests": [
+      "priority"
+    ],
+    "correctness_score": 0.9166666666666666,
+    "performance_score": 1.0,
+    "student_time": 0.39351,
+    "reference_time": 0.392185,
+    "performance_ratio": 1.0033785075920802,
+    "output": "Test 1 (submit read): PASS\nTest 2 (submit write): PASS\nTest 3 (pending status): PASS\nTest 4 (process one): PASS\nTest 5 (completed status): PASS\nTest 6 (cancel): PASS\nTest 7 (priority): FAIL (processed=0, expected=1)\nTest 8 (stress 500 ops): PASS\nTest 9 (cancel+process): PASS\nTest 10 (write request): PASS\nTest 11 (unique IDs): PASS\nTest 12 (cancel completed): PASS\nScore: 11/12\nPERF_TIME: 0.393510\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,118 @@
+# Performance Optimization Question 9: Superblock Caching
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Easy
+**Topics:** Fast File System, Superblock, Caching
+**Language:** C
+
+**Performance Metric:** Superblock reads per file operation
+**Measurement Method:** Track superblock disk reads
+**Baseline:** 1 read per operation
+**Target:** 0 reads after initial load (fully cached)
+
+**Potential Optimization Methods:**
+- Cache superblock in memory
+- Mark cache dirty on updates
+- Periodic writeback
+
+**Required Implementation:**
+```c
+struct superblock {
+    uint32_t magic;
+    uint32_t block_size;
+    uint32_t total_blocks;
+    uint32_t free_blocks;
+};
+
+struct sb_cache {
+    struct superblock sb;
+    int loaded;
+    int dirty;
+    int disk_reads;
+    int disk_writes;
+};
+
+void sbc_init(struct sb_cache *sbc);
+int sbc_read(struct sb_cache *sbc, struct superblock *sb);
+int sbc_update(struct sb_cache *sbc, int block_delta);
+int sbc_sync(struct sb_cache *sbc);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+struct superblock {
+    uint32_t magic;
+    uint32_t block_size;
+    uint32_t total_blocks;
+    uint32_t free_blocks;
+};
+
+struct sb_cache {
+    struct superblock sb;
+    int loaded;
+    int dirty;
+    int disk_reads;
+    int disk_writes;
+};
+
+/* Mock disk superblock */
+static struct superblock disk_sb = {0x12345678, 4096, 10000, 8000};
+
+__STUDENT_CODE__
+
+int main() {
+    struct sb_cache sbc;
+    struct superblock sb;
+    int passed = 0;
+
+    sbc_init(&sbc);
+
+    /* Test 1: First read loads from disk */
+    sbc_read(&sbc, &sb);
+    if (sbc.disk_reads == 1 && sb.magic == 0x12345678) {
+        printf("Test 1 (first read): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (first read): FAIL\n");
+    }
+
+    /* Test 2: Subsequent reads use cache */
+    for (int i = 0; i < 100; i++) {
+        sbc_read(&sbc, &sb);
+    }
+    if (sbc.disk_reads == 1) {
+        printf("Test 2 (cached reads): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (cached reads): FAIL (reads=%d)\n", sbc.disk_reads);
+    }
+
+    /* Test 3: Updates don't immediately write */
+    sbc_update(&sbc, -10);
+    if (sbc.dirty && sbc.disk_writes == 0) {
+        printf("Test 3 (deferred write): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (deferred write): FAIL\n");
+    }
+
+    /* Test 4: Sync writes dirty cache */
+    sbc_sync(&sbc);
+    if (sbc.disk_writes == 1 && !sbc.dirty) {
+        printf("Test 4 (sync): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (sync): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed >= 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test: 25%
+- Pass threshold: 3/4 tests

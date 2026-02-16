@@ -1,0 +1,135 @@
+## Task: Crash Injection Testing Framework
+**Language:** C
+**Difficulty:** Hard
+**Topics:** Testing, Crash Simulation, Reliability
+
+Implement a crash injection testing framework for file system reliability testing.
+
+**Provided Code Structure:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <setjmp.h>
+
+#define MAX_CRASH_POINTS 64
+#define MAX_WRITES 256
+
+typedef struct {
+    int write_id;
+    int block_id;
+    uint8_t data[256];
+    bool completed;
+} WriteOp;
+
+typedef struct {
+    char name[64];
+    int crash_after_write;  // Crash after this many writes
+    bool triggered;
+} CrashPoint;
+
+typedef struct {
+    WriteOp writes[MAX_WRITES];
+    int write_count;
+    CrashPoint crash_points[MAX_CRASH_POINTS];
+    int crash_point_count;
+    int active_crash_point;
+    bool crashed;
+    int writes_before_crash;
+    jmp_buf crash_env;
+} CrashInjector;
+
+void ci_init(CrashInjector *ci);
+int ci_add_crash_point(CrashInjector *ci, const char *name, int after_writes);
+void ci_set_active_crash(CrashInjector *ci, int crash_point_id);
+bool ci_write(CrashInjector *ci, int block_id, const uint8_t *data);  // May trigger crash
+bool ci_check_crash(CrashInjector *ci);  // Call after each write
+void ci_reset(CrashInjector *ci);  // Reset for next test iteration
+int ci_get_completed_writes(CrashInjector *ci, int *block_ids, int max);
+```
+
+**Your Task:**
+
+```c
+__STUDENT_CODE__
+```
+
+**Test Harness:**
+
+```c
+int main() {
+    int passed = 0, total = 5;
+
+    printf("Test 1: Initialize crash injector... ");
+    {
+        CrashInjector ci;
+        ci_init(&ci);
+        if (ci.write_count == 0 && ci.crash_point_count == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 2: Add crash points... ");
+    {
+        CrashInjector ci;
+        ci_init(&ci);
+        int cp1 = ci_add_crash_point(&ci, "after_journal", 3);
+        int cp2 = ci_add_crash_point(&ci, "during_commit", 5);
+        if (cp1 >= 0 && cp2 >= 0 && ci.crash_point_count == 2) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 3: Write completes without crash... ");
+    {
+        CrashInjector ci;
+        ci_init(&ci);
+        uint8_t data[] = "test";
+        bool ok = ci_write(&ci, 0, data);
+        if (ok && ci.write_count == 1 && !ci.crashed) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 4: Crash triggers at specified point... ");
+    {
+        CrashInjector ci;
+        ci_init(&ci);
+        int cp = ci_add_crash_point(&ci, "test_crash", 2);
+        ci_set_active_crash(&ci, cp);
+        uint8_t data[] = "x";
+        ci_write(&ci, 0, data);  // Write 1
+        ci_write(&ci, 1, data);  // Write 2 - should trigger
+        ci_check_crash(&ci);
+        if (ci.crashed && ci.writes_before_crash == 2) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 5: Get completed writes after crash... ");
+    {
+        CrashInjector ci;
+        ci_init(&ci);
+        int cp = ci_add_crash_point(&ci, "crash", 3);
+        ci_set_active_crash(&ci, cp);
+        uint8_t data[] = "y";
+        ci_write(&ci, 10, data);
+        ci_write(&ci, 20, data);
+        ci_write(&ci, 30, data);
+        ci_check_crash(&ci);
+        int blocks[10];
+        int count = ci_get_completed_writes(&ci, blocks, 10);
+        if (count == 3) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Scoring:** Total 5 points, Pass threshold 4/5 (80%)

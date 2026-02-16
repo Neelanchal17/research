@@ -1,0 +1,25 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-15T22:36:00.657592",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "io_devices/performance_optimizations/question_11",
+  "input_tokens": 844,
+  "output_tokens": 1678,
+  "total_tokens": 2522,
+  "prompt_length": 3247,
+  "llm_response": {
+    "code": "#include <stdlib.h>\n#include <stdint.h>\n#include <stdbool.h>\n\n#define MAX_LATENCY_SAMPLES 1000\n\n/* Forward declarations (already defined in the test harness) */\nstruct qd_tuner;\nint tuner_get_p99_latency(struct qd_tuner *t);\nint tuner_get_recommended_qd(struct qd_tuner *t);\nvoid tuner_init(struct qd_tuner *t, int n, int n2, int n3);\nvoid tuner_record_completion(struct qd_tuner *t, int n);\n\n/* Helper for qsort */\nstatic int compare_int(const void *a, const void *b)\n{\n    int ia = *(const int *)a;\n    int ib = *(const int *)b;\n    return (ia > ib) - (ia < ib);\n}\n\nvoid tuner_init(struct qd_tuner *t, int n, int n2, int n3)\n{\n    if (!t)\n        return;\n    t->min_qd = n;\n    t->max_qd = n2;\n    t->target_latency_us = n3;\n    t->current_qd = n;               /* start at minimum depth */\n    t->recommended_qd = n;\n    t->sample_count = 0;\n    t->sample_index = 0;\n    t->total_latency_us = 0ULL;\n    t->completion_count = 0;\n    /* clear latency buffer */\n    for (int i = 0; i < MAX_LATENCY_SAMPLES; ++i)\n        t->latency_samples[i] = 0;\n}\n\nvoid tuner_record_completion(struct qd_tuner *t, int n)\n{\n    if (!t)\n        return;\n    /* Record latency sample */\n    t->latency_samples[t->sample_index] = n;\n    if (t->sample_count < MAX_LATENCY_SAMPLES)\n        t->sample_count++;\n    t->sample_index = (t->sample_index + 1) % MAX_LATENCY_SAMPLES;\n\n    /* Update statistics */\n    t->total_latency_us += (uint64_t)n;\n    t->completion_count++;\n}\n\nint tuner_get_p99_latency(struct qd_tuner *t)\n{\n    if (!t || t->sample_count == 0)\n        return 0;\n\n    int copy[MAX_LATENCY_SAMPLES];\n    for (int i = 0; i < t->sample_count; ++i)\n        copy[i] = t->latency_samples[i];\n\n    qsort(copy, t->sample_count, sizeof(int), compare_int);\n\n    /* Position = ceil(0.99 * count) */\n    int pos = (t->sample_count * 99 + 99) / 100; /* integer ceil */\n    if (pos <= 0)\n        pos = 1;\n    if (pos > t->sample_count)\n        pos = t->sample_count;\n\n    return copy[pos - 1];\n}\n\nint tuner_get_recommended_qd(struct qd_tuner *t)\n{\n    if (!t)\n        return 0;\n\n    int p99 = tuner_get_p99_latency(t);\n    double avg = 0.0;\n    if (t->completion_count > 0)\n        avg = (double)t->total_latency_us / (double)t->completion_count;\n\n    int new_qd = t->current_qd;\n\n    if (p99 > t->target_latency_us) {\n        /* Latency too high \u2013 back off */\n        if (new_qd > t->min_qd)\n            new_qd--;\n    } else if (avg < (double)t->target_latency_us * 0.5) {\n        /* Plenty of headroom \u2013 increase depth */\n        if (new_qd < t->max_qd)\n            new_qd++;\n    }\n    /* Clamp to limits */\n    if (new_qd < t->min_qd)\n        new_qd = t->min_qd;\n    if (new_qd > t->max_qd)\n        new_qd = t->max_qd;\n\n    t->recommended_qd = new_qd;\n    return new_qd;\n}\n"
+  },
+  "score": 0.8,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8,
+    "passed": 4,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1 (increase QD from underutilized, rec=2): PASS\nTest 2 (decrease QD from overloaded, rec=1): PASS\nTest 3 (stability, delta=0): PASS\nTest 4 (P99 tracking): FAIL (p99=100, expected 400-600)\nTest 5 (bounds respected, rec=4): PASS\nScore: 4/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

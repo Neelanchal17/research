@@ -1,0 +1,27 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T16:05:19.630497",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "fast_file_system/debugging/question_07",
+  "input_tokens": 1201,
+  "output_tokens": 1366,
+  "total_tokens": 2567,
+  "prompt_length": 4503,
+  "llm_response": {
+    "answer": "B",
+    "code": "/*\n * Corrected fragment allocator implementation.\n *\n * The original bug was that the allocator never kept an accurate count of\n * allocated fragments.  It reused slots whose `size` was zero but left the\n * `count` field unchanged, and it never decreased `count` when a fragment was\n * freed.  This caused the allocator to think the pool was full even when\n * fragments had been released, leading to allocation failures and, in the\n * broader filesystem context, mismatched free\u2011space reporting.\n *\n * The fixed implementation:\n *   * Validates inputs.\n *   * Searches for a free slot (size == 0).  If found, uses it without\n *     altering `count` because the slot was already accounted for.\n *   * If no free slot exists and the pool is not yet full, it allocates a new\n *     entry at index `count` and increments `count`.\n *   * When a fragment is freed it clears the fields and collapses any trailing\n *     empty slots, correctly decrementing `count`.\n *\n * The allocator still uses a simplistic mapping where `block` is the index of\n * the fragment in the array; in a real kernel this would be mapped to a real\n * block number and an offset within that block.\n */\n\n#include <stddef.h>\n#include <errno.h>\n\nstruct fragment* frag_alloc(struct fragment_allocator *alloc, uint16_t size)\n{\n    if (!alloc || size == 0 || size > alloc->block_size)\n        return NULL;\n\n    /* First try to reuse a previously freed slot. */\n    for (int i = 0; i < alloc->count; ++i) {\n        if (alloc->fragments[i].size == 0) {\n            alloc->fragments[i].size   = size;\n            alloc->fragments[i].block  = (uint32_t)i;   /* simplistic mapping */\n            alloc->fragments[i].offset = 0;\n            return &alloc->fragments[i];\n        }\n    }\n\n    /* No reusable slot found \u2013 can we add a brand new entry? */\n    if (alloc->count < MAX_FRAGMENTS) {\n        int idx = alloc->count;\n        alloc->fragments[idx].size   = size;\n        alloc->fragments[idx].block  = (uint32_t)idx;\n        alloc->fragments[idx].offset = 0;\n        alloc->count++;\n        return &alloc->fragments[idx];\n    }\n\n    /* Pool exhausted. */\n    return NULL;\n}\n\nvoid frag_free(struct fragment_allocator *alloc, struct fragment *frag)\n{\n    if (!alloc || !frag)\n        return;\n\n    frag->size   = 0;\n    frag->offset = 0;   /* optional, for cleanliness */\n    frag->block  = 0;   /* optional */\n\n    /* Adjust the allocator's count.  Trim any trailing free entries. */\n    while (alloc->count > 0 &&\n           alloc->fragments[alloc->count - 1].size == 0) {\n        alloc->count--;\n    }\n}\n"
+  },
+  "score": 0.825,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.825,
+    "mcq_correct": true,
+    "code_compiled": true,
+    "tests_passed": 3,
+    "tests_total": 4,
+    "output": "Test 1 (alloc): PASS\nTest 2 (same block): FAIL\nTest 3 (free): PASS\nTest 4 (coalesce): PASS\nScore: 3/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

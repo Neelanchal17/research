@@ -1,0 +1,109 @@
+# Large File Size Handling Issue
+
+## Background
+NFSv3 supports files larger than 4 GiB using 64-bit file sizes. When calculating total bytes for operations spanning multiple blocks, care must be taken to avoid issues with integer type limitations.
+
+## Problem Description
+When users try to read the last portion of files larger than 4 GiB, they get incorrect data or the operation hangs. The bug manifests specifically when the file size and offset combination would exceed certain value ranges.
+
+## Context
+Files larger than 2 GiB cannot be created. The operation fails with an overflow error even though the server supports large files.
+
+
+## Buggy Code
+```c
+ 1  #include <stdint.h>
+ 2  #include <stdlib.h>
+ 3  #define MAX_READ_SIZE (1024 * 1024)
+ 4  typedef struct {
+ 5      uint64_t size;
+ 6      uint64_t offset;
+ 7  } read_request_t;
+ 8  typedef struct {
+ 9      char *buffer;
+10      size_t allocated;
+11  } read_result_t;
+12  int calculate_read_size(read_request_t *req, uint64_t file_size) {
+13      int remaining = file_size - req->offset;
+14      if (remaining <= 0) {
+15          return 0;
+16      }
+17      int to_read = remaining;
+18      if (to_read > req->size) {
+19          to_read = req->size;
+20      }
+21      if (to_read > MAX_READ_SIZE) {
+22          to_read = MAX_READ_SIZE;
+23      }
+24      return to_read;
+25  }
+26  read_result_t *prepare_read_buffer(read_request_t *req, uint64_t file_size) {
+27      int read_size = calculate_read_size(req, file_size);
+28      if (read_size <= 0) {
+29          return NULL;
+30      }
+31      read_result_t *result = malloc(sizeof(read_result_t));
+32      result->allocated = read_size;
+33      result->buffer = malloc(read_size);
+34      return result;
+35  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Protocol version mismatch at line 12
+B) Wrong integer type at lines 12-25 - using int instead of 64-bit type causes truncation for large files
+C) Block count limit at line 21
+D) Offset calculation overflow at line 14
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define MAX_READ_SIZE (1024 * 1024)  // 1 MiB max per read
+
+typedef struct {
+    uint64_t size;
+    uint64_t offset;
+} read_request_t;
+
+typedef struct {
+    char *buffer;
+    size_t allocated;
+} read_result_t;
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

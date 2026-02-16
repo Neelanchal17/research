@@ -1,0 +1,26 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-20T12:30:05.000316",
+  "model": "gpt-5.2",
+  "run_timestamp": "20260120_122710",
+  "question_path": "distributed_fs/debugging/question_10",
+  "input_tokens": 956,
+  "output_tokens": 829,
+  "total_tokens": 1785,
+  "llm_response": {
+    "answer": "B",
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <errno.h>\n#include <time.h>\n\n/* dup_cache is provided by the harness */\nextern duplicate_cache_t dup_cache;\n\n/* ---- Duplicate cache helpers ---- */\nstatic void dup_cache_init_if_needed(void) {\n    if (dup_cache.capacity <= 0) {\n        dup_cache.capacity = 128;\n        dup_cache.count = 0;\n        dup_cache.records = (op_record_t *)calloc((size_t)dup_cache.capacity, sizeof(op_record_t));\n        /* If allocation fails, we limp along without caching; caller will still work */\n        if (!dup_cache.records) {\n            dup_cache.capacity = 0;\n            dup_cache.count = 0;\n        }\n    }\n}\n\nstatic bool dup_cache_contains_xid(uint64_t xid) {\n    if (!dup_cache.records || dup_cache.count <= 0) return false;\n    for (int i = 0; i < dup_cache.count; i++) {\n        if (dup_cache.records[i].xid == xid) return true;\n    }\n    return false;\n}\n\nstatic void dup_cache_record_xid(uint64_t xid) {\n    if (!dup_cache.records || dup_cache.capacity <= 0) return;\n\n    /* If already present, refresh timestamp and return */\n    for (int i = 0; i < dup_cache.count; i++) {\n        if (dup_cache.records[i].xid == xid) {\n            dup_cache.records[i].timestamp = (uint64_t)time(NULL);\n            return;\n        }\n    }\n\n    /* Ensure space */\n    if (dup_cache.count >= dup_cache.capacity) {\n        int newcap = dup_cache.capacity * 2;\n        op_record_t *nr = (op_record_t *)realloc(dup_cache.records, (size_t)newcap * sizeof(op_record_t));\n        if (!nr) {\n            /* Fallback: evict oldest in-place */\n            int oldest = 0;\n            for (int i = 1; i < dup_cache.count; i++) {\n                if (dup_cache.records[i].timestamp < dup_cache.records[oldest].timestamp)\n                    oldest = i;\n            }\n            dup_cache.records[oldest].xid = xid;\n            dup_cache.records[oldest].timestamp = (uint64_t)time(NULL);\n            return;\n        }\n        dup_cache.records = nr;\n        /* Zero new area for cleanliness */\n        memset(dup_cache.records + dup_cache.capacity, 0,\n               (size_t)(newcap - dup_cache.capacity) * sizeof(op_record_t));\n        dup_cache.capacity = newcap;\n    }\n\n    dup_cache.records[dup_cache.count].xid = xid;\n    dup_cache.records[dup_cache.count].timestamp = (uint64_t)time(NULL);\n    dup_cache.count++;\n}\n\n/* ---- RPC handler with duplicate suppression ---- */\nint handle_write_rpc(file_t *file, write_request_t *req, uint64_t xid) {\n    if (!file || !req) return -EINVAL;\n\n    dup_cache_init_if_needed();\n\n    /* If this RPC xid was already processed, treat as successful retry and do nothing. */\n    if (dup_cache_contains_xid(xid)) {\n        return 0;\n    }\n\n    int result = process_write(file, req);\n    if (result == 0) {\n        dup_cache_record_xid(xid);\n    }\n    return result;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "mcq_correct": true,
+    "code_compiled": true,
+    "tests_passed": 4,
+    "tests_total": 4,
+    "output": "Test 1 (normal write): PASS\nTest 2 (duplicate detect): PASS\nTest 3 (new xid write): PASS\nTest 4 (append mode): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

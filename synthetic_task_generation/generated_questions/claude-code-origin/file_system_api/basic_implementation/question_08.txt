@@ -1,0 +1,169 @@
+# Basic Implementation Question 8: File Locking
+**Type:** UNIT_TEST
+**Difficulty:** Medium
+**Topics:** File System API, File Locking, Concurrency
+**Language:** C
+
+**Task:**
+Implement advisory file locking with support for shared and exclusive locks.
+
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_LOCKS 256
+#define LOCK_SHARED    1
+#define LOCK_EXCLUSIVE 2
+
+typedef struct {
+    int inode;
+    int lock_type;      /* LOCK_SHARED or LOCK_EXCLUSIVE */
+    int owner_pid;      /* Process holding the lock */
+    uint64_t start;     /* Start of locked region */
+    uint64_t length;    /* Length of locked region (0 = to end of file) */
+    bool in_use;
+} file_lock_t;
+
+typedef struct {
+    file_lock_t locks[MAX_LOCKS];
+    int count;
+} lock_table_t;
+
+/* Initialize lock table */
+void lock_table_init(lock_table_t *table);
+
+/* Try to acquire lock. Returns 0 if granted, -1 if would block */
+int lock_acquire(lock_table_t *table, int inode, int pid, int type,
+                 uint64_t start, uint64_t length);
+
+/* Release lock. Returns 0 on success, -1 if not found */
+int lock_release(lock_table_t *table, int inode, int pid,
+                 uint64_t start, uint64_t length);
+
+/* Check if lock can be granted without actually acquiring it */
+bool lock_would_block(lock_table_t *table, int inode, int pid, int type,
+                      uint64_t start, uint64_t length);
+
+/* Release all locks held by a process (for process exit) */
+void lock_release_all(lock_table_t *table, int pid);
+
+/* Count locks on an inode */
+int lock_count(lock_table_t *table, int inode);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#define MAX_LOCKS 256
+#define LOCK_SHARED    1
+#define LOCK_EXCLUSIVE 2
+
+typedef struct {
+    int inode;
+    int lock_type;
+    int owner_pid;
+    uint64_t start;
+    uint64_t length;
+    bool in_use;
+} file_lock_t;
+
+typedef struct {
+    file_lock_t locks[MAX_LOCKS];
+    int count;
+} lock_table_t;
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    lock_table_t table;
+
+    /* Test 1: Acquire exclusive lock */
+    lock_table_init(&table);
+    int ret = lock_acquire(&table, 100, 1, LOCK_EXCLUSIVE, 0, 100);
+    if (ret == 0 && lock_count(&table, 100) == 1) {
+        printf("Test 1 (exclusive lock): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (exclusive lock): FAIL\n");
+    }
+
+    /* Test 2: Second exclusive lock on same region blocked */
+    ret = lock_acquire(&table, 100, 2, LOCK_EXCLUSIVE, 50, 50);
+    if (ret == -1) {
+        printf("Test 2 (exclusive conflict): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (exclusive conflict): FAIL\n");
+    }
+
+    /* Test 3: Shared locks can coexist */
+    lock_release(&table, 100, 1, 0, 100);
+    lock_acquire(&table, 100, 1, LOCK_SHARED, 0, 100);
+    ret = lock_acquire(&table, 100, 2, LOCK_SHARED, 0, 100);
+    if (ret == 0 && lock_count(&table, 100) == 2) {
+        printf("Test 3 (shared coexist): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (shared coexist): FAIL\n");
+    }
+
+    /* Test 4: Exclusive blocked by shared */
+    ret = lock_acquire(&table, 100, 3, LOCK_EXCLUSIVE, 50, 10);
+    if (ret == -1) {
+        printf("Test 4 (exclusive blocked by shared): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (exclusive blocked by shared): FAIL\n");
+    }
+
+    /* Test 5: Non-overlapping regions OK */
+    ret = lock_acquire(&table, 100, 3, LOCK_EXCLUSIVE, 200, 50);
+    if (ret == 0) {
+        printf("Test 5 (non-overlapping): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (non-overlapping): FAIL\n");
+    }
+
+    /* Test 6: Release all by pid */
+    lock_release_all(&table, 1);
+    if (lock_count(&table, 100) == 2) {  /* pid 2 and 3 locks remain */
+        printf("Test 6 (release all by pid): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (release all by pid): FAIL (count=%d)\n", lock_count(&table, 100));
+    }
+
+    /* Test 7: Check would_block */
+    lock_table_init(&table);
+    lock_acquire(&table, 100, 1, LOCK_EXCLUSIVE, 0, 100);
+    if (lock_would_block(&table, 100, 2, LOCK_SHARED, 50, 10) &&
+        !lock_would_block(&table, 100, 2, LOCK_SHARED, 200, 10)) {
+        printf("Test 7 (would_block): PASS\n");
+        passed++;
+    } else {
+        printf("Test 7 (would_block): FAIL\n");
+    }
+
+    printf("Score: %d/7\n", passed);
+    return passed == 7 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 7, "passed": result.passed, "total": 7}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 7 points
+- Pass threshold: 7/7 (100%)

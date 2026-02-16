@@ -1,0 +1,30 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T06:45:51.383895",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260117_043434",
+  "question_path": "crash_consistency/performance_optimizations/question_04",
+  "input_tokens": 1088,
+  "output_tokens": 1138,
+  "total_tokens": 2226,
+  "prompt_length": 4414,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define MAX_PENDING 256\n#define BLOCK_SIZE 4096\n#define BIO_OVERHEAD 128\n\nvoid wc_init(WriteCoalescer *wc) {\n    if (!wc) return;\n    memset(wc, 0, sizeof(WriteCoalescer));\n}\n\nvoid wc_add_write(WriteCoalescer *wc, uint64_t block_id, const uint8_t *data, size_t len) {\n    if (!wc || !data || len == 0) return;\n    if (wc->pending_count >= MAX_PENDING) return;\n    \n    WriteExtent *extent = &wc->pending[wc->pending_count];\n    extent->start_block = block_id;\n    extent->block_count = (len + BLOCK_SIZE - 1) / BLOCK_SIZE;\n    extent->data = malloc(extent->block_count * BLOCK_SIZE);\n    if (!extent->data) return;\n    \n    memcpy(extent->data, data, len);\n    if (len % BLOCK_SIZE != 0) {\n        memset(extent->data + len, 0, (extent->block_count * BLOCK_SIZE) - len);\n    }\n    \n    wc->pending_count++;\n    wc->total_writes++;\n}\n\nstatic int compare_extents(const void *a, const void *b) {\n    const WriteExtent *ea = (const WriteExtent *)a;\n    const WriteExtent *eb = (const WriteExtent *)b;\n    if (ea->start_block < eb->start_block) return -1;\n    if (ea->start_block > eb->start_block) return 1;\n    return 0;\n}\n\nint wc_flush(WriteCoalescer *wc, WriteExtent *out_extents, int max_extents) {\n    if (!wc || !out_extents || max_extents <= 0) return 0;\n    \n    if (wc->pending_count == 0) return 0;\n    \n    qsort(wc->pending, wc->pending_count, sizeof(WriteExtent), compare_extents);\n    \n    int out_count = 0;\n    WriteExtent *current = &wc->pending[0];\n    \n    for (int i = 1; i < wc->pending_count && out_count < max_extents; i++) {\n        WriteExtent *next = &wc->pending[i];\n        \n        if (current->start_block + current->block_count == next->start_block) {\n            uint64_t new_size = (current->block_count + next->block_count) * BLOCK_SIZE;\n            uint8_t *new_data = realloc(current->data, new_size);\n            if (!new_data) {\n                if (out_count < max_extents) {\n                    out_extents[out_count++] = *current;\n                }\n                current = next;\n                continue;\n            }\n            \n            current->data = new_data;\n            memcpy(current->data + (current->block_count * BLOCK_SIZE), next->data, next->block_count * BLOCK_SIZE);\n            current->block_count += next->block_count;\n            wc->coalesced_writes++;\n            wc->bytes_saved += BIO_OVERHEAD;\n            free(next->data);\n            next->data = NULL;\n        } else {\n            if (out_count < max_extents) {\n                out_extents[out_count++] = *current;\n            }\n            current = next;\n        }\n    }\n    \n    if (out_count < max_extents) {\n        out_extents[out_count++] = *current;\n    } else if (current != &wc->pending[wc->pending_count - 1]) {\n        free(current->data);\n    }\n    \n    for (int i = 0; i < wc->pending_count; i++) {\n        if (wc->pending[i].data) {\n            free(wc->pending[i].data);\n        }\n    }\n    \n    wc->pending_count = 0;\n    return out_count;\n}\n\nvoid wc_get_stats(WriteCoalescer *wc, int *total, int *coalesced, uint64_t *bytes_saved) {\n    if (!wc) return;\n    if (total) *total = wc->total_writes;\n    if (coalesced) *coalesced = wc->coalesced_writes;\n    if (bytes_saved) *bytes_saved = wc->bytes_saved;\n}\n\nvoid wc_destroy(WriteCoalescer *wc) {\n    if (!wc) return;\n    \n    for (int i = 0; i < wc->pending_count; i++) {\n        free(wc->pending[i].data);\n    }\n    \n    memset(wc, 0, sizeof(WriteCoalescer));\n}"
+  },
+  "score": 0.9249999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.9249999999999999,
+    "correctness_score": 1.0,
+    "performance_score": 0.75,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "student_time": 0.028977,
+    "reference_time": 0.015832,
+    "time_ratio": 1.8302804446690248,
+    "output": "Test 1: Initialize write coalescer... PASS\nTest 2: Add single write... PASS\nTest 3: Coalesce adjacent writes... PASS\nTest 4: Non-adjacent writes remain separate... PASS\nTest 5: Statistics tracking... PASS\n\nScore: 5/5\nPERF_TIME: 0.028977\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,25 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T21:40:39.487593",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_212347",
+  "question_path": "hard_disk_drives/performance_optimizations/question_03",
+  "input_tokens": 1037,
+  "output_tokens": 1678,
+  "total_tokens": 2715,
+  "prompt_length": 3986,
+  "llm_response": {
+    "code": "// Required includes\n#include <stdlib.h>\n#include <string.h>\n#include <stdint.h>\n\n// Initialize the coalescer with given buffer size and max wait time.\nvoid coalescer_init(struct write_coalescer *wc, int max_buffer_size, double max_wait_ms)\n{\n    if (!wc)\n        return;\n    wc->num_entries = 0;\n    wc->max_buffer_size = (max_buffer_size > 0 && max_buffer_size <= MAX_BUFFER_SIZE) ? max_buffer_size : MAX_BUFFER_SIZE;\n    wc->max_wait_ms = max_wait_ms;\n    wc->writes_received = 0;\n    wc->writes_coalesced = 0;\n    // Clear buffer entries\n    for (int i = 0; i < wc->max_buffer_size; ++i) {\n        wc->buffer[i].valid = 0;\n    }\n}\n\n// Add a write request to the coalescer buffer, merging if possible.\nint coalescer_write(struct write_coalescer *wc, int track, int sector, uint8_t *data)\n{\n    if (!wc || !data)\n        return -1;\n\n    wc->writes_received++;\n\n    // Search for an existing entry with same track and sector to coalesce.\n    for (int i = 0; i < wc->num_entries; ++i) {\n        struct write_entry *we = &wc->buffer[i];\n        if (we->valid && we->track == track && we->sector == sector) {\n            // Overwrite data \u2013 counts as a coalesced write.\n            memcpy(we->data, data, BLOCK_SIZE);\n            wc->writes_coalesced++;\n            return 0;\n        }\n    }\n\n    // No existing entry; add a new one if there is space.\n    if (wc->num_entries >= wc->max_buffer_size)\n        return -1; // Buffer full\n\n    struct write_entry *new_entry = &wc->buffer[wc->num_entries];\n    new_entry->track = track;\n    new_entry->sector = sector;\n    memcpy(new_entry->data, data, BLOCK_SIZE);\n    new_entry->valid = 1;\n    wc->num_entries++;\n    return 0;\n}\n\n// Comparator for qsort: first by track, then by sector.\nstatic int write_entry_cmp(const void *a, const void *b)\n{\n    const struct write_entry *ea = (const struct write_entry *)a;\n    const struct write_entry *eb = (const struct write_entry *)b;\n\n    if (ea->track != eb->track)\n        return (ea->track < eb->track) ? -1 : 1;\n    if (ea->sector != eb->sector)\n        return (ea->sector < eb->sector) ? -1 : 1;\n    return 0;\n}\n\n// Flush buffered writes in SCAN order, returning the number of results filled.\nint coalescer_flush(struct write_coalescer *wc, struct flush_result *results, int max_results)\n{\n    if (!wc || !results || max_results <= 0)\n        return 0;\n\n    if (wc->num_entries == 0)\n        return 0;\n\n    // Sort the valid entries.\n    qsort(wc->buffer, wc->num_entries, sizeof(struct write_entry), write_entry_cmp);\n\n    int count = (wc->num_entries < max_results) ? wc->num_entries : max_results;\n    for (int i = 0; i < count; ++i) {\n        struct write_entry *we = &wc->buffer[i];\n        results[i].track = we->track;\n        results[i].sector = we->sector;\n        memcpy(results[i].data, we->data, BLOCK_SIZE);\n    }\n\n    // Clear buffer after flush.\n    wc->num_entries = 0;\n    for (int i = 0; i < wc->max_buffer_size; ++i) {\n        wc->buffer[i].valid = 0;\n    }\n\n    return count;\n}\n\n// Populate statistics about coalescing activity.\nvoid coalescer_get_stats(struct write_coalescer *wc, struct coalesce_stats *stats)\n{\n    if (!wc || !stats) {\n        return;\n    }\n    stats->writes_received = wc->writes_received;\n    stats->writes_coalesced = wc->writes_coalesced;\n    if (wc->writes_received > 0)\n        stats->coalesce_ratio = (double)wc->writes_coalesced / (double)wc->writes_received;\n    else\n        stats->coalesce_ratio = 0.0;\n}\n"
+  },
+  "score": 0.75,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.75,
+    "passed": 3,
+    "total": 4,
+    "compiled": true,
+    "output": "Test 1 (coalesce ratio 0.00 <= 0.5): FAIL\nTest 2 (track changes 1 <= 1): PASS\nTest 3 (sectors sorted): PASS\nTest 4 (buffer cleared): PASS\nScore: 3/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

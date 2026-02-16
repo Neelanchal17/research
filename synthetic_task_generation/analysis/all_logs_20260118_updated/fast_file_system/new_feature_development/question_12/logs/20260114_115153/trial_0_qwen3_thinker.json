@@ -1,0 +1,39 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-14T16:08:36.155330",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "fast_file_system/new_feature_development/question_12",
+  "input_tokens": 852,
+  "output_tokens": 1581,
+  "total_tokens": 2433,
+  "prompt_length": 3427,
+  "llm_response": {
+    "design": "/*\n * Design and Implementation of ext4 Inline Data Feature\n *\n * The ext4 filesystem stores small files directly in the inode structure\n * to avoid allocating separate data blocks. This implementation leverages\n * the unused space in the inode's block pointer area (i_block array) for\n * storing the file content inline.\n *\n * Key Design Points:\n * - Inline data is stored in the i_block array when the file size is small enough\n * - The maximum inline data size is 60 bytes for 32-bit pointers or 120 bytes for 64-bit pointers\n * - The EXT4_INODE_FLAG_INLINE flag marks inodes using inline data\n * - When a file grows beyond the inline capacity, it's automatically promoted to regular blocks\n * - Symbolic links under a certain size use inline storage by default (fast symlinks)\n *\n * Implementation Strategy:\n * 1. Check if a file can use inline data based on size and inode state\n * 2. For new small files, store data directly in the i_block array\n * 3. Reading from inline data involves copying from the inode structure\n * 4. Writing may require promotion if the new size exceeds inline capacity\n * 5. Truncation may convert regular files back to inline storage if small enough\n *\n * Note: This implementation assumes the inode structure has been modified\n * to include the inline data capability as described in ext4.h and ext4_fs.h\n */\n\n/*\n * Check if a file is a candidate for inline data storage\n * Conditions:\n * - File size must be <= max_inline_size\n * - Inode must not already be using extents or indirect blocks\n * - File must not be a directory\n */\nint ext4_inline_is_candidate(struct ext4_inline_manager *im, u32 inode) {\n    struct ext4_inline_data *id = &im->inline_files[inode];\n    \n    /* Check if file size fits in inline storage */\n    if (id->size > im->max_inline_size) {\n        return 0;\n    }\n\n    /* Check if already using regular blocks */\n    if (!id->is_inline) {\n        return 0;\n    }\n\n    /* Check if inode is for a regular file or symlink */\n    if (!(S_ISREG(id->inode) || S_ISLNK(id->inode))) {\n        return 0;\n    }\n\n    return 1;\n}\n\n/*\n * Create a new file with inline data\n * This is used for newly created small files\n */\nint ext4_inline_create(struct ext4_inline_manager *im, u32 inode,\n                       const u8 *data, u32 size) {\n    struct ext4_inline_data *id = &im->inline_files[inode];\n\n    /* Check size constraints */\n    if (size > im->max_inline_size) {\n        return -ERANGE;\n    }\n\n    /* Initialize inline data structure */\n    id->inode = inode;\n    memcpy(id->data, data, size);\n    id->size = size;\n    id->is_inline = 1;\n\n    return 0;\n}\n\n/*\n * Read from a file that may be using inline data\n */\nint ext4_inline_read(struct ext4_inline_manager *im, u32 inode,\n                     u32 offset, u8 *buf, u32 size) {\n    struct ext4_inline_data *id = &im->inline_files[inode];\n    u32 bytes_to_read;\n\n    /* Check if inode is using inline data */\n    if (!id->is_inline) {\n        return -EINVAL;\n    }\n\n    /* Check offset bounds */\n    if (offset >= id->size) {\n        return 0; /* EOF */\n    }\n\n    /* Calculate how many bytes we can read */\n    bytes_to_read = id->size - offset;\n    if (bytes_to_read > size) {\n        bytes_to_read = size;\n    }\n\n    /* Copy data from inline storage */\n    memcpy(buf, id->data + offset, bytes_to_read);\n\n    return bytes_to_read;\n}\n\n/*\n * Write to a file that may be using inline data\n * Handles promotion to regular blocks if needed\n */\nint ext4_inline_write(struct ext4_inline_manager *im, u32 inode,\n                      u32 offset, const u8 *data, u32 size) {\n    struct ext4_inline_data *id = &im->inline_files[inode];\n    u32 new_size = (offset > id->size) ? offset + size : id->size;\n    u32 copy_size, tail_size;\n\n    /* Check if we need to promote to regular blocks */\n    if (new_size > im->max_inline_size) {\n        /* Attempt promotion */\n        if (ext4_inline_promote(im, inode) != 0) {\n            return -ENOSPC;\n        }\n        /* After promotion, write through regular path */\n        /* Note: In real implementation, we would call regular write path */\n        return size; /* Simplified for this example */\n    }\n\n    /* Ensure we have space for the new data */\n    if (offset + size > im->max_inline_size) {\n        return -ERANGE;\n    }\n\n    /* If writing beyond current EOF, zero the gap */\n    if (offset > id->size) {\n        memset(id->data + id->size, 0, offset - id->size);\n    }\n\n    /* Copy the new data */\n    memcpy(id->data + offset, data, size);\n\n    /* Update file size if needed */\n    if (offset + size > id->size) {\n        id->size = offset + size;\n    }\n\n    return size;\n}\n\n/*\n * Convert an inline data file to regular block-based storage\n */\nint ext4_inline_promote(struct ext4_inline_manager *im, u32 inode) {\n    struct ext4_inline_data *id = &im->inline_files[inode];\n    u8 *new_data;\n\n    /* Already using regular blocks? */\n    if (!id->is_inline) {\n        return 0;\n    }\n\n    /* Allocate space for the data (in real fs, would allocate blocks) */\n    new_data = malloc(id->size);\n    if (!new_data) {\n        return -ENOMEM;\n    }\n\n    /* Copy data from inline storage to new blocks */\n    memcpy(new_data, id->data, id->size);\n\n    /* Update inode to use regular blocks */\n    id->is_inline = 0;\n    /* In real implementation, would set up block pointers or extents */\n    /* For this example, we just store the pointer in inode (simplified) */\n    id->inode = (u32)new_data;\n\n    return 0;\n}"
+  },
+  "score": 0.625,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.625,
+    "concepts_found": [
+      "inline",
+      "inode",
+      "block pointer",
+      "small file",
+      "promotion"
+    ],
+    "concepts_expected": [
+      "inline",
+      "inode",
+      "block pointer",
+      "small file",
+      "promotion",
+      "demotion",
+      "truncate",
+      "threshold"
+    ],
+    "coverage": "5/8"
+  },
+  "error": null,
+  "error_traceback": null
+}

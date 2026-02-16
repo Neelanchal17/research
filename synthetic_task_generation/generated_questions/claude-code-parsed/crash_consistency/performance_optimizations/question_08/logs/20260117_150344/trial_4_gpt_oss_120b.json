@@ -1,0 +1,30 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T15:48:01.749068",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "crash_consistency/performance_optimizations/question_08",
+  "input_tokens": 1021,
+  "output_tokens": 1969,
+  "total_tokens": 2990,
+  "prompt_length": 4357,
+  "llm_response": {
+    "code": "/*\n * Adaptive checkpoint interval tuner implementation\n *\n * Functions:\n *   ct_init                - Initialize tuner state and constraints\n *   ct_record_sample       - Record a new workload sample and update interval\n *   ct_estimate_recovery_time - Estimate recovery time from latest sample\n *   ct_get_optimal_interval   - Compute optimal interval based on history\n */\n\n#include <stddef.h>\n#include <stdint.h>\n#include <stdlib.h>\n\n/* Helper macro to clamp a value between low and high */\n#define CLAMP(val, low, high) (((val) < (low)) ? (low) : (((val) > (high)) ? (high) : (val)))\n\n/* Estimate recovery time based on the most recent workload sample.\n * Recovery time = (journal usage) / write rate.\n * journal usage = journal_size_mb * usage_pct / 100\n * write rate is in MB/s, result converted to milliseconds.\n */\nstatic double compute_recovery(double write_rate_mb_s,\n                               double journal_usage_pct,\n                               uint64_t journal_size_mb)\n{\n    if (write_rate_mb_s <= 0.0)\n        return 1e12; /* effectively infinite */\n    double used_mb = journal_size_mb * (journal_usage_pct / 100.0);\n    double seconds = used_mb / write_rate_mb_s;\n    return seconds * 1000.0; /* ms */\n}\n\ndouble ct_estimate_recovery_time(CheckpointTuner *ct)\n{\n    if (!ct)\n        return 0.0;\n    if (ct->history_count == 0)\n        return 0.0;\n    /* Use the most recent sample (the one at (count-1) % HISTORY_SIZE) */\n    int idx = (ct->history_count - 1) % HISTORY_SIZE;\n    WorkloadSample *s = &ct->history[idx];\n    return compute_recovery(s->write_rate_mbps,\n                            s->journal_usage_pct,\n                            ct->journal_size_mb);\n}\n\ndouble ct_get_optimal_interval(CheckpointTuner *ct)\n{\n    if (!ct)\n        return 0.0;\n    if (ct->history_count == 0)\n        return ct->current_interval_ms;\n\n    /* Compute average estimated recovery time over stored samples */\n    double sum = 0.0;\n    int samples = ct->history_count < HISTORY_SIZE ? ct->history_count : HISTORY_SIZE;\n    for (int i = 0; i < samples; ++i) {\n        WorkloadSample *s = &ct->history[i];\n        sum += compute_recovery(s->write_rate_mbps,\n                                s->journal_usage_pct,\n                                ct->journal_size_mb);\n    }\n    double avg_recovery = sum / samples;\n\n    /* If average recovery already meets target, we can relax the interval.\n     * Use proportional control: new_interval = current_interval * (target / avg).\n     */\n    double factor = ct->target_recovery_ms / avg_recovery;\n    if (factor <= 0.0)\n        factor = 1.0;\n    double new_interval = ct->current_interval_ms * factor;\n\n    /* Clamp to configured bounds */\n    new_interval = CLAMP(new_interval, ct->min_interval_ms, ct->max_interval_ms);\n    return new_interval;\n}\n\nvoid ct_init(CheckpointTuner *ct,\n             double min_ms,\n             double max_ms,\n             double target_recovery_ms,\n             uint64_t journal_mb)\n{\n    if (!ct)\n        return;\n    ct->min_interval_ms = min_ms;\n    ct->max_interval_ms = max_ms;\n    ct->target_recovery_ms = target_recovery_ms;\n    ct->journal_size_mb = journal_mb;\n    ct->current_interval_ms = max_ms; /* start with the most permissive value */\n    ct->history_count = 0;\n    for (int i = 0; i < HISTORY_SIZE; ++i) {\n        ct->history[i].write_rate_mbps = 0.0;\n        ct->history[i].recovery_time_ms = 0.0;\n        ct->history[i].journal_usage_pct = 0;\n    }\n}\n\nvoid ct_record_sample(CheckpointTuner *ct,\n                      double write_rate,\n                      uint64_t journal_pct)\n{\n    if (!ct)\n        return;\n    /* Compute recovery time for this sample */\n    double recovery_ms = compute_recovery(write_rate,\n                                          (double)journal_pct,\n                                          ct->journal_size_mb);\n    int idx = ct->history_count % HISTORY_SIZE;\n    ct->history[idx].write_rate_mbps = write_rate;\n    ct->history[idx].journal_usage_pct = journal_pct;\n    ct->history[idx].recovery_time_ms = recovery_ms;\n    if (ct->history_count < HISTORY_SIZE)\n        ct->history_count++;\n    /* Update the checkpoint interval based on new history */\n    ct->current_interval_ms = ct_get_optimal_interval(ct);\n}\n"
+  },
+  "score": 0.8599999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8599999999999999,
+    "correctness_score": 0.8,
+    "performance_score": 1.0,
+    "passed": 4,
+    "total": 5,
+    "compiled": true,
+    "student_time": 5.3e-05,
+    "reference_time": 5.2e-05,
+    "time_ratio": 1.0192307692307694,
+    "output": "Test 1: Initialize checkpoint tuner... PASS\nTest 2: Record workload samples... PASS\nTest 3: High write rate -> shorter interval... FAIL\nTest 4: Low write rate -> longer interval... PASS\nTest 5: Recovery time estimation... PASS\n\nScore: 4/5\nPERF_TIME: 0.000053\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

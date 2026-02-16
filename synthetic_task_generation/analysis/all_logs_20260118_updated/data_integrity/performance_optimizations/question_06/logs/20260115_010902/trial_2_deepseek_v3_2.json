@@ -1,0 +1,32 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T11:29:59.279022",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "data_integrity/performance_optimizations/question_06",
+  "input_tokens": 1049,
+  "output_tokens": 4281,
+  "total_tokens": 5330,
+  "prompt_length": 4053,
+  "llm_response": {
+    "code": "#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n\ntypedef struct list_head {\n    struct list_head *next, *prev;\n} list_head;\n\ntypedef unsigned int spinlock_t;\ntypedef struct workqueue_struct workqueue_struct;\ntypedef struct work_struct work_struct;\ntypedef uint64_t sector_t;\ntypedef uint32_t u32;\n\nstruct verify_item {\n    struct list_head list;\n    sector_t sector;\n    void *data;\n    u32 stored_checksum;\n    bool valid;\n};\n\nstruct batch_verifier {\n    struct list_head pending;\n    spinlock_t lock;\n    int count;\n    int batch_size;\n    struct workqueue_struct *verify_wq;\n    struct work_struct verify_work;\n};\n\nstatic void INIT_LIST_HEAD(struct list_head *list) {\n    list->next = list;\n    list->prev = list;\n}\n\nstatic void list_add_tail(struct list_head *new, struct list_head *head) {\n    struct list_head *prev = head->prev;\n    new->next = head;\n    new->prev = prev;\n    prev->next = new;\n    head->prev = new;\n}\n\nstatic void list_splice_init(struct list_head *list, struct list_head *head) {\n    if (!list->next || list->next == list) return;\n    \n    struct list_head *first = list->next;\n    struct list_head *last = list->prev;\n    struct list_head *at = head->next;\n    \n    first->prev = head;\n    head->next = first;\n    last->next = at;\n    at->prev = last;\n    \n    INIT_LIST_HEAD(list);\n}\n\nstatic void spin_lock_init(spinlock_t *lock) {\n    *lock = 0;\n}\n\nstatic void spin_lock(spinlock_t *lock) {\n    while (__sync_lock_test_and_set(lock, 1)) {}\n}\n\nstatic void spin_unlock(spinlock_t *lock) {\n    __sync_lock_release(lock);\n}\n\nstatic u32 crc32(u32 crc, const void *buf, size_t size) {\n    static const u32 table[256] = {0};\n    if (table[0] == 0) {\n        for (u32 i = 0; i < 256; i++) {\n            u32 c = i;\n            for (int j = 0; j < 8; j++) {\n                c = (c & 1) ? (0xEDB88320 ^ (c >> 1)) : (c >> 1);\n            }\n            table[i] = c;\n        }\n    }\n    \n    const unsigned char *p = (const unsigned char *)buf;\n    crc = crc ^ 0xFFFFFFFF;\n    while (size--) {\n        crc = table[(crc ^ *p++) & 0xFF] ^ (crc >> 8);\n    }\n    return crc ^ 0xFFFFFFFF;\n}\n\nstatic struct workqueue_struct *alloc_workqueue(const char *name, unsigned int flags, int max_active) {\n    return (struct workqueue_struct *)malloc(sizeof(workqueue_struct));\n}\n\nstatic void INIT_WORK(struct work_struct *work, void (*func)(struct work_struct *)) {\n    /* work->data = func; */\n}\n\nstatic void queue_work(struct workqueue_struct *wq, struct work_struct *work) {\n    /* work->func(work); */\n}\n\nstatic void do_batch_verify(struct work_struct *work);\n\nstatic void batch_verify_init(struct batch_verifier *bv, int batch_size) {\n    INIT_LIST_HEAD(&bv->pending);\n    spin_lock_init(&bv->lock);\n    bv->count = 0;\n    bv->batch_size = batch_size;\n    bv->verify_wq = alloc_workqueue(\"dm-integrity-batch\", 0, 0);\n    INIT_WORK(&bv->verify_work, do_batch_verify);\n}\n\nstatic int queue_verification(struct batch_verifier *bv,\n                               sector_t sector, void *data, u32 stored_cs) {\n    struct verify_item *item = malloc(sizeof(struct verify_item));\n    if (!item) return -1;\n    \n    item->sector = sector;\n    item->data = data;\n    item->stored_checksum = stored_cs;\n    item->valid = false;\n    \n    spin_lock(&bv->lock);\n    list_add_tail(&item->list, &bv->pending);\n    bv->count++;\n    if (bv->count >= bv->batch_size) {\n        queue_work(bv->verify_wq, &bv->verify_work);\n    }\n    spin_unlock(&bv->lock);\n    \n    return 0;\n}\n\nstatic void do_batch_verify(struct work_struct *work) {\n    struct batch_verifier *bv = (struct batch_verifier *)((char *)work - \n        (char *)&((struct batch_verifier *)0)->verify_work);\n    \n    struct list_head batch;\n    INIT_LIST_HEAD(&batch);\n    \n    spin_lock(&bv->lock);\n    list_splice_init(&bv->pending, &batch);\n    bv->count = 0;\n    spin_unlock(&bv->lock);\n    \n    struct verify_item *item = NULL;\n    struct verify_item *tmp = NULL;\n    \n    struct list_head *pos, *q;\n    for (pos = batch.next, q = pos->next; pos != &batch; pos = q, q = pos->next) {\n        item = (struct verify_item *)pos;\n        u32 computed = crc32(0, item->data, 4096);\n        item->valid = (computed == item->stored_checksum);\n        \n        pos->prev->next = pos->next;\n        pos->next->prev = pos->prev;\n        free(item);\n    }\n}"
+  },
+  "score": 0.4,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.4,
+    "batching_covered": true,
+    "async_covered": false,
+    "tradeoff_covered": false,
+    "batching_keywords_found": [
+      "batch",
+      "queue",
+      "pending",
+      "batch_size"
+    ],
+    "async_keywords_found": [],
+    "tradeoff_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,30 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T05:15:47.985460",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260117_043434",
+  "question_path": "hard_disk_drives/new_feature_development/question_01",
+  "input_tokens": 1142,
+  "output_tokens": 1449,
+  "total_tokens": 2591,
+  "prompt_length": 5051,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n\n// Helper function to compare floats for sorting\nint compare_floats(const void *a, const void *b) {\n    float fa = *(const float*) a;\n    float fb = *(const float*) b;\n    return (fa > fb) - (fa < fb);\n}\n\nvoid disk_stats_init(DiskSchedulerStats *sched, int num_tracks, int rpm, float avg_seek_ms) {\n    sched->num_tracks = num_tracks;\n    sched->rpm = rpm;\n    sched->avg_seek_ms = avg_seek_ms;\n    sched->next_id = 0;\n    sched->last_track = 0;\n    sched->read_count = 0;\n    sched->write_count = 0;\n    sched->total_bytes = 0;\n    sched->latency_count = 0;\n    sched->seek_count = 0;\n    \n    for (int i = 0; i < MAX_PENDING; i++) {\n        sched->pending_valid[i] = false;\n    }\n}\n\nint disk_stats_submit_io(DiskSchedulerStats *sched, int track, int sector, bool is_read, int size_kb) {\n    if (sched->next_id >= MAX_PENDING) {\n        // Find an invalid slot\n        for (int i = 0; i < MAX_PENDING; i++) {\n            if (!sched->pending_valid[i]) {\n                sched->pending[i].track = track;\n                sched->pending[i].sector = sector;\n                sched->pending[i].is_read = is_read;\n                sched->pending[i].size_kb = size_kb;\n                sched->pending_valid[i] = true;\n                return i;\n            }\n        }\n        return -1; // No space\n    }\n    \n    int id = sched->next_id++;\n    sched->pending[id].track = track;\n    sched->pending[id].sector = sector;\n    sched->pending[id].is_read = is_read;\n    sched->pending[id].size_kb = size_kb;\n    sched->pending_valid[id] = true;\n    \n    // Record seek distance\n    int seek_distance = track - sched->last_track;\n    if (seek_distance < 0) seek_distance = -seek_distance;\n    if (sched->seek_count < MAX_LATENCIES) {\n        sched->seek_distances[sched->seek_count++] = seek_distance;\n    }\n    sched->last_track = track;\n    \n    return id;\n}\n\nvoid disk_stats_complete_io(DiskSchedulerStats *sched, int request_id, float actual_time_ms) {\n    if (request_id < 0 || request_id >= MAX_PENDING || !sched->pending_valid[request_id]) {\n        return;\n    }\n    \n    IORequest *req = &sched->pending[request_id];\n    \n    if (req->is_read) {\n        sched->read_count++;\n    } else {\n        sched->write_count++;\n    }\n    \n    sched->total_bytes += req->size_kb * 1024;\n    \n    if (sched->latency_count < MAX_LATENCIES) {\n        sched->latencies[sched->latency_count++] = actual_time_ms;\n    }\n    \n    sched->pending_valid[request_id] = false;\n}\n\nIOStats disk_stats_get_stats(DiskSchedulerStats *sched) {\n    IOStats stats = {0};\n    \n    stats.read_ios = sched->read_count;\n    stats.write_ios = sched->write_count;\n    stats.total_ios = sched->read_count + sched->write_count;\n    stats.total_bytes = sched->total_bytes;\n    \n    if (sched->latency_count > 0) {\n        // Calculate average latency\n        float sum = 0;\n        for (int i = 0; i < sched->latency_count; i++) {\n            sum += sched->latencies[i];\n        }\n        stats.avg_latency_ms = sum / sched->latency_count;\n        \n        // Calculate percentiles\n        float sorted_latencies[MAX_LATENCIES];\n        for (int i = 0; i < sched->latency_count; i++) {\n            sorted_latencies[i] = sched->latencies[i];\n        }\n        qsort(sorted_latencies, sched->latency_count, sizeof(float), compare_floats);\n        \n        int p50_index = (int)(0.5 * sched->latency_count);\n        int p99_index = (int)(0.99 * sched->latency_count);\n        \n        if (p50_index >= sched->latency_count) p50_index = sched->latency_count - 1;\n        if (p99_index >= sched->latency_count) p99_index = sched->latency_count - 1;\n        \n        stats.p50_latency = sorted_latencies[p50_index];\n        stats.p99_latency = sorted_latencies[p99_index];\n    }\n    \n    // Calculate IOPS (assuming time window is 1 second for simplicity)\n    stats.iops = stats.total_ios;\n    \n    // Calculate throughput in MB/s\n    stats.throughput_mbps = (float)stats.total_bytes / (1024.0 * 1024.0);\n    \n    // Calculate average seek distance\n    if (sched->seek_count > 0) {\n        long long sum = 0;\n        for (int i = 0; i < sched->seek_count; i++) {\n            sum += sched->seek_distances[i];\n        }\n        stats.avg_seek_distance = (float)sum / sched->seek_count;\n    }\n    \n    return stats;\n}\n\nvoid disk_stats_reset(DiskSchedulerStats *sched) {\n    sched->next_id = 0;\n    sched->read_count = 0;\n    sched->write_count = 0;\n    sched->total_bytes = 0;\n    sched->latency_count = 0;\n    sched->seek_count = 0;\n    \n    for (int i = 0; i < MAX_PENDING; i++) {\n        sched->pending_valid[i] = false;\n    }\n}\n"
+  },
+  "score": 0.9249999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.9249999999999999,
+    "correctness_score": 1.0,
+    "performance_score": 0.75,
+    "passed": 11,
+    "total": 11,
+    "compiled": true,
+    "output": "Test 1 (basic counting): PASS\nTest 2 (latency tracking): PASS\nTest 3 (bytes tracking): PASS\nTest 4 (reset): PASS\nTest 5 (empty stats): PASS\nTest 6 (invalid request_id): PASS\nTest 7 (large workload): PASS\nTest 8 (stress 1000 I/Os): PASS\nTest 9 (percentile accuracy): PASS\nTest 10 (seek distance 500 tracks): PASS\nTest 11 (500 concurrent pending): PASS\nScore: 11/11\nPERF_TIME: 0.011902\n",
+    "student_time": 0.011902,
+    "reference_time": 0.00768,
+    "time_ratio": 1.5497395833333332
+  },
+  "error": null,
+  "error_traceback": null
+}

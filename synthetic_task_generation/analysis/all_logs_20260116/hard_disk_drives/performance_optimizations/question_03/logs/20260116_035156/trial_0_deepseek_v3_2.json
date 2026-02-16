@@ -1,0 +1,25 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-16T05:42:26.469812",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "hard_disk_drives/performance_optimizations/question_03",
+  "input_tokens": 1011,
+  "output_tokens": 5450,
+  "total_tokens": 6461,
+  "prompt_length": 3986,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\nstatic int compare_entries(const void *a, const void *b) {\n    const struct write_entry *entry_a = (const struct write_entry *)a;\n    const struct write_entry *entry_b = (const struct write_entry *)b;\n    \n    if (entry_a->track != entry_b->track) {\n        return entry_a->track - entry_b->track;\n    }\n    return entry_a->sector - entry_b->sector;\n}\n\nvoid coalescer_init(struct write_coalescer *wc, int max_buffer_size, double max_wait_ms) {\n    if (!wc) return;\n    \n    wc->num_entries = 0;\n    wc->max_buffer_size = (max_buffer_size > MAX_BUFFER_SIZE) ? MAX_BUFFER_SIZE : max_buffer_size;\n    wc->max_wait_ms = max_wait_ms;\n    wc->writes_received = 0;\n    wc->writes_coalesced = 0;\n    \n    for (int i = 0; i < MAX_BUFFER_SIZE; i++) {\n        wc->buffer[i].valid = 0;\n    }\n}\n\nint coalescer_write(struct write_coalescer *wc, int track, int sector, uint8_t *data) {\n    if (!wc || !data || track < 0 || sector < 0) {\n        errno = EINVAL;\n        return -1;\n    }\n    \n    wc->writes_received++;\n    \n    int existing_index = -1;\n    for (int i = 0; i < wc->num_entries; i++) {\n        if (wc->buffer[i].valid && \n            wc->buffer[i].track == track && \n            wc->buffer[i].sector == sector) {\n            existing_index = i;\n            break;\n        }\n    }\n    \n    if (existing_index >= 0) {\n        memcpy(wc->buffer[existing_index].data, data, BLOCK_SIZE);\n        wc->writes_coalesced++;\n        return 0;\n    }\n    \n    if (wc->num_entries >= wc->max_buffer_size) {\n        errno = ENOMEM;\n        return -1;\n    }\n    \n    int index = wc->num_entries;\n    wc->buffer[index].track = track;\n    wc->buffer[index].sector = sector;\n    memcpy(wc->buffer[index].data, data, BLOCK_SIZE);\n    wc->buffer[index].valid = 1;\n    wc->num_entries++;\n    \n    return 0;\n}\n\nint coalescer_flush(struct write_coalescer *wc, struct flush_result *results, int max_results) {\n    if (!wc || !results || max_results <= 0) {\n        errno = EINVAL;\n        return -1;\n    }\n    \n    if (wc->num_entries == 0) {\n        return 0;\n    }\n    \n    qsort(wc->buffer, wc->num_entries, sizeof(struct write_entry), compare_entries);\n    \n    int count = 0;\n    for (int i = 0; i < wc->num_entries && count < max_results; i++) {\n        if (wc->buffer[i].valid) {\n            results[count].track = wc->buffer[i].track;\n            results[count].sector = wc->buffer[i].sector;\n            memcpy(results[count].data, wc->buffer[i].data, BLOCK_SIZE);\n            count++;\n        }\n    }\n    \n    for (int i = 0; i < wc->num_entries; i++) {\n        wc->buffer[i].valid = 0;\n    }\n    wc->num_entries = 0;\n    \n    return count;\n}\n\nvoid coalescer_get_stats(struct write_coalescer *wc, struct coalesce_stats *stats) {\n    if (!wc || !stats) return;\n    \n    stats->writes_received = wc->writes_received;\n    stats->writes_coalesced = wc->writes_coalesced;\n    \n    if (wc->writes_received > 0) {\n        stats->coalesce_ratio = (double)wc->writes_coalesced / (double)wc->writes_received;\n    } else {\n        stats->coalesce_ratio = 0.0;\n    }\n}\n"
+  },
+  "score": 0.75,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.75,
+    "passed": 3,
+    "total": 4,
+    "compiled": true,
+    "output": "Test 1 (coalesce ratio 0.00 <= 0.5): FAIL\nTest 2 (track changes 1 <= 1): PASS\nTest 3 (sectors sorted): PASS\nTest 4 (buffer cleared): PASS\nScore: 3/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

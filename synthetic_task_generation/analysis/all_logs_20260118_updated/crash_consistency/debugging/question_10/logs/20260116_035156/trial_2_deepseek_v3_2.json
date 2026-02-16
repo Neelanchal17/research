@@ -1,0 +1,27 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-16T08:14:41.819478",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "crash_consistency/debugging/question_10",
+  "input_tokens": 790,
+  "output_tokens": 3370,
+  "total_tokens": 4160,
+  "prompt_length": 2906,
+  "llm_response": {
+    "answer": "B",
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\nvoid dir_checker_init(struct directory_checker *dc, int inode_id, int parent_inode) {\n    if (!dc) {\n        return;\n    }\n    dc->inode_id = inode_id;\n    dc->parent_inode = parent_inode;\n    dc->entry_count = 0;\n    for (int i = 0; i < MAX_ENTRIES; i++) {\n        dc->entries[i].name[0] = '\\0';\n        dc->entries[i].inode = 0;\n        dc->entries[i].valid = false;\n    }\n    for (int i = 0; i < 1024; i++) {\n        dc->inode_allocated[i] = false;\n    }\n}\n\nvoid dir_checker_add_entry(struct directory_checker *dc, const char *name, int inode) {\n    if (!dc || !name || dc->entry_count >= MAX_ENTRIES) {\n        return;\n    }\n    strncpy(dc->entries[dc->entry_count].name, name, NAME_LEN - 1);\n    dc->entries[dc->entry_count].name[NAME_LEN - 1] = '\\0';\n    dc->entries[dc->entry_count].inode = inode;\n    dc->entries[dc->entry_count].valid = true;\n    dc->entry_count++;\n}\n\nvoid dir_checker_set_inode_state(struct directory_checker *dc, int inode, bool allocated) {\n    if (!dc || inode < 0 || inode >= 1024) {\n        return;\n    }\n    dc->inode_allocated[inode] = allocated;\n}\n\nint dir_checker_check(struct directory_checker *dc) {\n    if (!dc) {\n        return -EINVAL;\n    }\n    int errors = 0;\n    bool found_dot = false, found_dotdot = false;\n    for (int i = 0; i < dc->entry_count; i++) {\n        if (!dc->entries[i].valid) {\n            continue;\n        }\n        if (strcmp(dc->entries[i].name, \".\") == 0) {\n            found_dot = true;\n            if (dc->entries[i].inode != dc->inode_id) {\n                errors |= 1 << 0;\n            }\n        } else if (strcmp(dc->entries[i].name, \"..\") == 0) {\n            found_dotdot = true;\n            if (dc->entries[i].inode != dc->parent_inode) {\n                errors |= 1 << 1;\n            }\n        }\n        int inode = dc->entries[i].inode;\n        if (inode >= 0 && inode < 1024 && !dc->inode_allocated[inode]) {\n            errors |= 1 << 2;\n        }\n    }\n    if (!found_dot) {\n        errors |= 1 << 0;\n    }\n    if (!found_dotdot) {\n        errors |= 1 << 1;\n    }\n    return errors;\n}\n\nvoid dir_checker_fix(struct directory_checker *dc) {\n    if (!dc) {\n        return;\n    }\n    bool fixed_dot = false, fixed_dotdot = false;\n    for (int i = 0; i < dc->entry_count; i++) {\n        if (!dc->entries[i].valid) {\n            continue;\n        }\n        if (strcmp(dc->entries[i].name, \".\") == 0) {\n            if (dc->entries[i].inode != dc->inode_id) {\n                dc->entries[i].inode = dc->inode_id;\n                fixed_dot = true;\n            }\n        } else if (strcmp(dc->entries[i].name, \"..\") == 0) {\n            if (dc->entries[i].inode != dc->parent_inode) {\n                dc->entries[i].inode = dc->parent_inode;\n                fixed_dotdot = true;\n            }\n        }\n        int inode = dc->entries[i].inode;\n        if (inode >= 0 && inode < 1024 && !dc->inode_allocated[inode]) {\n            dc->entries[i].valid = false;\n        }\n    }\n    if (!fixed_dot) {\n        for (int i = 0; i < dc->entry_count; i++) {\n            if (!dc->entries[i].valid) {\n                strcpy(dc->entries[i].name, \".\");\n                dc->entries[i].inode = dc->inode_id;\n                dc->entries[i].valid = true;\n                fixed_dot = true;\n                break;\n            }\n        }\n        if (!fixed_dot && dc->entry_count < MAX_ENTRIES) {\n            strcpy(dc->entries[dc->entry_count].name, \".\");\n            dc->entries[dc->entry_count].inode = dc->inode_id;\n            dc->entries[dc->entry_count].valid = true;\n            dc->entry_count++;\n        }\n    }\n    if (!fixed_dotdot) {\n        for (int i = 0; i < dc->entry_count; i++) {\n            if (!dc->entries[i].valid) {\n                strcpy(dc->entries[i].name, \"..\");\n                dc->entries[i].inode = dc->parent_inode;\n                dc->entries[i].valid = true;\n                fixed_dotdot = true;\n                break;\n            }\n        }\n        if (!fixed_dotdot && dc->entry_count < MAX_ENTRIES) {\n            strcpy(dc->entries[dc->entry_count].name, \"..\");\n            dc->entries[dc->entry_count].inode = dc->parent_inode;\n            dc->entries[dc->entry_count].valid = true;\n            dc->entry_count++;\n        }\n    }\n    int write_index = 0;\n    for (int i = 0; i < dc->entry_count; i++) {\n        if (dc->entries[i].valid) {\n            if (write_index != i) {\n                dc->entries[write_index] = dc->entries[i];\n            }\n            write_index++;\n        }\n    }\n    dc->entry_count = write_index;\n}\n"
+  },
+  "score": 0.825,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.825,
+    "mcq_score": 0.3,
+    "code_passed": 3,
+    "code_total": 4,
+    "compiled": true,
+    "output": "Test 1: Detect wrong parent... PASS\nTest 2: Detect entry to free inode... PASS\nTest 3: Fix parent pointer... FAIL\nTest 4: Remove invalid entry... PASS\n\nScore: 3/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

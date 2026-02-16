@@ -1,0 +1,122 @@
+# New Feature Development Question 9: Cross-Directory Locality (inode allocator)
+
+## Background
+The ext4 inode allocator (Orlov allocator) places new directories in block groups with low directory counts and places files near their parent directory. However, files accessed together may reside in different directories. Tracking cross-directory access correlations enables smarter placement decisions.
+
+## Linux Source Files to Reference
+- `fs/ext4/ialloc.c` - find_group_orlov(), Orlov allocator
+- `fs/ext4/namei.c` - ext4_add_entry(), directory operations
+- `fs/dcache.c` - Dentry cache access patterns
+- `mm/readahead.c` - Access pattern tracking
+
+## Problem Statement
+
+Design a cross-directory locality tracking system for ext4 that identifies files in different directories that are frequently accessed together.
+
+## Requirements
+
+1. Track file access correlations across directory boundaries
+2. Identify clusters of related files based on access patterns
+3. Suggest or automatically colocate related files
+4. Handle directory restructuring without losing correlation data
+5. Efficient storage of correlation metadata
+
+## Expected Design
+
+Provide a design and implementation in C using kernel types:
+
+```c
+#include <linux/types.h>
+
+#define EXT4_CORRELATION_WINDOW_SEC 5
+#define EXT4_MAX_CORRELATIONS 1024
+#define EXT4_CORRELATION_THRESHOLD 30  /* Score threshold for correlation */
+
+struct ext4_access_event {
+    u32 inode;
+    u64 timestamp;  /* jiffies */
+};
+
+struct ext4_inode_correlation {
+    u32 inode1;
+    u32 inode2;
+    u32 score;      /* Correlation score 0-100 */
+};
+
+struct ext4_locality_tracker {
+    struct ext4_access_event recent[256];
+    u32 recent_head;
+    struct ext4_inode_correlation correlations[EXT4_MAX_CORRELATIONS];
+    u32 correlation_count;
+    u64 correlation_window;  /* In jiffies */
+};
+
+/*
+ * Key functions to implement:
+ * - ext4_record_access(): Record inode access timestamp
+ * - ext4_update_correlation(): Update correlation scores
+ * - ext4_find_correlated_group(): Find best block group for correlated file
+ * - ext4_build_correlation_clusters(): Identify clusters of related files
+ */
+
+/**
+ * Record an inode access event for correlation tracking.
+ * @param lt Pointer to the locality tracker structure. Must not be NULL.
+ * @param inode Inode number of the accessed file.
+ */
+void ext4_record_access(struct ext4_locality_tracker *lt, u32 inode);
+
+/**
+ * Update the correlation score between two inodes.
+ * @param lt Pointer to the locality tracker structure. Must not be NULL.
+ * @param inode1 First inode in the correlation pair.
+ * @param inode2 Second inode in the correlation pair.
+ */
+void ext4_update_correlation(struct ext4_locality_tracker *lt,
+                             u32 inode1, u32 inode2);
+
+/**
+ * Find the best block group for an inode based on its correlated files.
+ * @param lt Pointer to the locality tracker structure. Must not be NULL.
+ * @param inode Inode number to find the best block group for.
+ * @return Best block group for allocating blocks for the given inode.
+ */
+u32 ext4_find_correlated_group(struct ext4_locality_tracker *lt, u32 inode);
+
+/**
+ * Build clusters of related files based on correlation scores.
+ * @param lt Pointer to the locality tracker structure. Must not be NULL.
+ * @return Number of correlation clusters identified.
+ */
+int ext4_build_correlation_clusters(struct ext4_locality_tracker *lt);
+```
+
+## Submission Format
+
+Provide your design and implementation in C using kernel types and conventions. Your response should demonstrate understanding of:
+- The Linux ext4 inode allocation infrastructure
+- Access correlation tracking
+- Block group selection for locality
+
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, layout is valid
+2. **Locality (30%)**: Data grouping, cylinder utilization
+3. **Performance (30%)**: Sequential and random access times
+
+Different allocation strategies may achieve different locality scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

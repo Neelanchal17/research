@@ -1,0 +1,42 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T22:21:30.810157",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_215529",
+  "question_path": "data_integrity/performance_optimizations/question_03",
+  "input_tokens": 944,
+  "output_tokens": 6928,
+  "total_tokens": 7872,
+  "prompt_length": 3644,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stddef.h>\n#include <stdlib.h>\n#include <string.h>\n\n#ifndef __TEST_HARNESS_TYPES_DEFINED\n#define __TEST_HARNESS_TYPES_DEFINED\ntypedef uint64_t sector_t;\ntypedef uint32_t u32;\ntypedef uint64_t u64;\ntypedef int atomic_t;\n#endif\n\nextern unsigned long jiffies;\n\n#ifndef time_before\n#define time_before(a,b) ((a) < (b))\n#endif\n\n/* Hash function for 64-bit values */\nstatic inline u32 hash_64(u64 val, unsigned int bits)\n{\n    /* Golden ratio multiplier for 64-bit */\n    return (u32)(val * 11400714819323198485ULL) >> (64 - bits);\n}\n\n/* Helper function to get the struct from the node pointer */\n#define container_of(ptr, type, member) ((type *)((char *)(ptr) - offsetof(type, member)))\n\n/* Cache lookup function */\nstatic struct checksum_cache_entry *cache_lookup(struct checksum_cache *cache, sector_t sector)\n{\n    struct checksum_cache_entry *entry;\n    struct hlist_node *node;\n    u32 hash;\n    unsigned long now;\n\n    if (!cache || !cache->table || cache->bits <= 0)\n        return NULL;\n\n    now = jiffies;\n    hash = hash_64(sector, cache->bits);\n    \n    /* Lock-free read path: iterate through hash chain */\n    node = cache->table[hash].first;\n    while (node) {\n        entry = container_of(node, struct checksum_cache_entry, node);\n        if (entry->sector == sector) {\n            if (time_before(now, entry->verified_jiffies + cache->ttl_jiffies)) {\n                return entry;  /* Valid cache hit */\n            }\n            return NULL;  /* Entry expired but not yet cleaned up */\n        }\n        node = node->next;\n    }\n    return NULL;  /* Cache miss */\n}\n\n/* Cache invalidate function - called when block is written */\nstatic void cache_invalidate(struct checksum_cache *cache, sector_t sector)\n{\n    struct checksum_cache_entry *entry;\n    struct hlist_node *node, *prev = NULL;\n    u32 hash;\n    \n    if (!cache || !cache->table || cache->bits <= 0)\n        return;\n\n    hash = hash_64(sector, cache->bits);\n    \n    /* Writer must hold lock */\n    if (cache->lock)\n        spin_lock(cache->lock);\n    \n    node = cache->table[hash].first;\n    while (node) {\n        entry = container_of(node, struct checksum_cache_entry, node);\n        if (entry->sector == sector) {\n            /* Remove from hash chain */\n            if (prev) {\n                prev->next = node->next;\n                if (node->next)\n                    node->next->pprev = &prev->next;\n            } else {\n                cache->table[hash].first = node->next;\n                if (node->next)\n                    node->next->pprev = &cache->table[hash].first;\n            }\n            \n            /* Decrement entry count */\n            if (cache->entries)\n                atomic_dec(cache->entries);\n            \n            /* Free the entry */\n            if (entry->rcu.func)\n                call_rcu(&entry->rcu, entry->rcu.func);\n            else\n                free(entry);\n            \n            break;\n        }\n        prev = node;\n        node = node->next;\n    }\n    \n    if (cache->lock)\n        spin_unlock(cache->lock);\n}\n\n/* Cache insert function - called after successful checksum verification */\nstatic void cache_insert(struct checksum_cache *cache, sector_t sector, u32 checksum)\n{\n    struct checksum_cache_entry *entry, *old_entry;\n    struct hlist_node *node;\n    u32 hash;\n    \n    if (!cache || !cache->table || cache->bits <= 0)\n        return;\n    \n    /* Check if entry already exists */\n    entry = cache_lookup(cache, sector);\n    if (entry) {\n        /* Update existing entry */\n        entry->checksum = checksum;\n        entry->verified_jiffies = jiffies;\n        return;\n    }\n    \n    /* Create new entry */\n    entry = malloc(sizeof(struct checksum_cache_entry));\n    if (!entry)\n        return;\n    \n    entry->sector = sector;\n    entry->checksum = checksum;\n    entry->verified_jiffies = jiffies;\n    memset(&entry->rcu, 0, sizeof(entry->rcu));\n    \n    hash = hash_64(sector, cache->bits);\n    \n    /* Writer must hold lock */\n    if (cache->lock)\n        spin_lock(cache->lock);\n    \n    /* Check max entries and evict if needed */\n    if (cache->max_entries > 0 && cache->entries && \n        atomic_read(cache->entries) >= cache->max_entries) {\n        /* Simple eviction: remove first entry in this hash chain */\n        node = cache->table[hash].first;\n        if (node) {\n            old_entry = container_of(node, struct checksum_cache_entry, node);\n            cache->table[hash].first = node->next;\n            if (node->next)\n                node->next->pprev = &cache->table[hash].first;\n            \n            if (cache->entries)\n                atomic_dec(cache->entries);\n            \n            if (old_entry->rcu.func)\n                call_rcu(&old_entry->rcu, old_entry->rcu.func);\n            else\n                free(old_entry);\n        }\n    }\n    \n    /* Insert new entry at head of hash chain */\n    entry->node.next = cache->table[hash].first;\n    entry->node.pprev = &cache->table[hash].first;\n    if (cache->table[hash].first)\n        cache->table[hash].first->pprev = &entry->node.next;\n    cache->table[hash].first = &entry->node;\n    \n    /* Increment entry count */\n    if (cache->entries)\n        atomic_inc(cache->entries);\n    \n    if (cache->lock)\n        spin_unlock(cache->lock);\n}\n\n/* Cache cleanup function - removes expired entries */\nstatic void cache_cleanup(struct checksum_cache *cache)\n{\n    struct checksum_cache_entry *entry;\n    struct hlist_node *node, *next, *prev;\n    unsigned long now;\n    u32 hash;\n    int i;\n    \n    if (!cache || !cache->table || cache->bits <= 0)\n        return;\n    \n    now = jiffies;\n    \n    if (cache->lock)\n        spin_lock(cache->lock);\n    \n    for (i = 0; i < (1 << cache->bits); i++) {\n        prev = NULL;\n        node = cache->table[i].first;\n        while (node) {\n            next = node->next;\n            entry = container_of(node, struct checksum_cache_entry, node);\n            \n            if (!time_before(now, entry->verified_jiffies + cache->ttl_jiffies)) {\n                /* Entry expired - remove from list */\n                if (prev) {\n                    prev->next = next;\n                    if (next)\n                        next->pprev = &prev->next;\n                } else {\n                    cache->table[i].first = next;\n                    if (next)\n                        next->pprev = &cache->table[i].first;\n                }\n                \n                if (cache->entries)\n                    atomic_dec(cache->entries);\n                \n                if (entry->rcu.func)\n                    call_rcu(&entry->rcu, entry->rcu.func);\n                else\n                    free(entry);\n            } else {\n                prev = node;\n            }\n            node = next;\n        }\n    }\n    \n    if (cache->lock)\n        spin_unlock(cache->lock);\n}"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "cache_design_covered": true,
+    "invalidation_covered": true,
+    "performance_covered": false,
+    "cache_keywords_found": [
+      "cache",
+      "ttl",
+      "expir",
+      "max_entries",
+      "hit",
+      "miss",
+      "lookup",
+      "hash"
+    ],
+    "invalidation_keywords_found": [
+      "invalidat",
+      "write",
+      "update",
+      "evict",
+      "remove"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

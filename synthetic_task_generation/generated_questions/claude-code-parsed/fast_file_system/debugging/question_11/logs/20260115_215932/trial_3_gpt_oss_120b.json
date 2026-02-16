@@ -1,0 +1,27 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-15T23:01:40.246262",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "fast_file_system/debugging/question_11",
+  "input_tokens": 908,
+  "output_tokens": 2211,
+  "total_tokens": 3119,
+  "prompt_length": 3287,
+  "llm_response": {
+    "answer": "The bug is that the selection routine only examines the number of used directories (line\u202f15) and completely ignores the free\u2011blocks and free\u2011inodes fields. Because of this it can pick a block group that has no space left for the new directory, which is the root cause of the problem.",
+    "code": "/*\n * resolve_symlink.c\n *\n * Implements a simple symlink resolver used by the test harness.\n * The resolver contains an array of struct symlink objects. Each\n * symlink holds the target pathname (as a null\u2011terminated string) and\n * the inode number of the file it points to.  Starting from an initial\n * inode we follow the chain of symlinks up to a maximum depth (or until\n * we reach a non\u2011symlink inode) and store the final target pathname in\n * the caller\u2011provided buffer.\n *\n * Error handling follows the usual Linux conventions:\n *   0          \u2013 success, result contains the final target.\n *  -EINVAL    \u2013 the initial inode is not present in the resolver\n *               (i.e., it is not a symlink).\n *  -ELOOP     \u2013 the chain exceeds resolver->max_depth or a loop is\n *               detected (the same inode appears twice).\n */\n\n#include <errno.h>\n#include <string.h>\n\n/* Pre\u2011declared types and structs are provided by the test harness:\n *   typedef uint32_t u32;\n *   struct symlink { char target[256]; uint32_t inode; };\n *   struct symlink_resolver { struct symlink *links; int count; int max_depth; };\n */\n\nint resolve_symlink(struct symlink_resolver *resolver, uint32_t inode, char *result)\n{\n    if (!resolver || !resolver->links || resolver->count < 0 || resolver->max_depth < 0)\n        return -EINVAL;\n\n    /* Simple visited\u2011inode tracker to detect loops. Because the maximum\n     * depth is limited we can store the visited inodes in a small stack.\n     */\n    uint32_t *visited = NULL;\n    int visited_cnt = 0;\n    int visited_cap = resolver->max_depth + 1; /* +1 for the initial inode */\n    visited = (uint32_t *)malloc(sizeof(uint32_t) * visited_cap);\n    if (!visited)\n        return -ENOMEM;\n\n    int depth = 0;\n    int ret = 0;\n    char last_target[256] = {0};\n\n    while (1) {\n        /* Loop\u2011detection: if the inode has already been seen, abort. */\n        for (int i = 0; i < visited_cnt; ++i) {\n            if (visited[i] == inode) {\n                ret = -ELOOP;\n                goto out;\n            }\n        }\n        if (visited_cnt < visited_cap)\n            visited[visited_cnt++] = inode;\n\n        /* Search the resolver's table for a matching symlink. */\n        struct symlink *link = NULL;\n        for (int i = 0; i < resolver->count; ++i) {\n            if (resolver->links[i].inode == inode) {\n                link = &resolver->links[i];\n                break;\n            }\n        }\n\n        if (!link) {\n            /* No symlink entry for the current inode \u2013 we have reached the\n             * final target. If we have never resolved a symlink (depth == 0)\n             * the caller asked for a non\u2011symlink inode, treat it as error.\n             */\n            if (depth == 0) {\n                ret = -EINVAL;\n                goto out;\n            }\n            /* Copy the last resolved target into the caller buffer. */\n            strncpy(result, last_target, 256);\n            result[255] = '\\0';\n            ret = 0;\n            goto out;\n        }\n\n        /* Record the target of the current symlink. */\n        strncpy(last_target, link->target, 256);\n        last_target[255] = '\\0';\n\n        /* Prepare for the next iteration. */\n        inode = link->inode; /* inode now points to the next object. */\n        depth++;\n        if (depth > resolver->max_depth) {\n            ret = -ELOOP;\n            goto out;\n        }\n    }\n\nout:\n    free(visited);\n    return ret;\n}\n"
+  },
+  "score": 0.35,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.35,
+    "mcq_correct": false,
+    "code_compiled": true,
+    "tests_passed": 2,
+    "tests_total": 4,
+    "output": "Test 1 (simple): FAIL\nTest 2 (chain): FAIL\nTest 3 (not found): PASS\nTest 4 (loop): PASS\nScore: 2/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

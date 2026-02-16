@@ -1,0 +1,121 @@
+# Task: Linux md RAID-5 Parity Rotation Issue
+
+## Background
+RAID-5 rotates the parity block across all N disks in the array, with each stripe having its parity on a different disk (typically stripe S has parity on disk S % N). This rotation is what eliminates the parity disk bottleneck found in RAID-4. Correct modulo arithmetic is essential for proper parity distribution across all disks in the array.
+
+In the Linux kernel, RAID-5 parity rotation is implemented in `drivers/md/raid5.c`. The `raid5_compute_sector()` function calculates which disk holds the parity for each stripe based on the `algorithm` field in `struct r5conf`. Different rotation algorithms (left-symmetric, left-asymmetric, etc.) are supported.
+
+**Language:** C (Linux Kernel Module Style)
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** struct raid, RAID-5, Parity Rotation, Mapping Bug, Linux md
+
+**Linux Source Files to Reference:**
+- `drivers/md/raid5.c` - raid5_compute_sector() for parity calculation
+- `drivers/md/raid5.h` - Algorithm constants
+- `drivers/md/md.h` - mddev configuration
+
+## Context
+RAID-5 writes complete successfully, but immediate read-back shows old data. The new data is eventually visible after a delay.
+
+
+## Buggy Code
+
+```c
+ 1  #ifndef __KERNEL__
+ 2  #include <stdio.h>
+ 3  #include <stdlib.h>
+ 4  #include <string.h>
+ 5  #include <stdint.h>
+ 6  #include <stdbool.h>
+ 7
+ 8  typedef uint8_t  u8;
+ 9  typedef uint32_t u32;
+10  typedef uint64_t u64;
+11  typedef int32_t  s32;
+12
+13  #endif
+14
+15  #define NUM_DISKS 5
+16  #define BLOCKS_PER_DISK 1000
+17
+18  struct raid5_config {
+19      s32 num_disks;
+20      s32 rotation;
+21  };
+22
+23  s32 get_parity_disk(Raid5Config *cfg, s32 stripe_num) {
+24      return stripe_num % (cfg->num_disks - 1);
+25  }
+26
+27  s32 get_data_disk(Raid5Config *cfg, s32 logical_block) {
+28      s32 data_disks = cfg->num_disks - 1;
+29      s32 stripe = logical_block / data_disks;
+30      s32 pos_in_stripe = logical_block % data_disks;
+31      s32 parity_disk = get_parity_disk(cfg, stripe);
+32
+33      if (pos_in_stripe >= parity_disk) {
+34          return pos_in_stripe + 1;
+35      }
+36      return pos_in_stripe;
+37  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Cache flush missing at line 29
+B) Parity disk calculation uses wrong modulo at line 24 - uses (num_disks - 1) instead of num_disks
+C) Stripe lock held too long at line 31
+D) Queue depth exceeded at line 27
+
+## Part 2 - FIX_IMPLEMENTATION
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define NUM_DISKS 5
+
+struct raid5_config {
+    int num_disks;
+    int rotation;
+};
+
+/* Function prototypes */
+
+/**
+ * get_parity_disk - Determine which disk holds the parity block for a given stripe.
+ * @param cfg Pointer to the raid5_config structure
+ * @param stripe_num Stripe number to query
+ * @return Disk index (0 to num_disks-1) that holds parity for the given stripe
+ */
+int get_parity_disk(struct raid5_config *cfg, int stripe_num);
+
+/**
+ * get_data_disk - Map a logical block to its physical data disk location.
+ * @param cfg Pointer to the raid5_config structure
+ * @param logical_block Logical block number to map
+ * @return Disk index where the data block resides
+ */
+int get_data_disk(struct raid5_config *cfg, int logical_block);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.

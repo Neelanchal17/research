@@ -1,0 +1,27 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T21:37:08.143165",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_212347",
+  "question_path": "hard_disk_drives/debugging/question_05",
+  "input_tokens": 967,
+  "output_tokens": 1200,
+  "total_tokens": 2167,
+  "prompt_length": 3630,
+  "llm_response": {
+    "answer": "None",
+    "code": "/*\n * Fixed implementation of the scheduler functions.\n * The original dead\u2011lock was caused by acquiring the two locks in opposite\n * order in the two entry points:\n *   submit_request()   -> queue_lock \u2192 process_lock\n *   get_next_request() -> process_lock \u2192 queue_lock\n *\n * The fix is to use a single, consistent lock acquisition order in both\n * functions.  Here we choose the order used by get_next_request():\n *   process_lock first, then queue_lock.\n *\n * The test harness supplies the following definitions:\n *   #define MAX_REQ 256\n *   struct scheduler {\n *       pthread_mutex_t queue_lock;\n *       pthread_mutex_t process_lock;\n *       int pending[MAX_REQ];\n *       int count;\n *   };\n *   void init(struct scheduler *s);\n *\n * The functions below implement the required behaviour while keeping the\n * ordering consistent and preserving thread\u2011safety.\n */\n\n#include <pthread.h>\n#include <stddef.h>\n\n/* Submit a new request (sector) to the scheduler.\n * Returns 0 on success, -1 if the queue is already full.\n */\nint submit_request(struct scheduler *s, int sector)\n{\n    int ret = 0;\n\n    /* Acquire the locks in the same order as the consumer side. */\n    pthread_mutex_lock(&s->process_lock);\n    pthread_mutex_lock(&s->queue_lock);\n\n    if (s->count < MAX_REQ) {\n        s->pending[s->count++] = sector;\n    } else {\n        /* Queue full \u2013 signal the caller. */\n        ret = -1;\n    }\n\n    /* Notify the processor could be done here (e.g., wake-up a thread),\n     * but the test harness does not provide such a mechanism, so we simply\n     * release the locks.\n     */\n    pthread_mutex_unlock(&s->queue_lock);\n    pthread_mutex_unlock(&s->process_lock);\n\n    return ret;\n}\n\n/* Retrieve the next pending request.\n * Returns the sector number, or -1 if no request is pending.\n */\nint get_next_request(struct scheduler *s)\n{\n    int result = -1;\n\n    pthread_mutex_lock(&s->process_lock);\n    pthread_mutex_lock(&s->queue_lock);\n\n    if (s->count > 0) {\n        result = s->pending[0];\n        /* Shift remaining entries forward. */\n        for (int i = 0; i < s->count - 1; ++i)\n            s->pending[i] = s->pending[i + 1];\n        s->count--;\n    }\n\n    pthread_mutex_unlock(&s->queue_lock);\n    pthread_mutex_unlock(&s->process_lock);\n\n    return result;\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "mcq_correct": 0.0,
+    "code_passed": 4,
+    "code_total": 4,
+    "compiled": true,
+    "output": "Test 1 PASS\nTest 2 PASS\nTest 3 PASS\nTest 4 PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

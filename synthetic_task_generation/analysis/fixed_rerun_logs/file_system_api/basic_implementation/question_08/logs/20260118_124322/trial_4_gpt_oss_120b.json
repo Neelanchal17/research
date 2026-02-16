@@ -1,0 +1,34 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-18T12:54:54.561275",
+  "model": "gpt_oss_120b",
+  "run_timestamp": "20260118_124322",
+  "question_path": "file_system_api/basic_implementation/question_08",
+  "input_tokens": 1285,
+  "output_tokens": 2350,
+  "total_tokens": 3635,
+  "llm_response": {
+    "code": "/*\n * Advisory file locking implementation compatible with the provided test harness.\n * The implementation follows simple POSIX/BSD semantics:\n *   - Shared (LOCK_SHARED) locks may coexist with other shared locks.\n *   - Exclusive (LOCK_EXCLUSIVE) locks conflict with any overlapping lock\n *     (shared or exclusive) owned by a different process.\n *   - Locks owned by the same PID never block each other.\n *   - A length of 0 represents a lock that extends to the end of the file.\n */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Types and constants are supplied by the harness \u2013 do NOT redefine them */\n/*\ntypedef uint8_t u8;\ntypedef uint16_t u16;\ntypedef uint32_t u32;\ntypedef uint64_t u64;\ntypedef int8_t s8;\ntypedef int16_t s16;\ntypedef int32_t s32;\ntypedef int64_t s64;\n\n#define MAX_LOCKS 256\n#define LOCK_SHARED    1\n#define LOCK_EXCLUSIVE 2\n\ntypedef struct {\n    int inode;\n    int lock_type;\n    int owner_pid;\n    uint64_t start;\n    uint64_t length;\n    bool in_use;\n} file_lock_t;\n\ntypedef struct {\n    file_lock_t locks[MAX_LOCKS];\n    int count;\n} lock_table_t;\n*/\n\n/* Helper: compute the inclusive end of a lock range. 0 length means \"to EOF\" */\nstatic uint64_t range_end(uint64_t start, uint64_t length)\n{\n    if (length == 0)\n        return UINT64_MAX;                 // lock to end of file\n    /* Detect overflow of start + length - 1 */\n    if (UINT64_MAX - start < length - 1)\n        return UINT64_MAX;\n    return start + length - 1;\n}\n\n/* Helper: do two ranges overlap? */\nstatic bool ranges_overlap(uint64_t start1, uint64_t len1,\n                           uint64_t start2, uint64_t len2)\n{\n    uint64_t end1 = range_end(start1, len1);\n    uint64_t end2 = range_end(start2, len2);\n    return !(end1 < start2 || end2 < start1);\n}\n\nvoid lock_table_init(lock_table_t *table)\n{\n    if (!table)\n        return;\n    for (int i = 0; i < MAX_LOCKS; ++i) {\n        table->locks[i].in_use = false;\n    }\n    table->count = 0;\n}\n\nint lock_acquire(lock_table_t *table, int inode, int pid, int type,\n                uint64_t start, uint64_t length)\n{\n    if (!table)\n        return -1;\n    if (type != LOCK_SHARED && type != LOCK_EXCLUSIVE)\n        return -1;\n    if (inode < 0 || pid < 0)\n        return -1;\n\n    /* Conflict detection */\n    for (int i = 0; i < MAX_LOCKS; ++i) {\n        file_lock_t *fl = &table->locks[i];\n        if (!fl->in_use)\n            continue;\n        if (fl->inode != inode)\n            continue;\n        if (fl->owner_pid == pid)\n            continue;               // own locks never block\n        if (!ranges_overlap(start, length, fl->start, fl->length))\n            continue;               // no overlap, not a conflict\n        if (type == LOCK_EXCLUSIVE || fl->lock_type == LOCK_EXCLUSIVE) {\n            return -1;               // conflict\n        }\n        /* otherwise both are shared \u2013 no conflict */\n    }\n\n    /* No conflict \u2013 place the new lock in a free slot */\n    for (int i = 0; i < MAX_LOCKS; ++i) {\n        file_lock_t *fl = &table->locks[i];\n        if (!fl->in_use) {\n            fl->inode = inode;\n            fl->lock_type = type;\n            fl->owner_pid = pid;\n            fl->start = start;\n            fl->length = length;\n            fl->in_use = true;\n            table->count++;\n            return 0;   // success\n        }\n    }\n    /* Table full */\n    return -1;\n}\n\nint lock_release(lock_table_t *table, int inode, int pid,\n                uint64_t start, uint64_t length)\n{\n    if (!table)\n        return -1;\n    for (int i = 0; i < MAX_LOCKS; ++i) {\n        file_lock_t *fl = &table->locks[i];\n        if (!fl->in_use)\n            continue;\n        if (fl->inode == inode && fl->owner_pid == pid &&\n            fl->start == start && fl->length == length) {\n            fl->in_use = false;\n            table->count--;\n            return 0;   // released successfully\n        }\n    }\n    return -1; // no matching lock\n}\n\nbool lock_would_block(lock_table_t *table, uint32_t inode, int pid,\n                      uint8_t type, uint64_t start, uint64_t length)\n{\n    if (!table)\n        return true; // treat as blocking if table is invalid\n    if (type != LOCK_SHARED && type != LOCK_EXCLUSIVE)\n        return true;\n\n    for (int i = 0; i < MAX_LOCKS; ++i) {\n        const file_lock_t *fl = &table->locks[i];\n        if (!fl->in_use)\n            continue;\n        if (fl->inode != (int)inode)\n            continue;\n        if (fl->owner_pid == pid)\n            continue;   // own locks never block\n        if (!ranges_overlap(start, length, fl->start, fl->length))\n            continue;\n        if (type == LOCK_EXCLUSIVE || fl->lock_type == LOCK_EXCLUSIVE)\n            return true; // conflict detected\n        /* both shared \u2013 no conflict */\n    }\n    return false; // no conflict\n}\n\nvoid lock_release_all(lock_table_t *table, int pid)\n{\n    if (!table)\n        return;\n    for (int i = 0; i < MAX_LOCKS; ++i) {\n        file_lock_t *fl = &table->locks[i];\n        if (fl->in_use && fl->owner_pid == pid) {\n            fl->in_use = false;\n            table->count--;\n        }\n    }\n}\n\nint lock_count(lock_table_t *table, uint32_t inode)\n{\n    if (!table)\n        return 0;\n    int cnt = 0;\n    for (int i = 0; i < MAX_LOCKS; ++i) {\n        const file_lock_t *fl = &table->locks[i];\n        if (fl->in_use && fl->inode == (int)inode)\n            cnt++;\n    }\n    return cnt;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "tests_passed": 7,
+    "tests_total": 7,
+    "passed_tests": [
+      "exclusive lock",
+      "exclusive conflict",
+      "shared coexist",
+      "exclusive blocked by shared",
+      "non-overlapping",
+      "release all by pid",
+      "would_block"
+    ],
+    "failed_tests": [],
+    "output": "Test 1 (exclusive lock): PASS\nTest 2 (exclusive conflict): PASS\nTest 3 (shared coexist): PASS\nTest 4 (exclusive blocked by shared): PASS\nTest 5 (non-overlapping): PASS\nTest 6 (release all by pid): PASS\nTest 7 (would_block): PASS\nScore: 7/7\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

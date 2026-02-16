@@ -1,0 +1,46 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T01:17:00.803465",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "data_integrity/new_feature_development/question_07",
+  "input_tokens": 1289,
+  "output_tokens": 3431,
+  "total_tokens": 4720,
+  "prompt_length": 5118,
+  "llm_response": {
+    "code": "/* Complete implementation of corruption prediction system */\n\n#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n\n#define SECTOR_WINDOW 32\n#define TIME_WINDOW_JIFFIES (24 * 60 * 60 * HZ)  /* 24 hours in jiffies */\n#define NEARBY_RADIUS 8\n\nstatic struct sector_stats *find_or_create_sector_stats(struct corruption_predictor *cp,\n                                                        sector_t sector)\n{\n    struct rb_node **node = &cp->sector_tree.rb_node;\n    struct rb_node *parent = NULL;\n    struct sector_stats *ss;\n    \n    while (*node) {\n        parent = *node;\n        ss = rb_entry(parent, struct sector_stats, node);\n        \n        if (sector < ss->sector) {\n            node = &parent->rb_left;\n        } else if (sector > ss->sector) {\n            node = &parent->rb_right;\n        } else {\n            return ss;\n        }\n    }\n    \n    ss = kmalloc(sizeof(*ss), GFP_KERNEL);\n    if (!ss) {\n        return NULL;\n    }\n    \n    ss->sector = sector;\n    ss->event_count = 0;\n    ss->risk_score = 0;\n    INIT_LIST_HEAD(&ss->events);\n    \n    rb_link_node(&ss->node, parent, node);\n    rb_insert_color(&ss->node, &cp->sector_tree);\n    \n    return ss;\n}\n\nstatic void cleanup_old_events(struct sector_stats *ss)\n{\n    struct sector_event *event, *tmp;\n    unsigned long now = jiffies;\n    \n    list_for_each_entry_safe(event, tmp, &ss->events, list) {\n        if (time_after(now, event->timestamp_jiffies + TIME_WINDOW_JIFFIES)) {\n            list_del(&event->list);\n            kfree(event);\n            ss->event_count--;\n        }\n    }\n}\n\nstatic int count_nearby_errors(struct corruption_predictor *cp, sector_t sector)\n{\n    struct rb_node *node;\n    struct sector_stats *ss;\n    int nearby_count = 0;\n    sector_t start, end;\n    \n    start = (sector > NEARBY_RADIUS) ? sector - NEARBY_RADIUS : 0;\n    end = sector + NEARBY_RADIUS;\n    \n    node = rb_first(&cp->sector_tree);\n    while (node) {\n        ss = rb_entry(node, struct sector_stats, node);\n        \n        if (ss->sector > end) {\n            break;\n        }\n        \n        if (ss->sector >= start && ss->sector != sector) {\n            cleanup_old_events(ss);\n            if (ss->event_count > 0) {\n                nearby_count++;\n            }\n        }\n        \n        node = rb_next(node);\n    }\n    \n    return min(nearby_count, 5);  /* Cap at 5 for scoring */\n}\n\nstatic int predictor_get_high_risk(struct corruption_predictor *cp,\n                                    int threshold, sector_t *sectors,\n                                    int max_sectors)\n{\n    struct rb_node *node;\n    struct sector_stats *ss;\n    int count = 0;\n    \n    spin_lock(&cp->lock);\n    \n    node = rb_first(&cp->sector_tree);\n    while (node && count < max_sectors) {\n        ss = rb_entry(node, struct sector_stats, node);\n        \n        cleanup_old_events(ss);\n        ss->risk_score = calculate_risk_score(cp, ss);\n        \n        if (ss->risk_score >= threshold && ss->event_count > 0) {\n            sectors[count++] = ss->sector;\n        }\n        \n        node = rb_next(node);\n    }\n    \n    spin_unlock(&cp->lock);\n    return count;\n}\n\nstatic void migrate_sector_work(struct work_struct *work)\n{\n    struct migrate_work *mw = container_of(work, struct migrate_work, work);\n    struct corruption_predictor *cp = mw->cp;\n    sector_t sector = mw->sector;\n    \n    /* Attempt to read data from the sector first */\n    if (attempt_sector_read(cp->device, sector)) {\n        /* If successful, migrate to new location */\n        migrate_data_to_new_location(cp->device, sector);\n        \n        /* Update predictor - clear risk after migration */\n        spin_lock(&cp->lock);\n        struct sector_stats *ss = find_or_create_sector_stats(cp, sector);\n        if (ss) {\n            /* Clear all events after successful migration */\n            struct sector_event *event, *tmp;\n            list_for_each_entry_safe(event, tmp, &ss->events, list) {\n                list_del(&event->list);\n                kfree(event);\n            }\n            ss->event_count = 0;\n            ss->risk_score = 0;\n        }\n        spin_unlock(&cp->lock);\n    }\n    \n    kfree(mw);\n}\n\nstatic void predictor_recommend_migration(struct corruption_predictor *cp)\n{\n    sector_t high_risk_sectors[64];\n    int count, i;\n    \n    /* First get sectors with high risk */\n    count = predictor_get_high_risk(cp, RISK_THRESHOLD_HIGH, \n                                    high_risk_sectors, 64);\n    \n    /* If not enough high-risk, include medium-risk */\n    if (count < 32) {\n        sector_t medium_risk_sectors[32];\n        int medium_count;\n        \n        medium_count = predictor_get_high_risk(cp, RISK_THRESHOLD_MEDIUM,\n                                               medium_risk_sectors, 32);\n        \n        /* Prioritize migration: first high-risk, then medium-risk */\n        for (i = 0; i < medium_count && count < 64; i++) {\n            high_risk_sectors[count++] = medium_risk_sectors[i];\n        }\n    }\n    \n    /* Limit migrations to avoid overwhelming the system */\n    int max_migrations = min(count, 8);\n    \n    for (i = 0; i < max_migrations; i++) {\n        struct migrate_work *mw;\n        \n        mw = kmalloc(sizeof(*mw), GFP_KERNEL);\n        if (!mw) {\n            continue;\n        }\n        \n        INIT_WORK(&mw->work, migrate_sector_work);\n        mw->cp = cp;\n        mw->sector = high_risk_sectors[i];\n        \n        queue_work(cp->migrate_wq, &mw->work);\n    }\n}\n\nstatic bool validate_prediction(struct corruption_predictor *cp, sector_t sector)\n{\n    /* Check if this prediction hasn't been validated recently */\n    struct sector_stats *ss;\n    unsigned long now = jiffies;\n    bool should_predict = true;\n    \n    spin_lock(&cp->lock);\n    ss = find_or_create_sector_stats(cp, sector);\n    if (!ss) {\n        spin_unlock(&cp->lock);\n        return false;\n    }\n    \n    /* Check if we already predicted this recently (within 1 hour) */\n    if (!list_empty(&ss->events)) {\n        struct sector_event *last_event;\n        last_event = list_last_entry(&ss->events, struct sector_event, list);\n        if (time_before(now, last_event->timestamp_jiffies + 3600 * HZ)) {\n            should_predict = false;\n        }\n    }\n    \n    /* Apply false positive reduction: require at least 2 events\n     * or 1 event plus nearby errors for medium/high risk */\n    if (ss->event_count == 1) {\n        int nearby = count_nearby_errors(cp, sector);\n        if (nearby < 2) {\n            should_predict = false;\n        }\n    }\n    \n    spin_unlock(&cp->lock);\n    return should_predict;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "feature_engineering_covered": true,
+    "prediction_covered": true,
+    "action_covered": true,
+    "false_positive_covered": true,
+    "feature_keywords_found": [
+      "error",
+      "sector",
+      "nearby"
+    ],
+    "prediction_keywords_found": [
+      "predict",
+      "risk",
+      "score",
+      "threshold",
+      "calculate"
+    ],
+    "action_keywords_found": [
+      "migrat",
+      "recommend"
+    ],
+    "false_positive_keywords_found": [
+      "false positive",
+      "threshold",
+      "validate"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

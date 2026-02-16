@@ -1,0 +1,67 @@
+io_uring Submission Queue Batching
+
+## Background
+
+io_uring is a high-performance asynchronous I/O interface in Linux that uses shared memory ring buffers between user and kernel space. The submission queue (SQ) holds I/O requests from userspace, and the completion queue (CQ) holds results. Batching multiple submissions before a single syscall amortizes syscall overhead.
+
+This task implements the userspace side of io_uring submission queue management, including SQE (Submission Queue Entry) allocation and batch submission.
+
+Reference: Axboe, "Efficient IO with io_uring", Linux Kernel Documentation, 2019
+
+## Task
+
+Implement the following functions for io_uring submission management:
+
+1. `uring_get_sqe` - Get the next available submission queue entry
+2. `uring_prep_read` - Prepare an SQE for a read operation
+3. `uring_prep_write` - Prepare an SQE for a write operation
+4. `uring_submit` - Submit all pending SQEs to the kernel
+
+## Important Implementation Guidelines
+
+1. **DO NOT REDEFINE** the structs - they are pre-defined
+2. The SQ is a ring buffer; handle wrap-around using modulo arithmetic
+3. `sq_head` is updated by kernel (consumer), `sq_tail` by userspace (producer)
+4. Check for queue full condition: `(sq_tail - sq_head) >= sq_entries`
+5. Use `submit_to_kernel(count)` helper to simulate kernel submission
+6. Return pointer to SQE on success, NULL if queue is full
+
+## Required API
+
+**Pre-defined (DO NOT REDEFINE):**
+```c
+#define IORING_OP_READ 0
+#define IORING_OP_WRITE 1
+
+typedef struct {
+    uint8_t opcode;
+    int fd;
+    uint64_t off;
+    void *buf;
+    uint32_t len;
+    uint64_t user_data;
+} io_uring_sqe;
+
+typedef struct {
+    io_uring_sqe *sqes;       /* Submission queue entries */
+    uint32_t *sq_array;       /* Indirection array */
+    uint32_t sq_entries;      /* Number of SQ entries */
+    uint32_t sq_head;         /* Consumer head (kernel updates) */
+    uint32_t sq_tail;         /* Producer tail (userspace updates) */
+    uint32_t sq_mask;         /* sq_entries - 1 for masking */
+    uint32_t pending;         /* Pending submissions */
+} io_uring_t;
+```
+
+**Helper function available:**
+```c
+int submit_to_kernel(io_uring_t *ring, int count);  /* Returns number submitted */
+```
+
+**Functions to implement:**
+```c
+io_uring_sqe *uring_get_sqe(io_uring_t *ring);
+void uring_prep_read(io_uring_sqe *sqe, int fd, void *buf, uint32_t len, uint64_t off);
+void uring_prep_write(io_uring_sqe *sqe, int fd, const void *buf, uint32_t len, uint64_t off);
+int uring_submit(io_uring_t *ring);
+```

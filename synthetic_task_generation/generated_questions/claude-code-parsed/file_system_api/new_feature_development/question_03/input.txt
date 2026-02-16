@@ -1,0 +1,124 @@
+# New Feature Development Question 3: Sparse File Hole Detection (Linux VFS Compatible)
+
+## Background
+Sparse files contain "holes" - regions that have no allocated disk blocks and logically contain zeros. Linux implements sparse file support through `lseek()` with `SEEK_HOLE` and `SEEK_DATA` (added in Linux 3.1). The kernel's `vfs_llseek()` in `fs/read_write.c` handles these operations. The `fallocate()` syscall with `FALLOC_FL_PUNCH_HOLE` flag allows creating holes in existing data. Each filesystem implements hole detection differently - ext4 walks extent trees, XFS checks block maps. The `FIEMAP` ioctl provides detailed extent information.
+
+## Linux Source Files Reference
+- `fs/read_write.c` - lseek implementation (vfs_llseek, generic_file_llseek)
+- `fs/open.c` - fallocate implementation (vfs_fallocate)
+- `include/uapi/linux/falloc.h` - FALLOC_FL_* flags
+- `fs/ext4/extents.c` - ext4 extent-based hole detection
+
+## Task
+Implement sparse file support with hole detection, similar to lseek with SEEK_HOLE and SEEK_DATA functionality.
+
+## Required Implementation
+
+You must implement the following functions using Linux kernel-compatible types:
+
+```c
+/**
+ * Initializes a sparse file with the specified size, with all regions initially as holes.
+ * @param sf Pointer to the sparse file structure to initialize (must not be NULL)
+ * @param size Total file size in bytes (max BLOCK_SIZE * MAX_BLOCKS)
+ */
+void sparse_init(sparse_file_t *sf, size_t size);
+
+/**
+ * Writes data at the specified offset, allocating blocks as needed.
+ * @param sf Pointer to the sparse file structure (must not be NULL)
+ * @param offset Byte offset where data starts
+ * @param length Number of bytes to write (marks blocks as allocated)
+ * @return 0 on success, -1 if writing would exceed MAX_BLOCKS
+ */
+int sparse_write(sparse_file_t *sf, off_t offset, size_t length);
+
+/**
+ * Punches a hole in the file, deallocating blocks in the specified range.
+ * @param sf Pointer to the sparse file structure (must not be NULL)
+ * @param offset Starting byte offset of the hole
+ * @param length Length of the hole in bytes
+ * @return 0 on success
+ */
+int sparse_punch_hole(sparse_file_t *sf, off_t offset, size_t length);
+
+/**
+ * Seeks to the next data region at or after the specified offset.
+ * @param sf Pointer to the sparse file structure (must not be NULL)
+ * @param offset Starting byte offset for the search
+ * @return Offset of the next data region, or file_size if no data found
+ */
+off_t sparse_seek_data(sparse_file_t *sf, off_t offset);
+
+/**
+ * Seeks to the next hole at or after the specified offset.
+ * @param sf Pointer to the sparse file structure (must not be NULL)
+ * @param offset Starting byte offset for the search
+ * @return Offset of the next hole, or file_size if no hole found
+ */
+off_t sparse_seek_hole(sparse_file_t *sf, off_t offset);
+
+/**
+ * Checks whether the specified offset is within a hole (unallocated region).
+ * @param sf Pointer to the sparse file structure (must not be NULL)
+ * @param offset Byte offset to check
+ * @return true if the offset is in a hole, false if it is in allocated data
+ */
+bool sparse_is_hole(sparse_file_t *sf, loff_t offset);
+
+/**
+ * Returns the total size of allocated (non-hole) regions in the file.
+ * @param sf Pointer to the sparse file structure (must not be NULL)
+ * @return Total allocated size in bytes (number of allocated blocks * BLOCK_SIZE)
+ */
+loff_t sparse_allocated_size(sparse_file_t * sf);
+```
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions. Do NOT redefine these in your code:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+#define BLOCK_SIZE 4096
+#define MAX_BLOCKS 1024
+
+typedef struct {
+    bool allocated[MAX_BLOCKS];
+    size_t file_size;
+} sparse_file_t;
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (70%)**: All tests pass, API behaves as specified
+2. **Performance (30%)**: Your implementation's performance is compared against a reference implementation. Performance tests measure bulk write operations (10240 ops), seek operations throughput (204800 ops), write/punch hole cycles, and is_hole check throughput.
+
+**Performance Scoring (relative to reference implementation):**
+- Within 1.5x of reference time: Full performance credit (100%)
+- Within 2.0x of reference time: Good performance credit (75%)
+- Within 3.0x of reference time: Partial performance credit (50%)
+- Slower than 3.0x: No performance credit (0%)
+
+Different implementation approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

@@ -1,0 +1,21 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-14T03:53:31.285575",
+  "model": "sglang-deepseek-v3.2",
+  "run_timestamp": "20260114_005633",
+  "question_path": "file_system_api/debugging/question_03",
+  "input_tokens": 941,
+  "output_tokens": 1021,
+  "llm_response": {
+    "answer": "The bug is in lines 27-33 and 36-42. The main issue is in the `open_user_file` function where a user-controlled `filename` is concatenated directly to `BASE_DIR` using `snprintf` without any validation, allowing directory traversal attacks (e.g., using \"../../../etc/passwd\"). Additionally, the `is_safe_path` function only checks for literal \"..\" sequences and does not handle encoded forms (like \"%2e%2e\"), symlinks, or other bypasses. A secure fix must properly validate the resolved path to ensure it stays within the base directory using realpath or similar mechanisms and prevent symlink attacks.",
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <limits.h>\n#include <errno.h>\n\n#define MAX_PATH 256\n#define BASE_DIR \"/var/data\"\n\n/* Open file within base directory - SECURE */\nint open_user_file(const char *filename, char *full_path, uint32_t path_size) {\n    char resolved_base[PATH_MAX];\n    char resolved_path[PATH_MAX];\n    size_t base_len;\n    \n    if (!filename || !full_path || path_size == 0) {\n        return -EINVAL;\n    }\n    \n    /* Get real path of BASE_DIR to resolve symlinks and normalize */\n    if (realpath(BASE_DIR, resolved_base) == NULL) {\n        return -errno;\n    }\n    \n    /* Construct potential path */\n    if (snprintf(full_path, path_size, \"%s/%s\", BASE_DIR, filename) >= path_size) {\n        return -ERANGE;\n    }\n    \n    /* Get real path of the constructed path */\n    if (realpath(full_path, resolved_path) == NULL) {\n        /* If file doesn't exist, we need to check the parent directory */\n        char temp[PATH_MAX];\n        char *last_slash = strrchr(full_path, '/');\n        if (!last_slash) {\n            return -EINVAL;\n        }\n        size_t parent_len = last_slash - full_path;\n        if (parent_len >= sizeof(temp)) {\n            return -ERANGE;\n        }\n        memcpy(temp, full_path, parent_len);\n        temp[parent_len] = '\\0';\n        if (realpath(temp, resolved_path) == NULL) {\n            return -errno;\n        }\n    }\n    \n    /* Ensure resolved path is within the base directory */\n    base_len = strlen(resolved_base);\n    if (strncmp(resolved_path, resolved_base, base_len) != 0) {\n        return -EACCES; /* Path traversal attempt */\n    }\n    \n    /* Ensure no trailing / or relative components allow escape */\n    if (resolved_path[base_len] != '\\0' && resolved_path[base_len] != '/') {\n        return -EACCES;\n    }\n    \n    /* Copy the safe resolved path back */\n    if (strlen(resolved_path) >= path_size) {\n        return -ERANGE;\n    }\n    strcpy(full_path, resolved_path);\n    \n    return 0;\n}\n\n/* Check if path contains dangerous sequences - SECURE */\nbool is_safe_path(const char *path) {\n    char resolved[PATH_MAX];\n    char base[PATH_MAX];\n    size_t base_len;\n    \n    if (!path) {\n        return false;\n    }\n    \n    /* Resolve base directory */\n    if (realpath(BASE_DIR, base) == NULL) {\n        return false;\n    }\n    \n    /* Resolve the given path */\n    if (realpath(path, resolved) == NULL) {\n        return false;\n    }\n    \n    /* Ensure it's within base directory */\n    base_len = strlen(base);\n    if (strncmp(resolved, base, base_len) != 0) {\n        return false;\n    }\n    \n    /* Ensure proper subdirectory structure */\n    if (resolved[base_len] != '\\0' && resolved[base_len] != '/') {\n        return false;\n    }\n    \n    return true;\n}"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0
+  },
+  "error": null,
+  "prompt_length": 3327,
+  "total_tokens": 1962
+}

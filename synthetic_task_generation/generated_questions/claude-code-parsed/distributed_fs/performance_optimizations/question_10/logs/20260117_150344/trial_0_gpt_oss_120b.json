@@ -1,0 +1,30 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-17T15:57:05.521477",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "distributed_fs/performance_optimizations/question_10",
+  "input_tokens": 1166,
+  "output_tokens": 2068,
+  "total_tokens": 3234,
+  "prompt_length": 4697,
+  "llm_response": {
+    "code": "/*\n * Concurrent File Manager Implementation\n *\n * Provides fine\u2011grained per\u2011file reader\u2011writer locking to allow\n * concurrent reads of the same file while serializing writes\n * and keeping operations on different files independent.\n */\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <pthread.h>\n#include <unistd.h>\n\n/* The structs are provided by the test harness; we only implement the\n * required functions.\n */\n\nvoid file_manager_init(file_manager_t *mgr, double operation_time_ms) {\n    if (!mgr) return;\n    mgr->operation_time_ms = operation_time_ms;\n    mgr->read_count = 0;\n    mgr->write_count = 0;\n    pthread_mutex_init(&mgr->stats_lock, NULL);\n    pthread_mutex_init(&mgr->files_lock, NULL);\n    for (int i = 0; i < MAX_FILES; ++i) {\n        mgr->files[i].in_use = false;\n        mgr->files[i].size = 0;\n        mgr->files[i].path[0] = '\\0';\n        mgr->files[i].data[0] = '\\0';\n        pthread_rwlock_init(&mgr->files[i].lock, NULL);\n    }\n}\n\nstatic file_entry_t *find_or_create_entry(file_manager_t *mgr, const char *path, bool create) {\n    file_entry_t *entry = NULL;\n    pthread_mutex_lock(&mgr->files_lock);\n    // First try to find an existing entry.\n    for (int i = 0; i < MAX_FILES; ++i) {\n        if (mgr->files[i].in_use && strcmp(mgr->files[i].path, path) == 0) {\n            entry = &mgr->files[i];\n            break;\n        }\n    }\n    // If not found and creation requested, locate a free slot.\n    if (!entry && create) {\n        for (int i = 0; i < MAX_FILES; ++i) {\n            if (!mgr->files[i].in_use) {\n                mgr->files[i].in_use = true;\n                strncpy(mgr->files[i].path, path, MAX_PATH - 1);\n                mgr->files[i].path[MAX_PATH - 1] = '\\0';\n                mgr->files[i].size = 0;\n                mgr->files[i].data[0] = '\\0';\n                entry = &mgr->files[i];\n                break;\n            }\n        }\n    }\n    pthread_mutex_unlock(&mgr->files_lock);\n    return entry;\n}\n\nint file_read(file_manager_t *mgr, const char *path, char *data_out, int *size_out) {\n    if (!mgr || !path || !data_out || !size_out) return -1;\n\n    // Locate the file entry (read\u2011only, no creation).\n    file_entry_t *entry = find_or_create_entry(mgr, path, false);\n    if (!entry) {\n        return -1; // file not found\n    }\n\n    // Acquire a shared (reader) lock.\n    if (pthread_rwlock_rdlock(&entry->lock) != 0) {\n        return -1; // unexpected lock failure\n    }\n\n    // Simulate operation delay while holding the lock.\n    sleep_ms(mgr->operation_time_ms);\n\n    // Copy data to output buffer.\n    int copy_len = entry->size;\n    if (copy_len > MAX_DATA) copy_len = MAX_DATA; // safety, though size should never exceed.\n    memcpy(data_out, entry->data, copy_len);\n    *size_out = entry->size;\n\n    // Release lock.\n    pthread_rwlock_unlock(&entry->lock);\n\n    // Update statistics.\n    pthread_mutex_lock(&mgr->stats_lock);\n    mgr->read_count++;\n    pthread_mutex_unlock(&mgr->stats_lock);\n\n    return 0;\n}\n\nint file_write(file_manager_t *mgr, const char *path, const char *data, int size) {\n    if (!mgr || !path || !data || size < 0) return -1;\n\n    // Find existing entry or create a new one.\n    file_entry_t *entry = find_or_create_entry(mgr, path, true);\n    if (!entry) {\n        return -1; // no space for a new file\n    }\n\n    // Acquire exclusive (writer) lock.\n    if (pthread_rwlock_wrlock(&entry->lock) != 0) {\n        return -1; // lock failure\n    }\n\n    // Simulate operation delay while holding the exclusive lock.\n    sleep_ms(mgr->operation_time_ms);\n\n    // Write data (truncate if larger than MAX_DATA).\n    int write_len = size;\n    if (write_len > MAX_DATA) write_len = MAX_DATA;\n    memcpy(entry->data, data, write_len);\n    entry->size = write_len;\n    // Ensure null\u2011termination for convenience when test code treats data as a string.\n    if (write_len < MAX_DATA) {\n        entry->data[write_len] = '\\0';\n    } else {\n        entry->data[MAX_DATA - 1] = '\\0';\n    }\n\n    // Release lock.\n    pthread_rwlock_unlock(&entry->lock);\n\n    // Update statistics.\n    pthread_mutex_lock(&mgr->stats_lock);\n    mgr->write_count++;\n    pthread_mutex_unlock(&mgr->stats_lock);\n\n    return 0;\n}\n\nvoid file_get_stats(file_manager_t *mgr, int *read_count, int *write_count) {\n    if (!mgr || !read_count || !write_count) return;\n    pthread_mutex_lock(&mgr->stats_lock);\n    *read_count = mgr->read_count;\n    *write_count = mgr->write_count;\n    pthread_mutex_unlock(&mgr->stats_lock);\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "code_compiled": true,
+    "output": "Test 1 (Basic functionality): PASS\nTest 2 (Parallel reads different files): PASS (10.4ms vs 40.5ms seq)\nTest 3 (Parallel reads same file): PASS (10.3ms vs 40.5ms seq)\nTest 4 (Writes serialized): PASS (41.2ms for 4 writes)\nTest 5 (Throughput): PASS (7.4x speedup, 5.5ms vs 40.9ms)\nScore: 5/5\nPERF_TIME: 0.046744\n",
+    "tests_passed": 5,
+    "tests_total": 5,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "student_time": 0.046744,
+    "reference_time": 0.065795,
+    "performance_ratio": 0.7104491222737289
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,25 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T22:57:38.080141",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "file_system_implementation/performance_optimizations/question_04",
+  "input_tokens": 686,
+  "output_tokens": 1519,
+  "total_tokens": 2205,
+  "prompt_length": 2553,
+  "llm_response": {
+    "code": "/*\n * Buffer cache implementation \u2013 simple simulation of write\u2011back batching.\n *\n * The cache holds a fixed number of buffers (CACHE_SIZE).  Each buffer can be\n * valid/invalid and clean/dirty.  Writes are staged in the cache (dirty) and\n * flushed in bulk by cache_flush().  When the cache is full we evict a buffer;\n * if the evicted buffer is dirty we count it as a write\u2011back before reuse.\n *\n * The implementation purposefully uses only standard C library facilities\n * because the test harness runs in user space.  The semantics mimic the Linux\n * kernel's buffer\u2011head write\u2011back model insofar as they illustrate batching:\n * - `cache_write` marks buffers dirty and updates a dirty counter.\n * - `cache_flush` writes back all dirty buffers at once, collapsing many\n *   individual I/Os into a single batch (the write_count is incremented per\n *   buffer written, but the caller can infer that a single flush reduced the\n *   dirty count dramatically).\n */\n\n#include <stddef.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n#include <errno.h>\n\n/* Types and structures are supplied by the test harness; we only include the\n * prototypes here for clarity.  The actual definitions are not re\u2011declared.\n */\nstruct buffer;\nstruct buffer_cache;\n\nvoid cache_init(struct buffer_cache *bc)\n{\n    if (!bc)\n        return; /* nothing to initialise */\n\n    for (int i = 0; i < CACHE_SIZE; ++i) {\n        bc->buffers[i].valid = false;\n        bc->buffers[i].dirty = false;\n        bc->buffers[i].block_num = 0;            /* undefined while invalid */\n        /* data contents are irrelevant when not valid */\n    }\n    bc->write_count = 0;\n    bc->dirty_count = 0;\n}\n\n/* Helper: write back a single buffer.  In a real kernel this would issue an\n * I/O operation; here we simply update statistics.\n */\nstatic inline void write_back_buffer(struct buffer_cache *bc, struct buffer *buf)\n{\n    if (buf->dirty) {\n        bc->write_count++;\n        buf->dirty = false;\n        bc->dirty_count--;\n    }\n    /* The buffer remains valid \u2013 its data is now clean. */\n}\n\nint cache_write(struct buffer_cache *bc, uint32_t block, const void *data)\n{\n    if (!bc || !data)\n        return -EINVAL;\n\n    struct buffer *target = NULL;\n\n    /* 1. Search for an existing buffer for the requested block. */\n    for (int i = 0; i < CACHE_SIZE; ++i) {\n        if (bc->buffers[i].valid && bc->buffers[i].block_num == block) {\n            target = &bc->buffers[i];\n            break;\n        }\n    }\n\n    /* 2. If not found, pick a slot to place the new buffer. */\n    if (!target) {\n        /* Prefer an invalid slot. */\n        for (int i = 0; i < CACHE_SIZE; ++i) {\n            if (!bc->buffers[i].valid) {\n                target = &bc->buffers[i];\n                break;\n            }\n        }\n        /* If the cache is completely full we must evict a buffer \u2013 use a\n         * simple round\u2011robin / first\u2011slot policy.  The evicted buffer is\n         * written back if dirty.\n         */\n        if (!target) {\n            target = &bc->buffers[0];\n            if (target->dirty) {\n                write_back_buffer(bc, target);\n            }\n        }\n        /* Initialise the new slot. */\n        target->valid = true;\n        target->block_num = block;\n        target->dirty = false; /* will be set after copy */\n    }\n\n    /* At this point `target` points at the buffer we will write into. */\n    memcpy(target->data, data, BLOCK_SIZE);\n\n    if (!target->dirty) {\n        target->dirty = true;\n        bc->dirty_count++;\n    }\n    /* No immediate I/O \u2013 write\u2011back is deferred until cache_flush(). */\n    return 0;\n}\n\nint cache_flush(struct buffer_cache *bc)\n{\n    if (!bc)\n        return -EINVAL;\n\n    /* Write back every dirty buffer in a single pass \u2013 this models the batch\n     * behaviour of the kernel's pdflush/writeback threads.\n     */\n    for (int i = 0; i < CACHE_SIZE; ++i) {\n        if (bc->buffers[i].valid && bc->buffers[i].dirty) {\n            write_back_buffer(bc, &bc->buffers[i]);\n        }\n    }\n    return 0; /* success */\n}\n"
+  },
+  "score": 0.75,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.75,
+    "compiled": true,
+    "passed": 3,
+    "total": 4,
+    "output": "Test 1 (delayed write): PASS\nTest 2 (coalesce): PASS\nTest 3 (flush 0): FAIL\nTest 4 (batch): PASS\nScore: 3/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

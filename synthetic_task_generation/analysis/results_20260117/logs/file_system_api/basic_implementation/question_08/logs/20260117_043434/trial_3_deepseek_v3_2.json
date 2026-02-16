@@ -1,0 +1,35 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T07:01:16.835268",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "file_system_api/basic_implementation/question_08",
+  "input_tokens": 1293,
+  "output_tokens": 3371,
+  "total_tokens": 4664,
+  "prompt_length": 4998,
+  "llm_response": {
+    "code": "#include <errno.h>\n\nstatic uint64_t lock_end(uint64_t start, uint64_t length) {\n    if (length == 0) {\n        return UINT64_MAX;\n    }\n    uint64_t end = start + length;\n    if (end < start) {  // Overflow check\n        return UINT64_MAX;\n    }\n    return end;\n}\n\nstatic bool range_overlap(uint64_t start1, uint64_t end1,\n                          uint64_t start2, uint64_t end2) {\n    return (start1 < end2) && (start2 < end1);\n}\n\nvoid lock_table_init(lock_table_t *table) {\n    memset(table, 0, sizeof(lock_table_t));\n    table->count = 0;\n}\n\nint lock_acquire(lock_table_t *table, int inode, int pid, int type, \n                 uint64_t start, uint64_t length) {\n    uint64_t req_end = lock_end(start, length);\n    \n    // Check for conflicts\n    for (int i = 0; i < MAX_LOCKS; i++) {\n        file_lock_t *lock = &table->locks[i];\n        if (!lock->in_use || lock->inode != inode || lock->owner_pid == pid) {\n            continue;\n        }\n        \n        uint64_t lock_end_val = lock_end(lock->start, lock->length);\n        if (!range_overlap(start, req_end, lock->start, lock_end_val)) {\n            continue;\n        }\n        \n        // Conflict rules:\n        // 1. Existing exclusive lock conflicts with any new lock\n        // 2. Existing shared lock conflicts with new exclusive lock\n        if (lock->lock_type == LOCK_EXCLUSIVE || \n            (lock->lock_type == LOCK_SHARED && type == LOCK_EXCLUSIVE)) {\n            return -EAGAIN;\n        }\n    }\n    \n    // Find free slot\n    for (int i = 0; i < MAX_LOCKS; i++) {\n        file_lock_t *lock = &table->locks[i];\n        if (!lock->in_use) {\n            lock->inode = inode;\n            lock->lock_type = type;\n            lock->owner_pid = pid;\n            lock->start = start;\n            lock->length = length;\n            lock->in_use = true;\n            table->count++;\n            return 0;\n        }\n    }\n    \n    return -ENOMEM; // No free slots\n}\n\nint lock_release(lock_table_t *table, int inode, int pid, \n                 uint64_t start, uint64_t length) {\n    for (int i = 0; i < MAX_LOCKS; i++) {\n        file_lock_t *lock = &table->locks[i];\n        if (lock->in_use && lock->inode == inode && lock->owner_pid == pid &&\n            lock->start == start && lock->length == length) {\n            lock->in_use = false;\n            table->count--;\n            return 0;\n        }\n    }\n    return -ENOENT;\n}\n\nbool lock_would_block(lock_table_t *table, uint32_t inode, int pid, u8 type,\n                      uint64_t start, uint64_t length) {\n    uint64_t req_end = lock_end(start, length);\n    \n    for (int i = 0; i < MAX_LOCKS; i++) {\n        file_lock_t *lock = &table->locks[i];\n        if (!lock->in_use || lock->inode != inode || lock->owner_pid == pid) {\n            continue;\n        }\n        \n        uint64_t lock_end_val = lock_end(lock->start, lock->length);\n        if (!range_overlap(start, req_end, lock->start, lock_end_val)) {\n            continue;\n        }\n        \n        if (lock->lock_type == LOCK_EXCLUSIVE || \n            (lock->lock_type == LOCK_SHARED && type == LOCK_EXCLUSIVE)) {\n            return true;\n        }\n    }\n    return false;\n}\n\nvoid lock_release_all(lock_table_t *table, int pid) {\n    for (int i = 0; i < MAX_LOCKS; i++) {\n        file_lock_t *lock = &table->locks[i];\n        if (lock->in_use && lock->owner_pid == pid) {\n            lock->in_use = false;\n            table->count--;\n        }\n    }\n}\n\nint lock_count(lock_table_t *table, uint32_t inode) {\n    int count = 0;\n    for (int i = 0; i < MAX_LOCKS; i++) {\n        file_lock_t *lock = &table->locks[i];\n        if (lock->in_use && lock->inode == inode) {\n            count++;\n        }\n    }\n    return count;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "tests_passed": 7,
+    "tests_total": 7,
+    "passed_tests": [
+      "exclusive lock",
+      "exclusive conflict",
+      "shared coexist",
+      "exclusive blocked by shared",
+      "non-overlapping",
+      "release all by pid",
+      "would_block"
+    ],
+    "failed_tests": [],
+    "output": "Test 1 (exclusive lock): PASS\nTest 2 (exclusive conflict): PASS\nTest 3 (shared coexist): PASS\nTest 4 (exclusive blocked by shared): PASS\nTest 5 (non-overlapping): PASS\nTest 6 (release all by pid): PASS\nTest 7 (would_block): PASS\nScore: 7/7\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

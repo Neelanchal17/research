@@ -1,0 +1,123 @@
+# Debugging Question 3: Incorrect Multi-Level Index Traversal
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** File System Implementation, Debugging, Indirect Blocks
+**Language:** C
+
+**Context:**
+When reading large files that use double indirect blocks, the file system returns
+incorrect data with repeating patterns.
+
+**Buggy Code:**
+\`\`\`c
+  1  #include <stdint.h>
+  2
+  3  #define BLOCK_SIZE 4096
+  4  #define PTRS_PER_BLOCK (BLOCK_SIZE / sizeof(uint32_t))
+  5  #define DIRECT_BLOCKS 12
+  6  #define SINGLE_INDIRECT_BLOCKS (PTRS_PER_BLOCK)
+  7
+  8  struct inode {
+  9      uint32_t direct[DIRECT_BLOCKS];
+ 10      uint32_t single_indirect;
+ 11      uint32_t double_indirect;
+ 12  };
+ 13
+ 14  static char disk[1024 * BLOCK_SIZE];
+ 15
+ 16  uint32_t* read_block(uint32_t block_num) {
+ 17      return (uint32_t*)(disk + block_num * BLOCK_SIZE);
+ 18  }
+ 19
+ 20  uint32_t get_block_ptr(struct inode* inode, uint32_t logical_block) {
+ 21      if (logical_block < DIRECT_BLOCKS) {
+ 22          return inode->direct[logical_block];
+ 23      }
+ 24      logical_block -= DIRECT_BLOCKS;
+ 25      if (logical_block < SINGLE_INDIRECT_BLOCKS) {
+ 26          uint32_t* indirect = read_block(inode->single_indirect);
+ 27          return indirect[logical_block];
+ 28      }
+ 29      logical_block -= SINGLE_INDIRECT_BLOCKS;
+ 30      uint32_t* double_table = read_block(inode->double_indirect);
+ 31      uint32_t first_idx = logical_block / PTRS_PER_BLOCK;
+ 32      uint32_t second_idx = logical_block / PTRS_PER_BLOCK;  /* BUG */
+ 33      uint32_t* single_table = read_block(double_table[first_idx]);
+ 34      return single_table[second_idx];
+ 35  }
+\`\`\`
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 32 (second_idx should use modulo not division)
+
+**Question 2:** Provide the corrected code.
+
+**Expected Fix:**
+\`\`\`c
+ 31      uint32_t first_idx = logical_block / PTRS_PER_BLOCK;
+ 32      uint32_t second_idx = logical_block % PTRS_PER_BLOCK;
+\`\`\`
+
+**Test Harness:**
+\`\`\`c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define BLOCK_SIZE 4096
+#define PTRS_PER_BLOCK (BLOCK_SIZE / sizeof(uint32_t))
+#define DIRECT_BLOCKS 12
+#define SINGLE_INDIRECT_BLOCKS (PTRS_PER_BLOCK)
+
+struct inode {
+    uint32_t direct[DIRECT_BLOCKS];
+    uint32_t single_indirect;
+    uint32_t double_indirect;
+};
+
+static char disk[2048 * BLOCK_SIZE];
+
+uint32_t* read_block(uint32_t block_num) {
+    return (uint32_t*)(disk + block_num * BLOCK_SIZE);
+}
+
+void init_disk(struct inode* inode) {
+    memset(disk, 0, sizeof(disk));
+    for (int i = 0; i < DIRECT_BLOCKS; i++) inode->direct[i] = 100 + i;
+    inode->single_indirect = 200;
+    uint32_t* si = read_block(200);
+    for (uint32_t i = 0; i < PTRS_PER_BLOCK; i++) si[i] = 300 + i;
+    inode->double_indirect = 400;
+    uint32_t* di = read_block(400);
+    for (int i = 0; i < 4; i++) {
+        di[i] = 500 + i;
+        uint32_t* si2 = read_block(500 + i);
+        for (uint32_t j = 0; j < PTRS_PER_BLOCK; j++) si2[j] = 600 + i * PTRS_PER_BLOCK + j;
+    }
+}
+
+__STUDENT_CODE__
+
+int main() {
+    struct inode inode;
+    init_disk(&inode);
+    int passed = 0;
+    if (get_block_ptr(&inode, 0) == 100) { printf("Test 1: PASS\n"); passed++; }
+    else { printf("Test 1: FAIL\n"); }
+    if (get_block_ptr(&inode, 12) == 300) { printf("Test 2: PASS\n"); passed++; }
+    else { printf("Test 2: FAIL\n"); }
+    uint32_t di_start = DIRECT_BLOCKS + SINGLE_INDIRECT_BLOCKS;
+    if (get_block_ptr(&inode, di_start) == 600) { printf("Test 3: PASS\n"); passed++; }
+    else { printf("Test 3: FAIL\n"); }
+    if (get_block_ptr(&inode, di_start + 5) == 605) { printf("Test 4: PASS\n"); passed++; }
+    else { printf("Test 4: FAIL\n"); }
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+\`\`\`
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

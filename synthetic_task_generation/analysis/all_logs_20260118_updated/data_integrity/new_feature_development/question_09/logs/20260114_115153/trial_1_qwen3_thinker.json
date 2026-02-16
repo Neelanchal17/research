@@ -1,0 +1,45 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-14T12:05:04.655688",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "data_integrity/new_feature_development/question_09",
+  "input_tokens": 1408,
+  "output_tokens": 1241,
+  "total_tokens": 2649,
+  "prompt_length": 5900,
+  "llm_response": {
+    "code": "/* Implementation for fs/read_write.c */\n#include <stdio.h>\n#include <string.h>\n#include <stdbool.h>\n#include <errno.h>\n\n/* Pre-declared structs - DO NOT redefine */\nextern struct app_aware_integrity;\nextern struct validation_result;\n\n/* External function declarations */\nextern void aai_init(struct app_aware_integrity *aai);\nextern int aai_register_validator(struct app_aware_integrity *aai,\n                                const char *name,\n                                bool (*detect)(const void *, size_t, const char *),\n                                int (*validate_format)(const void *, size_t),\n                                int (*validate_semantic)(const void *, size_t));\nextern int aai_validate(struct app_aware_integrity *aai,\n                        const void *data, size_t len,\n                        const char *filename,\n                        struct validation_result *result);\n\n/* Global context for application-aware integrity */\nstatic struct app_aware_integrity vfs_aai;\n\n/* Initialize integrity system during VFS setup */\nvoid vfs_init_integrity(void)\n{\n    aai_init(&vfs_aai);\n    /* Register built-in validators here */\n    /* Example: aai_register_validator(&vfs_aai, \"jpeg\", jpeg_detect, jpeg_validate_format, NULL); */\n}\n\n/* Validate data before write operations */\nstatic int vfs_pre_write_validation(const void *buf, size_t count, const char *filename)\n{\n    struct validation_result result;\n\n    if (aai_validate(&vfs_aai, buf, count, filename, &result) != 0) {\n        return -EIO;\n    }\n\n    /* Check validation results */\n    if (!result.checksum_valid) {\n        return -EBADMSG;\n    }\n\n    if (strcmp(result.detected_format, \"unknown\") == 0) {\n        if (vfs_aai.strict_mode) {\n            return -EPROTONOSUPPORT;\n        }\n        /* Unknown format - allow with warning */\n        return 0;\n    }\n\n    if (!result.format_valid) {\n        return -EINVAL;\n    }\n\n    if (!result.semantic_valid) {\n        return -EPROTO;\n    }\n\n    return 0;\n}\n\n/* Validate data after read operations */\nstatic int vfs_post_read_validation(const void *buf, size_t count, const char *filename)\n{\n    struct validation_result result;\n\n    if (aai_validate(&vfs_aai, buf, count, filename, &result) != 0) {\n        return -EIO;\n    }\n\n    /* For reads, checksum validation is critical */\n    if (!result.checksum_valid) {\n        return -EBADMSG;\n    }\n\n    /* Format validation is required for known formats */\n    if (strcmp(result.detected_format, \"unknown\") != 0) {\n        if (!result.format_valid) {\n            return -EINVAL;\n        }\n        if (!result.semantic_valid) {\n            return -EPROTO;\n        }\n    }\n\n    return 0;\n}\n\n/* Hook into VFS read operation */\nssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)\n{\n    ssize_t ret;\n    char *kbuf = NULL;\n\n    /* Standard read operation */\n    ret = generic_file_read_iter(file, buf, count, pos);\n    if (ret <= 0)\n        return ret;\n\n    /* Allocate kernel buffer for validation */\n    kbuf = (char *)malloc(ret);\n    if (!kbuf)\n        return -ENOMEM;\n\n    /* Copy user data to kernel buffer */\n    if (copy_from_user(kbuf, buf, ret)) {\n        free(kbuf);\n        return -EFAULT;\n    }\n\n    /* Post-read validation */\n    ret = vfs_post_read_validation(kbuf, ret, file->f_path.dentry->d_name.name);\n    free(kbuf);\n\n    if (ret < 0)\n        return ret;\n\n    return ret;\n}\n\n/* Hook into VFS write operation */\nssize_t vfs_write(struct file *file, const char __user *buf, size_t count, loff_t *pos)\n{\n    ssize_t ret;\n    char *kbuf = NULL;\n\n    /* Pre-write validation */\n    kbuf = (char *)malloc(count);\n    if (!kbuf)\n        return -ENOMEM;\n\n    if (copy_from_user(kbuf, buf, count)) {\n        free(kbuf);\n        return -EFAULT;\n    }\n\n    ret = vfs_pre_write_validation(kbuf, count, file->f_path.dentry->d_name.name);\n    if (ret < 0) {\n        free(kbuf);\n        return ret;\n    }\n\n    /* Standard write operation */\n    ret = generic_file_write_iter(file, buf, count, pos);\n    free(kbuf);\n\n    return ret;\n}\n\n/* Helper function to register application validators */\nint register_app_validator(const char *name,\n                          bool (*detect)(const void *, size_t, const char *),\n                          int (*validate_format)(const void *, size_t),\n                          int (*validate_semantic)(const void *, size_t))\n{\n    return aai_register_validator(&vfs_aai, name, detect, validate_format, validate_semantic);\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "validator_covered": true,
+    "multi_level_covered": true,
+    "format_covered": true,
+    "fallback_covered": true,
+    "validator_keywords_found": [
+      "validator",
+      "register",
+      "hook"
+    ],
+    "multi_level_keywords_found": [
+      "checksum",
+      "format",
+      "semantic",
+      "validate"
+    ],
+    "format_keywords_found": [
+      "format",
+      "detect"
+    ],
+    "fallback_keywords_found": [
+      "unknown",
+      "generic",
+      "standard"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

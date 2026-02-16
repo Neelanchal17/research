@@ -1,0 +1,41 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T05:05:50.357870",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "data_integrity/basic_implementation/question_03",
+  "input_tokens": 1663,
+  "output_tokens": 4307,
+  "total_tokens": 5970,
+  "prompt_length": 6210,
+  "llm_response": {
+    "code": "#include <string.h>\n#include <stdint.h>\n#include <errno.h>\n\ntypedef uint8_t u8;\ntypedef uint32_t u32;\ntypedef uint64_t u64;\ntypedef int32_t s32;\n\n#define __packed __attribute__((packed))\n#define SHASH_DESC_ON_STACK(name, tfm) \\\n    struct shash_desc name = { .tfm = (tfm) }\n\nstruct crypto_shash {\n    int dummy;\n};\n\nstruct shash_desc {\n    struct crypto_shash *tfm;\n};\n\n#define CS_VERSION_CRC32C   1\n#define CS_VERSION_XXHASH   2\n#define CS_VERSION_BLAKE2B  3\n\nstruct versioned_checksum {\n    u8 version;\n    u8 reserved[3];\n    union {\n        u32 crc32c;\n        u64 xxhash;\n        u8 blake2b[32];\n    } value;\n} __packed;\n\nstruct versioned_checksum_ctx {\n    u8 default_version;\n    struct crypto_shash *tfm_crc32c;\n    struct crypto_shash *tfm_xxhash;\n    struct crypto_shash *tfm_blake2b;\n    int lock;\n};\n\nstatic u32 simple_crc32c(const void *data, size_t len) {\n    const u8 *bytes = (const u8 *)data;\n    u32 crc = ~0u;\n    for (size_t i = 0; i < len; i++) {\n        crc ^= bytes[i];\n        for (int j = 0; j < 8; j++)\n            crc = (crc >> 1) ^ (0x82F63B78u & -(crc & 1));\n    }\n    return ~crc;\n}\n\nstatic u64 simple_xxhash64(const void *data, size_t len) {\n    const u8 *bytes = (const u8 *)data;\n    u64 hash = 0x2B9A9B7D3C6A8F4Eu;\n    for (size_t i = 0; i < len; i++)\n        hash = (hash ^ bytes[i]) * 0x100000001B3u;\n    return hash;\n}\n\nstatic void simple_blake2b256(const void *data, size_t len, u8 out[32]) {\n    const u8 *bytes = (const u8 *)data;\n    u64 state[4] = {0x6A09E667F3BCC908u, 0xBB67AE8584CAA73Bu,\n                    0x3C6EF372FE94F82Bu, 0xA54FF53A5F1D36F1u};\n    for (size_t i = 0; i < len; i++) {\n        state[i % 4] ^= bytes[i];\n        state[i % 4] = (state[i % 4] << 32) | (state[i % 4] >> 32);\n    }\n    for (int i = 0; i < 32; i++)\n        out[i] = (u8)(state[i/8] >> (8 * (i % 8)));\n}\n\nstatic int crypto_shash_digest(struct shash_desc *desc, const void *data,\n                               size_t len, u8 *out) {\n    if (!desc->tfm) return -ENOENT;\n    if (desc->tfm->dummy == 1) {\n        *((u32 *)out) = simple_crc32c(data, len);\n    } else if (desc->tfm->dummy == 2) {\n        *((u64 *)out) = simple_xxhash64(data, len);\n    } else if (desc->tfm->dummy == 3) {\n        simple_blake2b256(data, len, out);\n    } else {\n        return -EINVAL;\n    }\n    return 0;\n}\n\nstatic struct crypto_shash *crypto_alloc_shash(const char *name, u32 type, u32 mask) {\n    struct crypto_shash *tfm = malloc(sizeof(struct crypto_shash));\n    if (!tfm) return NULL;\n    if (strcmp(name, \"crc32c\") == 0) tfm->dummy = 1;\n    else if (strcmp(name, \"xxhash64\") == 0) tfm->dummy = 2;\n    else if (strcmp(name, \"blake2b-256\") == 0) tfm->dummy = 3;\n    else { free(tfm); return NULL; }\n    return tfm;\n}\n\nstatic int versioned_cs_init(struct versioned_checksum_ctx *ctx,\n                             u8 default_version) {\n    if (!ctx) return -EINVAL;\n    ctx->default_version = default_version;\n    ctx->tfm_crc32c = crypto_alloc_shash(\"crc32c\", 0, 0);\n    if (!ctx->tfm_crc32c) return -ENOMEM;\n    ctx->tfm_xxhash = crypto_alloc_shash(\"xxhash64\", 0, 0);\n    ctx->tfm_blake2b = crypto_alloc_shash(\"blake2b-256\", 0, 0);\n    ctx->lock = 0;\n    return 0;\n}\n\nstatic int versioned_cs_compute(struct versioned_checksum_ctx *ctx,\n                                const void *data, size_t len,\n                                u8 version, struct versioned_checksum *out) {\n    if (!ctx || !data || !out) return -EINVAL;\n    u8 v = version ? version : ctx->default_version;\n    out->version = v;\n    memset(out->reserved, 0, sizeof(out->reserved));\n    SHASH_DESC_ON_STACK(desc, NULL);\n    switch (v) {\n    case CS_VERSION_CRC32C:\n        desc.tfm = ctx->tfm_crc32c;\n        break;\n    case CS_VERSION_XXHASH:\n        if (!ctx->tfm_xxhash) return -ENOENT;\n        desc.tfm = ctx->tfm_xxhash;\n        break;\n    case CS_VERSION_BLAKE2B:\n        if (!ctx->tfm_blake2b) return -ENOENT;\n        desc.tfm = ctx->tfm_blake2b;\n        break;\n    default:\n        return -EINVAL;\n    }\n    return crypto_shash_digest(&desc, data, len, (u8 *)&out->value);\n}\n\nstatic int versioned_cs_verify(struct versioned_checksum_ctx *ctx,\n                               const void *data, size_t len,\n                               const struct versioned_checksum *stored) {\n    if (!ctx || !data || !stored) return -EINVAL;\n    struct versioned_checksum computed;\n    int ret = versioned_cs_compute(ctx, data, len, stored->version, &computed);\n    if (ret) return ret;\n    switch (stored->version) {\n    case CS_VERSION_CRC32C:\n        if (computed.value.crc32c != stored->value.crc32c) return -EBADMSG;\n        break;\n    case CS_VERSION_XXHASH:\n        if (computed.value.xxhash != stored->value.xxhash) return -EBADMSG;\n        break;\n    case CS_VERSION_BLAKE2B:\n        if (memcmp(computed.value.blake2b, stored->value.blake2b, 32) != 0)\n            return -EBADMSG;\n        break;\n    default:\n        return -EINVAL;\n    }\n    return 0;\n}\n\nstatic int versioned_cs_migrate(struct versioned_checksum_ctx *ctx,\n                                const void *data, size_t len,\n                                const struct versioned_checksum *old_cs,\n                                struct versioned_checksum *new_cs) {\n    if (!ctx || !data || !old_cs || !new_cs) return -EINVAL;\n    int ret = versioned_cs_verify(ctx, data, len, old_cs);\n    if (ret) return ret;\n    return versioned_cs_compute(ctx, data, len, 0, new_cs);\n}"
+  },
+  "score": 0.75,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.75,
+    "version_tagging_covered": true,
+    "migration_covered": false,
+    "backward_compat_covered": false,
+    "extensibility_covered": true,
+    "version_keywords_found": [
+      "version",
+      "crc",
+      "xxhash",
+      "blake",
+      "type"
+    ],
+    "migration_keywords_found": [
+      "migrat"
+    ],
+    "backward_keywords_found": [
+      "old"
+    ],
+    "extensibility_keywords_found": [
+      "new"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

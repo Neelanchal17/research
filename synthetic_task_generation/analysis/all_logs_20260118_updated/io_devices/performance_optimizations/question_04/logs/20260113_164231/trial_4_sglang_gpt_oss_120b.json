@@ -1,0 +1,23 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-13T17:22:20.757299",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "io_devices/performance_optimizations/question_04",
+  "input_tokens": 1078,
+  "output_tokens": 1105,
+  "llm_response": {
+    "code": "#include <stddef.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n\n/* Initialize merger with max merge size and max gap tolerance */\nvoid merger_init(struct io_merger *m, int max_merge, int max_gap)\n{\n    if (!m)\n        return;\n    m->max_merge_size = (uint32_t)max_merge;\n    m->max_gap = (uint32_t)max_gap;\n    m->pending_count = 0;\n    m->next_request_id = 0;\n    m->total_submitted = 0;\n    m->total_merged = 0;\n    m->total_merged_size = 0;\n    memset(m->pending, 0, sizeof(m->pending));\n}\n\n/* Submit an I/O request. Returns request ID. */\nint merger_submit(struct io_merger *m, uint64_t offset, uint32_t size, bool is_read)\n{\n    int id;\n    if (!m || size == 0 || m->pending_count >= MAX_PENDING_REQUESTS)\n        return -1;\n\n    id = m->next_request_id++;\n    struct io_request *r = &m->pending[m->pending_count];\n    r->offset = offset;\n    r->size = size;\n    r->is_read = is_read;\n    r->request_id = id;\n\n    m->pending_count++;\n    m->total_submitted++;\n    return id;\n}\n\n/* Helper to compare two requests for sorting */\nstatic int cmp_req(const void *a, const void *b)\n{\n    const struct io_request *ra = (const struct io_request *)a;\n    const struct io_request *rb = (const struct io_request *)b;\n    if (ra->offset < rb->offset)\n        return -1;\n    if (ra->offset > rb->offset)\n        return 1;\n    return 0;\n}\n\n/* Flush pending requests and output merged requests. Returns count of merged. */\nint merger_flush(struct io_merger *m, struct merged_request *output, int max_out)\n{\n    int out_cnt = 0;\n    if (!m || !output || max_out <= 0)\n        return -1;\n\n    if (m->pending_count == 0)\n        return 0;\n\n    /* Sort pending requests by offset */\n    qsort(m->pending, (size_t)m->pending_count, sizeof(struct io_request), cmp_req);\n\n    int i = 0;\n    while (i < m->pending_count && out_cnt < max_out) {\n        struct io_request *first = &m->pending[i];\n        struct merged_request *mr = &output[out_cnt];\n        mr->offset = first->offset;\n        mr->size = first->size;\n        mr->is_read = first->is_read;\n        mr->original_ids[0] = first->request_id;\n        mr->original_count = 1;\n\n        uint64_t merge_end = first->offset + first->size;\n        int j = i + 1;\n        while (j < m->pending_count) {\n            struct io_request *cur = &m->pending[j];\n            uint64_t gap = (cur->offset > merge_end) ? (cur->offset - merge_end) : 0;\n            if (cur->is_read != mr->is_read)\n                break;\n            if (gap > m->max_gap)\n                break;\n            if ((mr->size + gap + cur->size) > m->max_merge_size)\n                break;\n            /* Merge */\n            mr->size += gap + cur->size;\n            mr->original_ids[mr->original_count++] = cur->request_id;\n            merge_end = cur->offset + cur->size;\n            j++;\n        }\n        /* Record stats */\n        m->total_merged++;\n        m->total_merged_size += mr->size;\n        out_cnt++;\n        i = j;\n    }\n\n    /* Reset pending buffer */\n    m->pending_count = 0;\n    return out_cnt;\n}\n\n/* Get merge ratio (original requests / merged requests) */\ndouble merger_get_merge_ratio(struct io_merger *m)\n{\n    if (!m || m->total_merged == 0)\n        return 0.0;\n    return (double)m->total_submitted / (double)m->total_merged;\n}\n\n/* Get average merged request size */\ndouble merger_get_avg_request_size(struct io_merger *m)\n{\n    if (!m || m->total_merged == 0)\n        return 0.0;\n    return (double)m->total_merged_size / (double)m->total_merged;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1 (sequential merge ratio 14.29): PASS\nTest 2 (avg merged size 58514): PASS\nTest 3 (R/W boundary, 2 merged): PASS\nTest 4 (gap tolerance, merged to 1): PASS\nTest 5 (max size limit, 3 merged): PASS\nScore: 5/5\n"
+  },
+  "error": null,
+  "prompt_length": 3944,
+  "total_tokens": 2183
+}

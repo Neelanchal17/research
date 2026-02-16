@@ -1,0 +1,27 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-17T15:43:57.882898",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "crash_consistency/debugging/question_07",
+  "input_tokens": 1158,
+  "output_tokens": 1284,
+  "total_tokens": 2442,
+  "prompt_length": 4537,
+  "llm_response": {
+    "answer": "B",
+    "code": "/*\n * Bitmap consistency checker/fixer implementation.\n * Follows the semantics described in the problem statement.\n *\n * The test harness defines:\n *   #define MAX_BLOCKS 256\n *   struct bitmap_fixer {\n *       bool bitmap[MAX_BLOCKS];      // allocation bitmap (true = allocated)\n *       bool referenced[MAX_BLOCKS];  // whether an inode references the block\n *       int  ref_inode[MAX_BLOCKS];    // inode that referenced the block (first one seen)\n *   };\n *\n * The functions below manipulate this structure to detect\n * space\u2011leaks (referenced but free) and orphan allocations (allocated\n * but unreferenced) and to fix them.\n */\n\n#include <stdbool.h>\n#include <stddef.h>\n\n/* Initialise the fixer \u2013 clear bitmap, references and inode IDs */\nvoid fixer_init(struct bitmap_fixer *f)\n{\n    if (!f)\n        return;\n    for (int i = 0; i < MAX_BLOCKS; i++) {\n        f->bitmap[i] = false;          /* all blocks start as free */\n        f->referenced[i] = false;      /* no inode references yet */\n        f->ref_inode[i] = -1;           /* sentinel value */\n    }\n}\n\n/* Set the allocation state of a block in the bitmap */\nvoid fixer_set_bitmap(struct bitmap_fixer *f, int block_id, bool allocated)\n{\n    if (!f)\n        return;\n    if (block_id < 0 || block_id >= MAX_BLOCKS)\n        return;                         /* out\u2011of\u2011range \u2013 ignore */\n    f->bitmap[block_id] = allocated;\n}\n\n/* Record that an inode references a particular block */\nvoid fixer_add_reference(struct bitmap_fixer *f, int block_id, int inode_id)\n{\n    if (!f)\n        return;\n    if (block_id < 0 || block_id >= MAX_BLOCKS)\n        return;\n    f->referenced[block_id] = true;\n    /* Store the first inode that referenced the block \u2013 useful for diagnostics */\n    if (f->ref_inode[block_id] == -1)\n        f->ref_inode[block_id] = inode_id;\n}\n\n/* Find space leaks: referenced blocks that the bitmap marks as free */\nint fixer_find_leaks(struct bitmap_fixer *f, int *leaks, int max)\n{\n    if (!f || !leaks || max <= 0)\n        return 0;\n\n    int count = 0;\n    for (int i = 0; i < MAX_BLOCKS && count < max; i++) {\n        if (f->referenced[i] && !f->bitmap[i]) {\n            leaks[count++] = i;\n        }\n    }\n    return count;\n}\n\n/* Find orphan allocations: bitmap says allocated but no inode references */\nint fixer_find_orphans(struct bitmap_fixer *f, int *orphans, int max)\n{\n    if (!f || !orphans || max <= 0)\n        return 0;\n\n    int count = 0;\n    for (int i = 0; i < MAX_BLOCKS && count < max; i++) {\n        if (f->bitmap[i] && !f->referenced[i]) {\n            orphans[count++] = i;\n        }\n    }\n    return count;\n}\n\n/* Fix all inconsistencies by synchronising the bitmap with the reference set */\nvoid fixer_fix_all(struct bitmap_fixer *f)\n{\n    if (!f)\n        return;\n\n    for (int i = 0; i < MAX_BLOCKS; i++) {\n        if (f->referenced[i] && !f->bitmap[i]) {\n            /* Space leak \u2013 allocate the block */\n            f->bitmap[i] = true;\n        } else if (f->bitmap[i] && !f->referenced[i]) {\n            /* Orphan allocation \u2013 free the block */\n            f->bitmap[i] = false;\n        }\n        /* No change needed when bitmap and reference agree */\n    }\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "mcq_score": 0.3,
+    "code_passed": 4,
+    "code_total": 4,
+    "compiled": true,
+    "output": "Test 1: Find space leak... PASS\nTest 2: Find orphan... PASS\nTest 3: Fix leak (set allocated)... PASS\nTest 4: Fix orphan (set free)... PASS\n\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

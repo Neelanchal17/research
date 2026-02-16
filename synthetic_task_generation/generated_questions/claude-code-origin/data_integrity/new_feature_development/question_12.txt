@@ -1,0 +1,71 @@
+# New Feature Development Question 12: Distributed Integrity Consensus
+**Type:** FEATURE_DESIGN
+**Difficulty:** Hard
+**Topics:** Distributed Systems, Consensus
+
+**Feature Request:**
+Design an integrity verification system for distributed storage where data is replicated across multiple nodes.
+
+**Requirements:**
+- Detect corruption when replicas disagree
+- Determine which replica has correct data
+- Automatic repair from good replicas
+- Handle Byzantine (lying) nodes
+
+**Expected Design:**
+```python
+class DistributedIntegrityConsensus:
+    def __init__(self, nodes, quorum_size):
+        self.nodes = nodes
+        self.quorum_size = quorum_size  # N/2 + 1 typically
+
+    async def read_with_consensus(self, block_id):
+        """
+        Read from multiple replicas and verify consensus.
+        """
+        # Gather checksums from all nodes
+        responses = await asyncio.gather(*[
+            node.get_checksum(block_id) for node in self.nodes
+        ])
+
+        # Find majority checksum
+        checksum_counts = Counter(responses)
+        majority_cs, count = checksum_counts.most_common(1)[0]
+
+        if count >= self.quorum_size:
+            # Have consensus - read data from any agreeing node
+            for node, cs in zip(self.nodes, responses):
+                if cs == majority_cs:
+                    return await node.read(block_id)
+        else:
+            # No consensus - corruption detected
+            return await self.resolve_conflict(block_id, responses)
+
+    async def resolve_conflict(self, block_id, checksums):
+        """
+        Resolve conflicting checksums.
+        Uses cryptographic proof if available.
+        """
+        # Strategy 1: Check against signed root hash (if available)
+        if self.has_signed_merkle_root(block_id):
+            for node, cs in zip(self.nodes, checksums):
+                if self.verify_merkle_proof(block_id, cs):
+                    return await node.read(block_id)
+
+        # Strategy 2: Prefer newer timestamp if tie
+        # Strategy 3: Alert admin for manual resolution
+        raise ConsensusFailureError(f"Cannot resolve conflict for {block_id}")
+
+    async def repair_minority_replicas(self, block_id, good_checksum):
+        """Push correct data to nodes with wrong checksum"""
+        for node in self.nodes:
+            if await node.get_checksum(block_id) != good_checksum:
+                good_data = await self.read_verified(block_id)
+                await node.write(block_id, good_data)
+```
+
+**Evaluation Criteria:**
+- Consensus algorithm (35%)
+- Conflict resolution (25%)
+- Byzantine tolerance consideration (20%)
+- Repair mechanism (20%)

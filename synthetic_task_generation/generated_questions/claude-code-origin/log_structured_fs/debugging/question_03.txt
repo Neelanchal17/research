@@ -1,0 +1,172 @@
+# Debugging Question 3: Checkpoint Region Not Persisted
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** LFS, Checkpoint Region, Crash Recovery
+**Language:** C
+
+**Context:**
+The checkpoint region must be written to disk for recovery to work. This code updates the in-memory CR but never persists it.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3
+  4  #define CR_ADDR_1 0
+  5  #define CR_ADDR_2 1
+  6
+  7  typedef struct {
+  8      uint32_t timestamp;
+  9      int32_t imap_addr;
+ 10      uint32_t log_end;
+ 11      bool valid;
+ 12  } CheckpointRegion;
+ 13
+ 14  typedef struct {
+ 15      CheckpointRegion cr;
+ 16      int active_cr;  /* 0 or 1 */
+ 17      uint8_t *disk;
+ 18  } LFS;
+ 19
+ 20  void write_to_disk(uint8_t *disk, int addr, void *data, size_t len);
+ 21
+ 22  bool lfs_update_checkpoint(LFS *fs, int32_t imap_addr, uint32_t log_end) {
+ 23      /* Update in-memory checkpoint */
+ 24      fs->cr.timestamp++;
+ 25      fs->cr.imap_addr = imap_addr;
+ 26      fs->cr.log_end = log_end;
+ 27      fs->cr.valid = true;
+ 28
+ 29      /* Alternate between CR locations for atomic update */
+ 30      fs->active_cr = 1 - fs->active_cr;
+ 31
+ 32      /* BUG: Checkpoint not written to disk! */
+ 33      return true;
+ 34  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 32-33 (missing disk write)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 22  bool lfs_update_checkpoint(LFS *fs, int32_t imap_addr, uint32_t log_end) {
+ 23      fs->cr.timestamp++;
+ 24      fs->cr.imap_addr = imap_addr;
+ 25      fs->cr.log_end = log_end;
+ 26      fs->cr.valid = true;
+ 27
+ 28      fs->active_cr = 1 - fs->active_cr;
+ 29      int cr_addr = (fs->active_cr == 0) ? CR_ADDR_1 : CR_ADDR_2;
+ 30
+ 31      /* FIX: Write checkpoint to disk */
+ 32      write_to_disk(fs->disk, cr_addr, &fs->cr, sizeof(fs->cr));
+ 33      return true;
+ 34  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define CR_ADDR_1 0
+#define CR_ADDR_2 512
+#define DISK_SIZE 4096
+
+typedef struct {
+    uint32_t timestamp;
+    int32_t imap_addr;
+    uint32_t log_end;
+    bool valid;
+} CheckpointRegion;
+
+typedef struct {
+    CheckpointRegion cr;
+    int active_cr;
+    uint8_t *disk;
+} LFS;
+
+static uint8_t disk_storage[DISK_SIZE];
+static int write_count = 0;
+
+void write_to_disk(uint8_t *disk, int addr, void *data, size_t len) {
+    memcpy(disk + addr, data, len);
+    write_count++;
+}
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    LFS fs;
+    memset(disk_storage, 0, sizeof(disk_storage));
+    fs.disk = disk_storage;
+    fs.active_cr = 0;
+    memset(&fs.cr, 0, sizeof(fs.cr));
+
+    /* Test 1: Update checkpoint triggers disk write */
+    write_count = 0;
+    lfs_update_checkpoint(&fs, 100, 200);
+    if (write_count > 0) {
+        printf("Test 1 (disk write): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (disk write): FAIL\n");
+    }
+
+    /* Test 2: CR data persisted correctly */
+    CheckpointRegion *cr_on_disk = (CheckpointRegion*)(disk_storage + CR_ADDR_2);
+    if (cr_on_disk->imap_addr == 100 && cr_on_disk->log_end == 200) {
+        printf("Test 2 (data persisted): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (data persisted): FAIL\n");
+    }
+
+    /* Test 3: Second update uses alternate location */
+    lfs_update_checkpoint(&fs, 300, 400);
+    CheckpointRegion *cr1 = (CheckpointRegion*)(disk_storage + CR_ADDR_1);
+    if (cr1->imap_addr == 300 && cr1->log_end == 400) {
+        printf("Test 3 (alternate CR): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (alternate CR): FAIL\n");
+    }
+
+    /* Test 4: Timestamp increments */
+    if (fs.cr.timestamp == 2) {
+        printf("Test 4 (timestamp): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (timestamp): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+    if "32" in line_answer or "33" in line_answer:
+        score += 0.3
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+    return {"score": score}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

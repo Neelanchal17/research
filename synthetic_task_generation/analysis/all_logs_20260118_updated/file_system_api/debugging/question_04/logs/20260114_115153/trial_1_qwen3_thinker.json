@@ -1,0 +1,22 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-14T13:03:49.570034",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "file_system_api/debugging/question_04",
+  "input_tokens": 826,
+  "output_tokens": 456,
+  "total_tokens": 1282,
+  "prompt_length": 2738,
+  "llm_response": {
+    "answer": "The bug is a classic TOCTOU race condition. The code first checks file ownership using `stat()` at line 14, but then opens the same path with `open()` at line 25. Between these two operations (time-of-check and time-of-use), an attacker could replace the file at `path` with a symlink to another file, potentially allowing writing to a file owned by another user. The vulnerable lines are 14-25 where the check and use are separated.\n\nThe fix is to use `openat()` with `O_NOFOLLOW` to prevent symlink swaps, and then use `fstat()` on the opened file descriptor to verify ownership. This ensures the same inode is used for both check and use. We also add `O_PATH` to minimize side effects during the check phase.",
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <unistd.h>\n#include <fcntl.h>\n#include <sys/stat.h>\n\n#define ALLOWED_UID 1000\n\nint write_if_owner(const char *path, const char *data, size_t len) {\n    struct stat st;\n    \n    /* Open the file descriptor without following symlinks */\n    int fd = open(path, O_PATH | O_NOFOLLOW);\n    if (fd < 0) {\n        return -1;\n    }\n\n    /* Check ownership using the same inode */\n    if (fstat(fd, &st) != 0) {\n        close(fd);\n        return -1;\n    }\n\n    if (st.st_uid != ALLOWED_UID) {\n        close(fd);\n        return -2;  /* Not owner */\n    }\n\n    /* Reopen for writing - must close first to avoid permission issues */\n    close(fd);\n    fd = open(path, O_WRONLY | O_NOFOLLOW);\n    if (fd < 0) {\n        return -3;\n    }\n\n    write(fd, data, len);\n    close(fd);\n    return 0;\n}"
+  },
+  "score": 0.3,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.3
+  },
+  "error": null,
+  "error_traceback": null
+}

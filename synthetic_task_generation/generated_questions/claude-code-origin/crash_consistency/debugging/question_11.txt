@@ -1,0 +1,146 @@
+## Task: Transaction Batching Memory Leak
+**Language:** C
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** Journaling, Transaction Batching
+
+**Buggy Code:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdbool.h>
+
+#define MAX_BLOCKS 64
+
+typedef struct {
+    void *data;
+    int block_id;
+} Block;
+
+typedef struct {
+    Block *dirty_blocks[MAX_BLOCKS];
+    int num_dirty;
+    bool committed;
+} GlobalTransaction;
+
+GlobalTransaction *current_txn;
+
+void journal_write_all(Block **blocks, int count);
+void journal_commit(void);
+
+void mark_dirty(Block *block) {
+    // BUG 1: No check if block is already in the list
+    current_txn->dirty_blocks[current_txn->num_dirty++] = block;
+}
+
+void commit_transaction(void) {
+    journal_write_all(current_txn->dirty_blocks, current_txn->num_dirty);
+    journal_commit();
+
+    // BUG 2: Old transaction not freed!
+    current_txn = malloc(sizeof(GlobalTransaction));
+    current_txn->num_dirty = 0;
+}
+```
+
+**Part 1 - LINE_IDENTIFICATION:**
+
+What are the TWO bugs in this transaction batching code?
+A) Duplicate blocks in dirty list and memory leak
+B) Missing mutex lock and buffer overflow
+C) Incorrect commit order and null pointer
+D) Race condition and integer overflow
+
+**Expected Answer:** A
+
+**Part 2 - FIX_IMPLEMENTATION:**
+
+```c
+__STUDENT_CODE__
+```
+
+**Provided Code Structure:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdbool.h>
+
+#define MAX_BLOCKS 64
+
+typedef struct {
+    void *data;
+    int block_id;
+} Block;
+
+typedef struct {
+    Block *dirty_blocks[MAX_BLOCKS];
+    int num_dirty;
+    bool committed;
+} GlobalTransaction;
+
+void txn_init(GlobalTransaction *txn);
+bool txn_mark_dirty(GlobalTransaction *txn, Block *block);
+bool txn_is_block_dirty(GlobalTransaction *txn, int block_id);
+void txn_commit(GlobalTransaction *txn);
+void txn_reset(GlobalTransaction *txn);
+```
+
+**Test Harness:**
+
+```c
+int main() {
+    int passed = 0, total = 4;
+
+    printf("Test 1: Mark block dirty... ");
+    {
+        GlobalTransaction txn;
+        txn_init(&txn);
+        Block b = {NULL, 10};
+        txn_mark_dirty(&txn, &b);
+        if (txn.num_dirty == 1) { printf("PASS\n"); passed++; }
+        else printf("FAIL\n");
+    }
+
+    printf("Test 2: No duplicates... ");
+    {
+        GlobalTransaction txn;
+        txn_init(&txn);
+        Block b = {NULL, 10};
+        txn_mark_dirty(&txn, &b);
+        txn_mark_dirty(&txn, &b);
+        if (txn.num_dirty == 1) { printf("PASS\n"); passed++; }
+        else printf("FAIL (expected 1, got %d)\n", txn.num_dirty);
+    }
+
+    printf("Test 3: Check if dirty... ");
+    {
+        GlobalTransaction txn;
+        txn_init(&txn);
+        Block b = {NULL, 20};
+        txn_mark_dirty(&txn, &b);
+        if (txn_is_block_dirty(&txn, 20)) { printf("PASS\n"); passed++; }
+        else printf("FAIL\n");
+    }
+
+    printf("Test 4: Reset clears list... ");
+    {
+        GlobalTransaction txn;
+        txn_init(&txn);
+        Block b = {NULL, 30};
+        txn_mark_dirty(&txn, &b);
+        txn_reset(&txn);
+        if (txn.num_dirty == 0) { printf("PASS\n"); passed++; }
+        else printf("FAIL\n");
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Answer Derivation:**
+Two bugs: (1) Same block can be added multiple times, wasting space; (2) Old transaction not freed = memory leak.
+
+**Scoring:** Total 4 points, Pass threshold 3/4 (75%)

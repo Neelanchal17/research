@@ -1,0 +1,95 @@
+# Debugging Question 12: Partial Update Checksum Issue
+
+## Background
+Data integrity mechanisms are essential for detecting and preventing silent data corruption in storage systems. The Linux kernel's dm-integrity target maintains checksums for entire blocks. When performing partial block updates, the checksum must be recomputed over the entire modified block, not just the updated portion, to ensure correct verification on subsequent reads.
+
+## Linux Source Files Reference
+- drivers/md/dm-integrity.c - struct device mapper integrity target
+- fs/btrfs/file.c - Btrfs file operations (partial writes)
+- fs/buffer.c - Buffer head operations
+
+## Context
+When writing data smaller than the block size followed by an immediate read, the checksum verification fails. Writing exactly block-sized data works correctly.
+
+
+## Buggy Code
+
+```c
+ 1  #include <stdint.h>
+ 2  #include <stddef.h>
+ 3  #include <string.h>
+ 4  typedef uint8_t u8;
+ 5  typedef uint32_t u32;
+ 6  #define BLOCK_SIZE 4096
+ 7  void update_block_partial(int block_id, int offset, const void *data, size_t len) {
+ 8      char buffer[BLOCK_SIZE];
+ 9      disk_read(block_id, buffer, BLOCK_SIZE);
+10      memcpy(buffer + offset, data, len);
+11      u32 new_checksum = compute_crc32(data, len);
+12      disk_write_with_checksum(block_id, buffer, new_checksum);
+13  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Missing padding logic at lines 10-12
+B) Checksum computed over wrong data at line 11 - should checksum entire buffer, not just the new data portion
+C) Block alignment calculation error at line 10
+D) Read buffer allocation failure at line 8
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define BLOCK_SIZE 512
+
+struct integrity_metadata {
+    u32 checksum;
+    u64 sequence;
+    u32 flags;
+};
+```
+
+**Required functions to implement:**
+- `void generate_metadata(const u8 *data, size_t len, u64 seq, struct integrity_metadata *meta)` - Generate integrity metadata including checksum and sequence number for a data block.
+  @param data: Pointer to the data block to compute checksum over. Must not be NULL.
+  @param len: Length of the data block in bytes.
+  @param seq: Sequence number for ordering and detecting stale data. Stored in meta->sequence.
+  @param meta: Pointer to integrity_metadata structure to populate. Must not be NULL.
+  Computes checksum over data and stores in meta->checksum. (no return value)
+- `bool verify_metadata(const u8 *data, size_t len, const struct integrity_metadata *meta, u64 expected_seq)` - Verify both data integrity and sequence number match expected values.
+  @param data: Pointer to the data block to verify. Must not be NULL.
+  @param len: Length of the data block in bytes.
+  @param meta: Pointer to integrity_metadata containing stored checksum and sequence. Must not be NULL.
+  @param expected_seq: Expected sequence number to verify against meta->sequence.
+  Return: true if computed checksum matches meta->checksum AND meta->sequence equals expected_seq (both data integrity and sequence verified). false if either check fails (corruption or wrong sequence detected).
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

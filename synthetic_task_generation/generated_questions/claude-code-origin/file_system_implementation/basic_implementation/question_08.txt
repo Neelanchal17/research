@@ -1,0 +1,177 @@
+# Basic Implementation Question 8: Indirect Block Pointer Management
+**Type:** UNIT_TEST
+**Difficulty:** Medium
+**Topics:** File System Implementation, Indirect Blocks, File Growth
+**Language:** C
+
+**Task:**
+Implement indirect block pointer management for supporting large files.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define DIRECT_BLOCKS 12
+#define PTRS_PER_BLOCK 128
+#define BLOCK_SIZE 512
+
+struct inode {
+    uint32_t size;
+    uint32_t direct[DIRECT_BLOCKS];
+    uint32_t indirect;
+    uint32_t double_indirect;
+};
+
+struct block_map {
+    uint32_t indirect_block[PTRS_PER_BLOCK];
+    uint32_t double_indirect_block[PTRS_PER_BLOCK];
+    uint32_t second_level[PTRS_PER_BLOCK][PTRS_PER_BLOCK];
+};
+
+void inode_init(struct inode *inode);
+int get_block_ptr(struct inode *inode, struct block_map *map, int logical_block);
+int set_block_ptr(struct inode *inode, struct block_map *map, int logical_block, uint32_t physical_block);
+int max_file_blocks(void);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define DIRECT_BLOCKS 12
+#define PTRS_PER_BLOCK 128
+#define BLOCK_SIZE 512
+
+struct inode {
+    uint32_t size;
+    uint32_t direct[DIRECT_BLOCKS];
+    uint32_t indirect;
+    uint32_t double_indirect;
+};
+
+struct block_map {
+    uint32_t indirect_block[PTRS_PER_BLOCK];
+    uint32_t double_indirect_block[PTRS_PER_BLOCK];
+    uint32_t second_level[PTRS_PER_BLOCK][PTRS_PER_BLOCK];
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct inode inode;
+    struct block_map map;
+    int passed = 0;
+
+    memset(&map, 0, sizeof(map));
+    inode_init(&inode);
+
+    /* Test direct blocks */
+    set_block_ptr(&inode, &map, 0, 100);
+    set_block_ptr(&inode, &map, 5, 105);
+    if (get_block_ptr(&inode, &map, 0) == 100 &&
+        get_block_ptr(&inode, &map, 5) == 105) {
+        printf("Test 1 (direct): PASS\n"); passed++;
+    } else { printf("Test 1 (direct): FAIL\n"); }
+
+    /* Test indirect block */
+    inode.indirect = 1;  /* Mark as allocated */
+    set_block_ptr(&inode, &map, 12, 200);  /* First indirect */
+    set_block_ptr(&inode, &map, 50, 250);  /* Middle indirect */
+    if (get_block_ptr(&inode, &map, 12) == 200 &&
+        get_block_ptr(&inode, &map, 50) == 250) {
+        printf("Test 2 (indirect): PASS\n"); passed++;
+    } else { printf("Test 2 (indirect): FAIL\n"); }
+
+    /* Test double indirect */
+    inode.double_indirect = 1;
+    set_block_ptr(&inode, &map, DIRECT_BLOCKS + PTRS_PER_BLOCK, 300);
+    if (get_block_ptr(&inode, &map, DIRECT_BLOCKS + PTRS_PER_BLOCK) == 300) {
+        printf("Test 3 (double indirect): PASS\n"); passed++;
+    } else { printf("Test 3 (double indirect): FAIL\n"); }
+
+    /* Test max blocks calculation */
+    int max_blocks = max_file_blocks();
+    int expected = DIRECT_BLOCKS + PTRS_PER_BLOCK + PTRS_PER_BLOCK * PTRS_PER_BLOCK;
+    if (max_blocks == expected) {
+        printf("Test 4 (max blocks %d): PASS\n", max_blocks); passed++;
+    } else { printf("Test 4 (max blocks %d != %d): FAIL\n", max_blocks, expected); }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void inode_init(struct inode *inode) {
+    memset(inode, 0, sizeof(struct inode));
+}
+
+int get_block_ptr(struct inode *inode, struct block_map *map, int logical_block) {
+    if (logical_block < 0) return -1;
+
+    /* Direct blocks */
+    if (logical_block < DIRECT_BLOCKS) {
+        return inode->direct[logical_block];
+    }
+
+    /* Single indirect */
+    int indirect_idx = logical_block - DIRECT_BLOCKS;
+    if (indirect_idx < PTRS_PER_BLOCK) {
+        if (inode->indirect == 0) return 0;
+        return map->indirect_block[indirect_idx];
+    }
+
+    /* Double indirect */
+    int double_idx = indirect_idx - PTRS_PER_BLOCK;
+    if (double_idx < PTRS_PER_BLOCK * PTRS_PER_BLOCK) {
+        if (inode->double_indirect == 0) return 0;
+        int first_level = double_idx / PTRS_PER_BLOCK;
+        int second_level = double_idx % PTRS_PER_BLOCK;
+        return map->second_level[first_level][second_level];
+    }
+
+    return -1;  /* Beyond max file size */
+}
+
+int set_block_ptr(struct inode *inode, struct block_map *map, int logical_block, uint32_t physical_block) {
+    if (logical_block < 0) return -1;
+
+    /* Direct blocks */
+    if (logical_block < DIRECT_BLOCKS) {
+        inode->direct[logical_block] = physical_block;
+        return 0;
+    }
+
+    /* Single indirect */
+    int indirect_idx = logical_block - DIRECT_BLOCKS;
+    if (indirect_idx < PTRS_PER_BLOCK) {
+        map->indirect_block[indirect_idx] = physical_block;
+        return 0;
+    }
+
+    /* Double indirect */
+    int double_idx = indirect_idx - PTRS_PER_BLOCK;
+    if (double_idx < PTRS_PER_BLOCK * PTRS_PER_BLOCK) {
+        int first_level = double_idx / PTRS_PER_BLOCK;
+        int second_level = double_idx % PTRS_PER_BLOCK;
+        map->second_level[first_level][second_level] = physical_block;
+        return 0;
+    }
+
+    return -1;
+}
+
+int max_file_blocks(void) {
+    return DIRECT_BLOCKS + PTRS_PER_BLOCK + PTRS_PER_BLOCK * PTRS_PER_BLOCK;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 4 points

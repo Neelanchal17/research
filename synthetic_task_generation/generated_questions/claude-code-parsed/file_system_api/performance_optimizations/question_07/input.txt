@@ -1,0 +1,140 @@
+# Performance Optimizations Question 7: File Descriptor Pooling (Linux VFS Compatible)
+
+## Background
+Opening and closing files has significant overhead due to syscall costs and internal kernel operations (allocating `struct file`, path lookup, inode access). The kernel tracks open files through `struct files_struct` in `include/linux/fdtable.h`. Pooling file descriptors avoids repeated open/close cycles by keeping frequently-accessed files open and tracking their reference counts. This pattern is similar to how database connection pooling works. The kernel's own file management uses reference counting via `get_file()` and `fput()` in `fs/file.c`.
+
+## Linux Source Files Reference
+- `fs/file.c` - File descriptor management (alloc_fd, __close_fd, fget, fput)
+- `fs/file_table.c` - System-wide file table (alloc_empty_file, fput)
+- `include/linux/fdtable.h` - struct files_struct
+- `fs/open.c` - File opening (do_sys_open, do_filp_open)
+
+## Task
+Implement a file descriptor pool that reuses open file descriptors to reduce syscall overhead.
+
+## Required Implementation
+
+You must implement the following functions using Linux kernel-compatible types:
+
+```c
+#include <linux/types.h>
+
+#define MAX_POOL_SIZE 32
+
+/* Pooled file descriptor entry */
+struct fd_entry {
+    char path[256];
+    int fd;
+    u32 ref_count;
+    bool valid;
+    u64 last_use;          /* Timestamp for LRU eviction */
+};
+
+/* File descriptor pool - similar to connection pooling */
+struct fd_pool {
+    struct fd_entry entries[MAX_POOL_SIZE];
+    u32 count;
+    u32 opens;             /* Actual open() syscalls */
+    u32 closes;            /* Actual close() syscalls */
+    u32 hits;              /* Cache hits */
+};
+
+/**
+ * Initializes the file descriptor pool to an empty state.
+ * @param pool Pointer to the fd_pool structure to initialize (must not be NULL)
+ */
+void fdp_init(struct fd_pool *pool);
+
+/**
+ * Opens a file, returning a cached file descriptor if available.
+ * @param pool Pointer to the fd_pool (must not be NULL)
+ * @param path Path to the file to open (must not be NULL)
+ * @param flags Open flags (O_RDONLY, O_WRONLY, O_RDWR)
+ * @return File descriptor on success, -1 on error
+ */
+int fdp_open(struct fd_pool *pool, const char *path, int flags);
+
+/**
+ * Closes a file by returning it to the pool instead of actually closing.
+ * @param pool Pointer to the fd_pool (must not be NULL)
+ * @param fd File descriptor to return to the pool
+ */
+void fdp_close(struct fd_pool *pool, int fd);
+
+/**
+ * Returns the number of currently open files in the pool.
+ * @param pool Pointer to the fd_pool (must not be NULL)
+ * @return Number of open files
+ */
+u32 fdp_get_open_count(struct fd_pool *pool);
+
+/**
+ * Calculates the cache hit rate (hits / total opens).
+ * @param pool Pointer to the fd_pool (must not be NULL)
+ * @return Hit rate as a value between 0.0 and 1.0
+ */
+float fdp_hit_rate(struct fd_pool *pool);
+```
+
+
+## Provided Code (do not redefine)
+
+The test harness pre-defines the following types, constants, and structures. Do not redefine them in your solution:
+
+```c
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define MAX_POOL_SIZE 32
+
+struct fd_entry {
+    char path[256];
+    int fd;
+    int ref_count;
+    int valid;
+    uint64_t last_use;
+};
+
+struct fd_pool {
+    struct fd_entry entries[MAX_POOL_SIZE];
+    int count;
+    int opens;
+    int closes;
+    int hits;
+};
+```
+
+## Performance Requirements
+
+Your implementation will be tested for both correctness and performance:
+- **Correctness tests (4 tests, ~67% of score)**: First open, FD reuse, pooling, hit rate tracking
+- **Performance tests (2 tests, ~33% of score)**:
+  - Single file pooling: 100,000 open/close cycles
+  - Multi-file pooling: 50,000 operations on 20 rotating files
+
+**Performance Scoring (Relative to Reference Implementation):**
+Performance is measured relative to a reference implementation, not against fixed time thresholds. This ensures consistent scoring across different machines.
+- Your time <= 1.5x reference time: Full credit (100%)
+- Your time <= 2.0x reference time: Good credit (75%)
+- Your time <= 3.0x reference time: Partial credit (50%)
+- Your time > 3.0x reference time: No credit (0%)
+
+Efficient implementations should use linear search through the pool for matching and maintain entries for reuse.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

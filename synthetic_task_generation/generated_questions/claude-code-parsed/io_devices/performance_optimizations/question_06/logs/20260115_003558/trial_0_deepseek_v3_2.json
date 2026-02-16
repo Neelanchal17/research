@@ -1,0 +1,25 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T02:20:16.641684",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_003558",
+  "question_path": "io_devices/performance_optimizations/question_06",
+  "input_tokens": 1087,
+  "output_tokens": 7763,
+  "total_tokens": 8850,
+  "prompt_length": 4436,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdbool.h>\n#include <stdlib.h>\n#include <string.h>\n\nvoid scheduler_init(struct mixed_scheduler *s) {\n    memset(s, 0, sizeof(struct mixed_scheduler));\n    s->latency_head = 0;\n    s->latency_tail = 0;\n    s->latency_count = 0;\n    s->throughput_head = 0;\n    s->throughput_tail = 0;\n    s->throughput_count = 0;\n    s->request_count = 0;\n    s->completed_count = 0;\n    s->current_time_us = 0;\n    s->latency_p50_us = 0;\n    s->latency_p99_us = 0;\n    s->latency_max_us = 0;\n}\n\nint scheduler_submit(struct mixed_scheduler *s, int request_id, int priority, int deadline_us) {\n    if (request_id < 0 || request_id >= MAX_REQUESTS || s->request_count >= MAX_REQUESTS) {\n        return -1;\n    }\n    \n    struct io_request_info *req = &s->requests[request_id];\n    req->request_id = request_id;\n    req->priority = priority;\n    req->deadline_us = deadline_us;\n    req->submit_time_us = s->current_time_us;\n    req->completed = false;\n    \n    if (priority == PRIORITY_LATENCY) {\n        if (s->latency_count >= MAX_REQUESTS) {\n            return -1;\n        }\n        s->latency_queue[s->latency_tail] = request_id;\n        s->latency_tail = (s->latency_tail + 1) % MAX_REQUESTS;\n        s->latency_count++;\n    } else {\n        if (s->throughput_count >= MAX_REQUESTS) {\n            return -1;\n        }\n        s->throughput_queue[s->throughput_tail] = request_id;\n        s->throughput_tail = (s->throughput_tail + 1) % MAX_REQUESTS;\n        s->throughput_count++;\n    }\n    \n    s->request_count++;\n    return 0;\n}\n\nint scheduler_get_next(struct mixed_scheduler *s) {\n    int next_request = -1;\n    \n    static int throughput_counter = 0;\n    const int LATENCY_BATCH = 8;\n    \n    if (s->latency_count > 0 && (s->throughput_count == 0 || throughput_counter < LATENCY_BATCH)) {\n        next_request = s->latency_queue[s->latency_head];\n        s->latency_head = (s->latency_head + 1) % MAX_REQUESTS;\n        s->latency_count--;\n        throughput_counter++;\n    } else if (s->throughput_count > 0) {\n        next_request = s->throughput_queue[s->throughput_head];\n        s->throughput_head = (s->throughput_head + 1) % MAX_REQUESTS;\n        s->throughput_count--;\n        throughput_counter = 0;\n    }\n    \n    return next_request;\n}\n\nvoid scheduler_complete(struct mixed_scheduler *s, int req) {\n    if (req < 0 || req >= MAX_REQUESTS || s->requests[req].completed) {\n        return;\n    }\n    \n    struct io_request_info *request = &s->requests[req];\n    request->complete_time_us = s->current_time_us;\n    request->completed = true;\n    s->completed_count++;\n    \n    if (request->priority == PRIORITY_LATENCY) {\n        uint64_t latency = request->complete_time_us - request->submit_time_us;\n        \n        if (latency > s->latency_max_us) {\n            s->latency_max_us = latency;\n        }\n        \n        static uint64_t latency_samples[MAX_REQUESTS];\n        static int sample_count = 0;\n        \n        latency_samples[sample_count++] = latency;\n        \n        if (sample_count >= MAX_REQUESTS) {\n            for (int i = 0; i < sample_count - 1; i++) {\n                for (int j = i + 1; j < sample_count; j++) {\n                    if (latency_samples[i] > latency_samples[j]) {\n                        uint64_t temp = latency_samples[i];\n                        latency_samples[i] = latency_samples[j];\n                        latency_samples[j] = temp;\n                    }\n                }\n            }\n            \n            int p50_idx = sample_count * 50 / 100;\n            int p99_idx = sample_count * 99 / 100;\n            \n            s->latency_p50_us = latency_samples[p50_idx];\n            s->latency_p99_us = latency_samples[p99_idx];\n            \n            sample_count = 0;\n        }\n    }\n}\n\nvoid scheduler_get_latency_stats(struct mixed_scheduler *s, uint64_t *p50, uint64_t *p99, uint64_t *max) {\n    *p50 = s->latency_p50_us;\n    *p99 = s->latency_p99_us;\n    *max = s->latency_max_us;\n}\n\ndouble scheduler_get_throughput(struct mixed_scheduler *s) {\n    if (s->current_time_us == 0) {\n        return 0.0;\n    }\n    return (double)s->completed_count / (double)s->current_time_us;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1 (P99 latency 0 us): PASS\nTest 2 (throughput 0.10): PASS\nTest 3 (all 1000 completed): PASS\nTest 4 (priority ordering): PASS\nTest 5 (no starvation): PASS\nScore: 5/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,25 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T15:14:35.385064",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "raid/basic_implementation/question_05",
+  "input_tokens": 1208,
+  "output_tokens": 1645,
+  "total_tokens": 2853,
+  "prompt_length": 4867,
+  "llm_response": {
+    "code": "/*\n * Cached RAID write-back implementation\n * Assumes the structs CacheEntry and CachedRAID are defined elsewhere as described.\n */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Count the number of dirty (unflushed) entries in the cache */\nint cache_dirty_count(CachedRAID *array)\n{\n    int count = 0;\n    if (!array)\n        return 0;\n    for (int i = 0; i < array->cache_count; ++i) {\n        if (array->cache[i].dirty)\n            ++count;\n    }\n    return count;\n}\n\n/* Flush all dirty cache entries to disk and mark them as clean */\nvoid cache_flush(CachedRAID *array)\n{\n    if (!array)\n        return;\n    for (int i = 0; i < array->cache_count; ++i) {\n        CacheEntry *e = &array->cache[i];\n        if (e->dirty) {\n            if (e->stripe >= 0 && e->stripe < NUM_STRIPES &&\n                e->disk >= 0 && e->disk < NUM_DISKS) {\n                memcpy(array->disks[e->disk][e->stripe], e->data, BLOCK_SIZE);\n            }\n            e->dirty = false;\n        }\n    }\n    array->flushes++;\n}\n\n/* Initialize the cached RAID array with the specified maximum cache size */\nvoid cache_init(CachedRAID *array, int max_cache_size)\n{\n    if (!array)\n        return;\n    if (max_cache_size < 1)\n        max_cache_size = 1;\n    if (max_cache_size > MAX_CACHE_ENTRIES)\n        max_cache_size = MAX_CACHE_ENTRIES;\n\n    memset(array, 0, sizeof(*array));\n    array->max_cache_size = max_cache_size;\n    array->cache_count = 0;\n    /* Mark all cache entries as unused */\n    for (int i = 0; i < MAX_CACHE_ENTRIES; ++i) {\n        array->cache[i].stripe = -1;\n        array->cache[i].disk = -1;\n        array->cache[i].dirty = false;\n        array->cache[i].age = 0;\n        memset(array->cache[i].data, 0, BLOCK_SIZE);\n    }\n    /* Disks are zero\u2011initialised by the memset above */\n}\n\n/* Read data from the specified location, using cache if available */\nvoid cache_read(CachedRAID *array, int stripe, int disk, uint8_t *output)\n{\n    if (!array || !output)\n        return;\n    /* Search cache */\n    for (int i = 0; i < array->cache_count; ++i) {\n        CacheEntry *e = &array->cache[i];\n        if (e->stripe == stripe && e->disk == disk) {\n            memcpy(output, e->data, BLOCK_SIZE);\n            array->cache_hits++;\n            e->age = 0; /* reset age on use */\n            return;\n        }\n    }\n    /* Not in cache \u2013 read directly from disk storage */\n    if (stripe >= 0 && stripe < NUM_STRIPES &&\n        disk >= 0 && disk < NUM_DISKS) {\n        memcpy(output, array->disks[disk][stripe], BLOCK_SIZE);\n    }\n}\n\n/* Write data to the cache for the specified location */\nvoid cache_write(CachedRAID *array, int stripe, int disk, uint8_t *data)\n{\n    if (!array || !data)\n        return;\n    array->total_writes++;\n\n    /* Search for existing cache entry */\n    for (int i = 0; i < array->cache_count; ++i) {\n        CacheEntry *e = &array->cache[i];\n        if (e->stripe == stripe && e->disk == disk) {\n            memcpy(e->data, data, BLOCK_SIZE);\n            e->dirty = true;\n            e->age = 0;\n            array->cache_hits++;\n            return;\n        }\n    }\n\n    /* No existing entry \u2013 need to add a new one */\n    if (array->cache_count >= array->max_cache_size) {\n        /* Simple eviction policy: flush everything and reset cache */\n        cache_flush(array);\n        array->cache_count = 0;\n    }\n\n    /* Add the new entry */\n    CacheEntry *e = &array->cache[array->cache_count];\n    e->stripe = stripe;\n    e->disk = disk;\n    memcpy(e->data, data, BLOCK_SIZE);\n    e->dirty = true;\n    e->age = 0;\n    array->cache_count++;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 4,
+    "total": 4,
+    "compiled": true,
+    "output": "Test 1 (write to cache): PASS\nTest 2 (read from cache): PASS\nTest 3 (flush to disk): PASS\nTest 4 (cache eviction): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

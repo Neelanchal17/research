@@ -1,0 +1,38 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-17T06:57:22.763480",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "file_system_api/performance_optimizations/question_11",
+  "input_tokens": 1352,
+  "output_tokens": 4780,
+  "total_tokens": 6132,
+  "prompt_length": 5335,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <sys/mman.h>\n#include <unistd.h>\n\n#define min(a, b) ((a) < (b) ? (a) : (b))\n\nvoid mm_init(struct mmap_manager *mm, int fd, u64 file_size) {\n    if (!mm) return;\n    mm->fd = fd;\n    mm->file_size = file_size;\n    mm->region_count = 0;\n    mm->map_calls = 0;\n    mm->unmap_calls = 0;\n    mm->hits = 0;\n    for (int i = 0; i < MAX_REGIONS; i++) {\n        mm->regions[i].valid = 0;\n        mm->regions[i].access_count = 0;\n    }\n}\n\nstatic int find_region(struct mmap_manager *mm, u64 offset) {\n    for (int i = 0; i < MAX_REGIONS; i++) {\n        struct mapped_region *r = &mm->regions[i];\n        if (r->valid && r->file_offset == offset) {\n            return i;\n        }\n    }\n    return -1;\n}\n\nstatic int evict_region(struct mmap_manager *mm) {\n    int lru_index = -1;\n    u32 min_access = UINT32_MAX;\n    for (int i = 0; i < MAX_REGIONS; i++) {\n        struct mapped_region *r = &mm->regions[i];\n        if (r->valid && r->access_count < min_access) {\n            min_access = r->access_count;\n            lru_index = i;\n        }\n    }\n    if (lru_index >= 0) {\n        struct mapped_region *r = &mm->regions[lru_index];\n        if (r->addr != MAP_FAILED && r->addr) {\n            munmap(r->addr, r->size);\n            mm->unmap_calls++;\n        }\n        r->valid = 0;\n        mm->region_count--;\n    }\n    return lru_index;\n}\n\nvoid* mm_access(struct mmap_manager *mm, u64 offset, size_t size) {\n    if (!mm || offset + size > mm->file_size) {\n        errno = ERANGE;\n        return NULL;\n    }\n    u64 region_offset = (offset / REGION_SIZE) * REGION_SIZE;\n    int index = find_region(mm, region_offset);\n    if (index >= 0) {\n        mm->hits++;\n        mm->regions[index].access_count++;\n        return (char*)mm->regions[index].addr + (offset - region_offset);\n    }\n    int target_index = -1;\n    for (int i = 0; i < MAX_REGIONS; i++) {\n        if (!mm->regions[i].valid) {\n            target_index = i;\n            break;\n        }\n    }\n    if (target_index < 0) {\n        target_index = evict_region(mm);\n        if (target_index < 0) {\n            errno = ENOMEM;\n            return NULL;\n        }\n    }\n    size_t map_size = min(REGION_SIZE, mm->file_size - region_offset);\n    void *addr = mmap(NULL, map_size, PROT_READ, MAP_SHARED, mm->fd, region_offset);\n    if (addr == MAP_FAILED) {\n        return NULL;\n    }\n    mm->map_calls++;\n    mm->regions[target_index].file_offset = region_offset;\n    mm->regions[target_index].addr = addr;\n    mm->regions[target_index].size = map_size;\n    mm->regions[target_index].valid = 1;\n    mm->regions[target_index].access_count = 1;\n    mm->region_count++;\n    return (char*)addr + (offset - region_offset);\n}\n\nvoid mm_release(struct mmap_manager *mm, u64 offset) {\n    if (!mm) return;\n    u64 region_offset = (offset / REGION_SIZE) * REGION_SIZE;\n    int index = find_region(mm, region_offset);\n    if (index >= 0) {\n        struct mapped_region *r = &mm->regions[index];\n        if (r->addr != MAP_FAILED && r->addr) {\n            munmap(r->addr, r->size);\n            mm->unmap_calls++;\n        }\n        r->valid = 0;\n        mm->region_count--;\n    }\n}\n\nvoid mm_flush(struct mmap_manager *mm) {\n    if (!mm) return;\n    for (int i = 0; i < MAX_REGIONS; i++) {\n        struct mapped_region *r = &mm->regions[i];\n        if (r->valid) {\n            if (r->addr != MAP_FAILED && r->addr) {\n                munmap(r->addr, r->size);\n                mm->unmap_calls++;\n            }\n            r->valid = 0;\n        }\n    }\n    mm->region_count = 0;\n}\n\nfloat mm_hit_rate(struct mmap_manager *mm) {\n    if (!mm || (mm->hits + mm->map_calls) == 0) return 0.0f;\n    return (float)mm->hits / (float)(mm->hits + mm->map_calls);\n}"
+  },
+  "score": 0.6499999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6499999999999999,
+    "compiled": true,
+    "tests_passed": 2,
+    "tests_total": 4,
+    "passed_tests": [
+      "cached region",
+      "LRU eviction"
+    ],
+    "failed_tests": [
+      "first access",
+      "hit rate 0.00"
+    ],
+    "correctness_score": 0.5,
+    "performance_score": 1.0,
+    "student_time": 19.425835,
+    "reference_time": 18.617211,
+    "performance_ratio": 1.0434342179395184,
+    "output": "Test 1 (first access): FAIL\nTest 2 (cached region): PASS\nTest 3 (LRU eviction): PASS\nTest 4 (hit rate 0.00): FAIL\nScore: 2/4\nPERF_TIME: 19.425835\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

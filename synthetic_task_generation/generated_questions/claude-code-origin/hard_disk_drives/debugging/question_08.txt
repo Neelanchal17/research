@@ -1,0 +1,146 @@
+# Debugging Question 8: Request Timeout Race Condition
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** Hard Disk Drive, Concurrency, TOCTOU
+**Language:** C
+
+**Context:**
+This timeout manager has a TOCTOU race condition where requests may complete between checking and processing.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <time.h>
+  3  #define MAX_REQ 256
+  4
+  5  typedef struct {
+  6      int track;
+  7      double timeout_ms;
+  8      double submit_time;
+  9      int completed;
+ 10  } request_t;
+ 11
+ 12  typedef struct {
+ 13      request_t requests[MAX_REQ];
+ 14      int count;
+ 15  } timeout_mgr_t;
+ 16
+ 17  void complete_request(timeout_mgr_t *m, int idx) {
+ 18      if (idx >= 0 && idx < m->count) {
+ 19          m->requests[idx].completed = 1;
+ 20          for (int i = idx; i < m->count - 1; i++)
+ 21              m->requests[i] = m->requests[i + 1];
+ 22          m->count--;  /* BUG: modifying while others iterate */
+ 23      }
+ 24  }
+ 25
+ 26  int check_timeouts(timeout_mgr_t *m, double current_time, int *timed_out) {
+ 27      int num_timed_out = 0;
+ 28      for (int i = 0; i < m->count; i++) {
+ 29          if (!m->requests[i].completed) {  /* BUG: TOCTOU */
+ 30              double elapsed = current_time - m->requests[i].submit_time;
+ 31              if (elapsed > m->requests[i].timeout_ms) {
+ 32                  timed_out[num_timed_out++] = i;
+ 33              }
+ 34          }
+ 35      }
+ 36      return num_timed_out;
+ 37  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 22 and 29 (TOCTOU and concurrent modification)
+
+**Question 2:** Provide the corrected code.
+
+**Expected Fix:**
+```c
+#include <pthread.h>
+typedef struct {
+    request_t requests[MAX_REQ];
+    int count;
+    pthread_mutex_t lock;
+} timeout_mgr_t;
+
+void complete_request(timeout_mgr_t *m, int idx) {
+    pthread_mutex_lock(&m->lock);
+    if (idx >= 0 && idx < m->count) {
+        m->requests[idx].completed = 1;
+        for (int i = idx; i < m->count - 1; i++)
+            m->requests[i] = m->requests[i + 1];
+        m->count--;
+    }
+    pthread_mutex_unlock(&m->lock);
+}
+
+int check_timeouts(timeout_mgr_t *m, double current_time, int *timed_out) {
+    pthread_mutex_lock(&m->lock);
+    int num_timed_out = 0;
+    for (int i = 0; i < m->count; i++) {
+        if (!m->requests[i].completed) {
+            double elapsed = current_time - m->requests[i].submit_time;
+            if (elapsed > m->requests[i].timeout_ms) {
+                timed_out[num_timed_out++] = i;
+            }
+        }
+    }
+    pthread_mutex_unlock(&m->lock);
+    return num_timed_out;
+}
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <pthread.h>
+#define MAX_REQ 256
+typedef struct { int track; double timeout_ms; double submit_time; int completed; } request_t;
+typedef struct { request_t requests[MAX_REQ]; int count; pthread_mutex_t lock; } timeout_mgr_t;
+void init_mgr(timeout_mgr_t *m) { m->count = 0; pthread_mutex_init(&m->lock, NULL); }
+void add_req(timeout_mgr_t *m, int t, double timeout, double submit) {
+    if (m->count < MAX_REQ) {
+        m->requests[m->count].track = t;
+        m->requests[m->count].timeout_ms = timeout;
+        m->requests[m->count].submit_time = submit;
+        m->requests[m->count].completed = 0;
+        m->count++;
+    }
+}
+__STUDENT_CODE__
+int main() {
+    timeout_mgr_t m; init_mgr(&m); int passed = 0; int timed_out[MAX_REQ];
+    add_req(&m, 100, 10.0, 0.0);
+    add_req(&m, 200, 20.0, 5.0);
+    int n = check_timeouts(&m, 15.0, timed_out);
+    if (n == 1 && timed_out[0] == 0) { printf("Test 1 PASS
+"); passed++; } else { printf("Test 1 FAIL n=%d
+", n); }
+    complete_request(&m, 0);
+    if (m.count == 1) { printf("Test 2 PASS
+"); passed++; } else { printf("Test 2 FAIL count=%d
+", m.count); }
+    n = check_timeouts(&m, 30.0, timed_out);
+    if (n == 1) { printf("Test 3 PASS
+"); passed++; } else { printf("Test 3 FAIL n=%d
+", n); }
+    printf("Score: %d/3
+", passed);
+    return passed == 3 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+    if "22" in line_answer or "29" in line_answer: score += 0.3
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success: score += 0.2; score += 0.5 * (result.passed / result.total)
+    return {"score": score}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

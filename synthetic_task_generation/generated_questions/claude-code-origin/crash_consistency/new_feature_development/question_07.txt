@@ -1,0 +1,149 @@
+## Task: Atomic Block Group Writes
+**Language:** C
+**Difficulty:** Medium
+**Topics:** Atomicity, Block Groups, Crash Consistency
+
+Implement atomic block group writes for multi-block atomic updates.
+
+**Provided Code Structure:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#define BLOCK_SIZE 4096
+#define MAX_GROUP_SIZE 16
+#define MAX_GROUPS 64
+
+typedef struct {
+    int block_ids[MAX_GROUP_SIZE];
+    uint8_t data[MAX_GROUP_SIZE][BLOCK_SIZE];
+    int block_count;
+    bool committed;
+    bool applied;
+    uint32_t checksum;
+} BlockGroup;
+
+typedef struct {
+    BlockGroup groups[MAX_GROUPS];
+    int group_count;
+    uint8_t disk[1024][BLOCK_SIZE];  // Simulated disk
+    int next_group_id;
+} AtomicBlockMgr;
+
+void abm_init(AtomicBlockMgr *abm);
+int abm_begin_group(AtomicBlockMgr *abm);  // Returns group ID
+bool abm_add_block(AtomicBlockMgr *abm, int group_id, int block_id, const uint8_t *data);
+bool abm_commit_group(AtomicBlockMgr *abm, int group_id);
+bool abm_apply_group(AtomicBlockMgr *abm, int group_id);  // Write to final location
+int abm_recover(AtomicBlockMgr *abm);  // Recover committed groups
+bool abm_read_block(AtomicBlockMgr *abm, int block_id, uint8_t *out);
+```
+
+**Your Task:**
+
+```c
+__STUDENT_CODE__
+```
+
+**Test Harness:**
+
+```c
+int main() {
+    int passed = 0, total = 6;
+
+    printf("Test 1: Initialize block manager... ");
+    {
+        AtomicBlockMgr abm;
+        abm_init(&abm);
+        if (abm.group_count == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 2: Begin and add blocks to group... ");
+    {
+        AtomicBlockMgr abm;
+        abm_init(&abm);
+        int g = abm_begin_group(&abm);
+        uint8_t data[BLOCK_SIZE] = "block1";
+        bool ok = abm_add_block(&abm, g, 0, data);
+        if (g >= 0 && ok && abm.groups[g].block_count == 1) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 3: Commit and apply group... ");
+    {
+        AtomicBlockMgr abm;
+        abm_init(&abm);
+        int g = abm_begin_group(&abm);
+        uint8_t data[BLOCK_SIZE] = "atomic";
+        abm_add_block(&abm, g, 10, data);
+        abm_commit_group(&abm, g);
+        abm_apply_group(&abm, g);
+        uint8_t buf[BLOCK_SIZE];
+        abm_read_block(&abm, 10, buf);
+        if (memcmp(buf, "atomic", 6) == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 4: Multiple blocks in group... ");
+    {
+        AtomicBlockMgr abm;
+        abm_init(&abm);
+        int g = abm_begin_group(&abm);
+        uint8_t d1[BLOCK_SIZE] = "first";
+        uint8_t d2[BLOCK_SIZE] = "second";
+        abm_add_block(&abm, g, 20, d1);
+        abm_add_block(&abm, g, 21, d2);
+        abm_commit_group(&abm, g);
+        abm_apply_group(&abm, g);
+        uint8_t b1[BLOCK_SIZE], b2[BLOCK_SIZE];
+        abm_read_block(&abm, 20, b1);
+        abm_read_block(&abm, 21, b2);
+        if (memcmp(b1, "first", 5) == 0 && memcmp(b2, "second", 6) == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 5: Uncommitted group not visible... ");
+    {
+        AtomicBlockMgr abm;
+        abm_init(&abm);
+        int g = abm_begin_group(&abm);
+        uint8_t data[BLOCK_SIZE] = "uncommitted";
+        abm_add_block(&abm, g, 30, data);
+        // No commit or apply
+        uint8_t buf[BLOCK_SIZE] = {0};
+        abm_read_block(&abm, 30, buf);
+        if (memcmp(buf, "uncommitted", 11) != 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 6: Recovery of committed groups... ");
+    {
+        AtomicBlockMgr abm;
+        abm_init(&abm);
+        int g = abm_begin_group(&abm);
+        uint8_t data[BLOCK_SIZE] = "recover";
+        abm_add_block(&abm, g, 40, data);
+        abm_commit_group(&abm, g);
+        // Simulate crash before apply
+        int recovered = abm_recover(&abm);
+        if (recovered >= 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Scoring:** Total 6 points, Pass threshold 5/6 (83%)

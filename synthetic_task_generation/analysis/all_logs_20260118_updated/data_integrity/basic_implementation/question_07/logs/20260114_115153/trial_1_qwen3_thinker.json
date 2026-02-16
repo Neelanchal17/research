@@ -1,0 +1,42 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-14T12:13:00.202739",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "data_integrity/basic_implementation/question_07",
+  "input_tokens": 1601,
+  "output_tokens": 1766,
+  "total_tokens": 3367,
+  "prompt_length": 6426,
+  "llm_response": {
+    "code": "/* Kernel-compatible distributed integrity consensus design */\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define MAX_REPLICAS 5\n#define QUORUM_SIZE(n) ((n) / 2 + 1)\n\nstruct replica_response {\n    int node_id;\n    u32 checksum;\n    bool valid;\n    void *completion;\n};\n\nstruct consensus_request {\n    u64 object_id;\n    struct replica_response responses[MAX_REPLICAS];\n    int num_replicas;\n    int responses_received;\n    void *lock;\n    void *all_done;\n};\n\nstruct distributed_integrity {\n    void *client;\n    int num_nodes;\n    int quorum_size;\n    void *consensus_wq;\n    int64_t consensus_failures;\n};\n\nstatic int di_init(struct distributed_integrity *di,\n                    void *client, int num_nodes)\n{\n    if (!di || !client || num_nodes < 1 || num_nodes > MAX_REPLICAS)\n        return -EINVAL;\n\n    di->client = client;\n    di->num_nodes = num_nodes;\n    di->quorum_size = QUORUM_SIZE(num_nodes);\n    di->consensus_failures = 0;\n\n    di->consensus_wq = malloc(1);\n    if (!di->consensus_wq) {\n        di->consensus_wq = NULL;\n        return -ENOMEM;\n    }\n\n    return 0;\n}\n\nstatic void handle_response(struct consensus_request *req, int node_id, u32 checksum, bool valid)\n{\n    int i;\n    for (i = 0; i < req->num_replicas; i++) {\n        if (req->responses[i].node_id == node_id) {\n            req->responses[i].checksum = checksum;\n            req->responses[i].valid = valid;\n            req->responses_received++;\n            break;\n        }\n    }\n}\n\nstatic int di_gather_checksums(struct distributed_integrity *di,\n                                struct consensus_request *req)\n{\n    int i, timeout = 30;\n\n    req->lock = malloc(sizeof(int));\n    req->all_done = malloc(sizeof(int));\n    req->responses_received = 0;\n\n    for (i = 0; i < req->num_replicas; i++) {\n        req->responses[i].node_id = i;\n        req->responses[i].valid = false;\n        req->responses[i].completion = malloc(sizeof(int));\n        /* Simulate async request */\n        u32 cs = 0;\n        bool valid = true;\n        /* In real implementation, this would be an async call */\n        cs = compute_checksum(di, req->object_id, i);\n        /* Handle potential Byzantine nodes */\n        if (is_byzantine_node(di, i)) {\n            cs = cs ^ 0xFFFFFFFF;\n            valid = false;\n        }\n        handle_response(req, i, cs, valid);\n    }\n\n    /* Wait for quorum */\n    while (timeout-- > 0 && req->responses_received < di->quorum_size)\n        usleep(1000000);\n\n    return req->responses_received >= di->quorum_size ? 0 : -ETIMEDOUT;\n}\n\nstatic int di_find_consensus(struct consensus_request *req, u32 *majority_cs)\n{\n    u32 checksums[MAX_REPLICAS];\n    int counts[MAX_REPLICAS] = {0};\n    int unique = 0, i, j;\n    int best_count = 0, best_idx = 0;\n\n    for (i = 0; i < req->num_replicas; i++) {\n        if (!req->responses[i].valid)\n            continue;\n\n        bool found = false;\n        for (j = 0; j < unique; j++) {\n            if (checksums[j] == req->responses[i].checksum) {\n                counts[j]++;\n                found = true;\n                break;\n            }\n        }\n        if (!found) {\n            checksums[unique] = req->responses[i].checksum;\n            counts[unique] = 1;\n            unique++;\n        }\n    }\n\n    for (i = 0; i < unique; i++) {\n        if (counts[i] > best_count) {\n            best_count = counts[i];\n            best_idx = i;\n        }\n    }\n\n    if (best_count == 0)\n        return 0;\n\n    *majority_cs = checksums[best_idx];\n    return best_count;\n}\n\nstatic int compute_checksum(struct distributed_integrity *di, u64 object_id, int node_id)\n{\n    /* Simulated checksum computation */\n    return (u32)(object_id ^ node_id);\n}\n\nstatic bool is_byzantine_node(struct distributed_integrity *di, int node_id)\n{\n    /* Simulate Byzantine node detection */\n    return (node_id % 2 == 0);\n}\n\nstatic int read_from_node(struct distributed_integrity *di, int node_id, u64 object_id, void *buffer, size_t len)\n{\n    /* Simulated read */\n    memset(buffer, (int)object_id, len);\n    return 0;\n}\n\nstatic void queue_repair_work(struct distributed_integrity *di, struct consensus_request *req, u32 majority_cs)\n{\n    int i;\n    for (i = 0; i < req->num_replicas; i++) {\n        if (req->responses[i].valid && req->responses[i].checksum != majority_cs) {\n            /* Repair replica in background */\n            repair_replica(di, req->object_id, i, majority_cs);\n        }\n    }\n}\n\nstatic void repair_replica(struct distributed_integrity *di, u64 object_id, int node_id, u32 checksum)\n{\n    /* Simulated repair */\n}\n\nstatic int di_read_with_consensus(struct distributed_integrity *di,\n                                   u64 object_id, void *buffer, size_t len)\n{\n    struct consensus_request *req;\n    u32 majority_cs;\n    int consensus_count, i, ret;\n\n    req = malloc(sizeof(*req));\n    if (!req)\n        return -ENOMEM;\n\n    memset(req, 0, sizeof(*req));\n    req->object_id = object_id;\n    req->num_replicas = di->num_nodes;\n\n    ret = di_gather_checksums(di, req);\n    if (ret) {\n        free(req);\n        return ret;\n    }\n\n    consensus_count = di_find_consensus(req, &majority_cs);\n    if (consensus_count < di->quorum_size) {\n        di->consensus_failures++;\n        fprintf(stderr, \"di: consensus failure for object %llu\\n\", object_id);\n        free(req);\n        return -EIO;\n    }\n\n    for (i = 0; i < req->num_replicas; i++) {\n        if (req->responses[i].valid && req->responses[i].checksum == majority_cs) {\n            ret = read_from_node(di, i, object_id, buffer, len);\n            if (ret == 0)\n                break;\n        }\n    }\n\n    if (consensus_count < req->num_replicas)\n        queue_repair_work(di, req, majority_cs);\n\n    free(req);\n    return ret;\n}"
+  },
+  "score": 0.75,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.75,
+    "consensus_covered": true,
+    "conflict_covered": false,
+    "byzantine_covered": true,
+    "repair_covered": true,
+    "consensus_keywords_found": [
+      "consensus",
+      "quorum",
+      "majority",
+      "replicas",
+      "nodes",
+      "distributed",
+      "gather"
+    ],
+    "conflict_keywords_found": [],
+    "byzantine_keywords_found": [
+      "byzantine"
+    ],
+    "repair_keywords_found": [
+      "repair",
+      "sync"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

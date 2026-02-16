@@ -1,0 +1,23 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T06:56:06.862836",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "file_system_api/performance_optimizations/question_11",
+  "input_tokens": 1352,
+  "output_tokens": 2199,
+  "total_tokens": 3551,
+  "prompt_length": 5335,
+  "llm_response": {
+    "code": "#include <sys/mman.h>\n#include <unistd.h>\n#include <string.h>\n#include <stdbool.h>\n\n#define PAGE_SIZE 4096\n#define ALIGN_DOWN(addr) ((addr) & ~(PAGE_SIZE - 1))\n#define ALIGN_UP(addr) (((addr) + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1))\n\ntypedef unsigned int u32;\ntypedef unsigned long long u64;\n\nextern int errno;\n\nvoid mm_init(struct mmap_manager *mm, int fd, u64 file_size) {\n    mm->fd = fd;\n    mm->file_size = file_size;\n    mm->region_count = 0;\n    mm->map_calls = 0;\n    mm->unmap_calls = 0;\n    mm->hits = 0;\n    \n    for (int i = 0; i < MAX_REGIONS; i++) {\n        mm->regions[i].valid = 0;\n        mm->regions[i].access_count = 0;\n        mm->regions[i].addr = NULL;\n    }\n}\n\nstatic u32 current_access_counter = 1;\n\nvoid* mm_access(struct mmap_manager *mm, u64 offset, size_t size) {\n    if (!mm || offset + size > mm->file_size) return NULL;\n    \n    u64 region_offset = ALIGN_DOWN(offset);\n    u64 region_end = ALIGN_UP(offset + size);\n    size_t region_size = region_end - region_offset;\n    \n    if (region_size > REGION_SIZE) region_size = REGION_SIZE;\n    \n    int free_slot = -1;\n    int lru_slot = -1;\n    u32 lru_count = 0xFFFFFFFF;\n    \n    for (int i = 0; i < MAX_REGIONS; i++) {\n        if (mm->regions[i].valid) {\n            if (mm->regions[i].file_offset == region_offset) {\n                mm->regions[i].access_count = current_access_counter++;\n                mm->hits++;\n                return (void*)((char*)mm->regions[i].addr + (offset - region_offset));\n            }\n            if (mm->regions[i].access_count < lru_count) {\n                lru_count = mm->regions[i].access_count;\n                lru_slot = i;\n            }\n        } else {\n            free_slot = i;\n        }\n    }\n    \n    int slot = free_slot;\n    if (slot == -1) {\n        slot = lru_slot;\n        munmap(mm->regions[slot].addr, mm->regions[slot].size);\n        mm->regions[slot].valid = 0;\n        mm->unmap_calls++;\n    }\n    \n    void *addr = mmap(NULL, region_size, PROT_READ, MAP_PRIVATE, mm->fd, region_offset);\n    if (addr == MAP_FAILED) return NULL;\n    \n    mm->regions[slot].addr = addr;\n    mm->regions[slot].size = region_size;\n    mm->regions[slot].file_offset = region_offset;\n    mm->regions[slot].valid = 1;\n    mm->regions[slot].access_count = current_access_counter++;\n    mm->map_calls++;\n    \n    if (slot >= mm->region_count) mm->region_count = slot + 1;\n    \n    return (void*)((char*)addr + (offset - region_offset));\n}\n\nvoid mm_release(struct mmap_manager *mm, u64 offset) {\n    if (!mm) return;\n    \n    u64 region_offset = ALIGN_DOWN(offset);\n    \n    for (int i = 0; i < mm->region_count; i++) {\n        if (mm->regions[i].valid && mm->regions[i].file_offset == region_offset) {\n            munmap(mm->regions[i].addr, mm->regions[i].size);\n            mm->regions[i].valid = 0;\n            mm->unmap_calls++;\n            return;\n        }\n    }\n}\n\nvoid mm_flush(struct mmap_manager *mm) {\n    if (!mm) return;\n    \n    for (int i = 0; i < mm->region_count; i++) {\n        if (mm->regions[i].valid) {\n            munmap(mm->regions[i].addr, mm->regions[i].size);\n            mm->regions[i].valid = 0;\n            mm->unmap_calls++;\n        }\n    }\n    mm->region_count = 0;\n}\n\nfloat mm_hit_rate(struct mmap_manager *mm) {\n    if (!mm || mm->hits + mm->map_calls == 0) return 0.0f;\n    return (float)mm->hits / (float)(mm->hits + mm->map_calls);\n}\n"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0,
+    "compiled": false,
+    "error": "/tmp/tmpd_vj6bv7/student.c:64:28: error: conflicting types for \u2018u64\u2019\n   64 | typedef unsigned long long u64;\n      |                            ^~~\n/tmp/tmpd_vj6bv7/student.c:13:18: note: previous declaration of \u2018u64\u2019 was here\n   13 | typedef uint64_t u64;\n      |                  ^~~\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

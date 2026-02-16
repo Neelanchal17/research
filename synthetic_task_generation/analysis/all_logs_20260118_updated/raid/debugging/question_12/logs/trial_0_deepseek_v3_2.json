@@ -1,0 +1,20 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-13T02:03:57.160185",
+  "model": "sglang-deepseek-v3.2",
+  "question_path": "raid/debugging/question_12",
+  "input_tokens": 1250,
+  "output_tokens": 1157,
+  "llm_response": {
+    "answer": "The bug occurs at line 49 where data is written before parity. This order creates a write hole because if a crash happens after writing data but before writing parity, the stripe becomes inconsistent. The parity no longer matches the data, leading to incorrect reconstruction during subsequent disk failures.",
+    "code": "/* Implementation of write-ahead logging for RAID-5 write hole protection */\n\n/* Write log entry structure */\nstruct raid5_log_entry {\n    int stripe;\n    int disk;\n    u8 new_data[BLOCK_SIZE];\n    u8 new_parity[BLOCK_SIZE];\n    bool committed;\n};\n\n/* Array of pending log entries */\nstatic struct raid5_log_entry write_log[100];\nstatic int log_count = 0;\n\n/* Log write before performing it */\nstatic s32 log_raid5_write(struct raid5_array *array, s32 stripe, s32 disk, \n                           u8 *new_data, u8 *new_parity) {\n    /* Find free log entry */\n    s32 log_idx = -1;\n    for (s32 i = 0; i < 100; i++) {\n        if (!write_log[i].committed) {\n            log_idx = i;\n            break;\n        }\n    }\n    \n    if (log_idx == -1) {\n        return -1; /* Log full */\n    }\n    \n    /* Store write information in log */\n    write_log[log_idx].stripe = stripe;\n    write_log[log_idx].disk = disk;\n    memcpy(write_log[log_idx].new_data, new_data, BLOCK_SIZE);\n    memcpy(write_log[log_idx].new_parity, new_parity, BLOCK_SIZE);\n    write_log[log_idx].committed = false;\n    log_count++;\n    \n    /* Mark log entry as ready before writing to disk */\n    write_log[log_idx].committed = true;\n    \n    return log_idx;\n}\n\n/* Apply logged write to disks */\nstatic s32 apply_logged_write(struct raid5_array *array, s32 log_idx) {\n    if (log_idx < 0 || log_idx >= 100 || !write_log[log_idx].committed) {\n        return -1;\n    }\n    \n    struct raid5_log_entry *entry = &write_log[log_idx];\n    \n    /* Write data and parity atomically (as much as possible) */\n    memcpy(array->disks[entry->disk][entry->stripe], \n           entry->new_data, BLOCK_SIZE);\n    memcpy(array->disks[array->parity_disk][entry->stripe], \n           entry->new_parity, BLOCK_SIZE);\n    \n    /* Clear log entry after successful write */\n    memset(entry, 0, sizeof(struct raid5_log_entry));\n    log_count--;\n    \n    return 0;\n}\n\n/* Recovery function to fix incomplete writes */\ns32 raid5_recover(struct raid5_array *array) {\n    for (s32 i = 0; i < 100; i++) {\n        if (write_log[i].committed) {\n            /* This write was logged but may not have been applied */\n            apply_logged_write(array, i);\n        }\n    }\n    return 0;\n}\n\n/* Fixed RAID-5 write with write-ahead logging */\ns32 raid5_write(struct raid5_array *array, s32 stripe, s32 disk,\n                u8 *new_data) {\n    /* Read old data and old parity */\n    u8 old_data[BLOCK_SIZE];\n    u8 old_parity[BLOCK_SIZE];\n    memcpy(old_data, array->disks[disk][stripe], BLOCK_SIZE);\n    memcpy(old_parity, array->disks[array->parity_disk][stripe], BLOCK_SIZE);\n\n    /* Compute new parity: P_new = P_old XOR D_old XOR D_new */\n    u8 new_parity[BLOCK_SIZE];\n    for (s32 i = 0; i < BLOCK_SIZE; i++) {\n        new_parity[i] = old_parity[i] ^ old_data[i] ^ new_data[i];\n    }\n\n    /* Log the write before performing it */\n    s32 log_idx = log_raid5_write(array, stripe, disk, new_data, new_parity);\n    if (log_idx < 0) {\n        return -1; /* Logging failed */\n    }\n\n    /* Apply the logged write */\n    s32 result = apply_logged_write(array, log_idx);\n    \n    return result;\n}\n\n/* Cleanup function */\ns32 raid5_cleanup(void) {\n    log_count = 0;\n    memset(write_log, 0, sizeof(write_log));\n    return 0;\n}"
+  },
+  "score": 0.5,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5
+  },
+  "error": null,
+  "prompt_length": 4336,
+  "total_tokens": 2407
+}

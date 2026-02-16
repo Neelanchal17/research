@@ -1,0 +1,34 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-14T01:32:07.378444",
+  "model": "sglang-deepseek-v3.2",
+  "run_timestamp": "20260114_005633",
+  "question_path": "data_integrity/performance_optimizations/question_09",
+  "input_tokens": 1011,
+  "output_tokens": 1755,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\nstruct page {};\nstruct dm_integrity_c {};\nstruct bio {};\ntypedef void (*bio_end_io_t)(struct bio *);\n\ntypedef unsigned int spinlock_t;\n#define spin_lock_init(lock) (void)0\n#define spin_lock_irqsave(lock, flags) (void)0\n#define spin_unlock_irqrestore(lock, flags) (void)0\n\ntypedef unsigned int gfp_t;\n#define GFP_NOIO 0\n#define kmalloc(size, flags) malloc(size)\n#define kfree(ptr) free(ptr)\n#define kmap_atomic(page) ((void *)0)\n#define kunmap_atomic(data) (void)0\n\nstatic u32 crc32(u32 crc, const void *buf, size_t len) {\n    return 0; // dummy implementation\n}\n\nstruct lazy_verified_block {\n    struct page *page;\n    u32 stored_checksum;\n    bool verified;\n    bool valid;\n    spinlock_t lock;\n};\n\nstruct lazy_read_ctx {\n    struct dm_integrity_c *ic;\n    struct bio *bio;\n    struct lazy_verified_block *block;\n    bio_end_io_t *original_bi_end_io;\n    void *original_bi_private;\n};\n\nstatic struct lazy_verified_block *lazy_block_alloc(struct page *page,\n                                                     u32 checksum)\n{\n    struct lazy_verified_block *block;\n\n    block = (struct lazy_verified_block *)kmalloc(sizeof(*block), GFP_NOIO);\n    if (!block)\n        return NULL;\n\n    block->page = page;\n    block->stored_checksum = checksum;\n    block->verified = false;\n    block->valid = false;\n    spin_lock_init(&block->lock);\n\n    return block;\n}\n\nstatic bool lazy_block_verify(struct lazy_verified_block *block)\n{\n    unsigned long flags;\n    bool result;\n\n    spin_lock_irqsave(&block->lock, flags);\n    if (!block->verified) {\n        void *data = kmap_atomic(block->page);\n        u32 computed = crc32(0, data, PAGE_SIZE);\n        kunmap_atomic(data);\n\n        block->valid = (computed == block->stored_checksum);\n        block->verified = true;\n    }\n    result = block->valid;\n    spin_unlock_irqrestore(&block->lock, flags);\n\n    return result;\n}\n\nstatic struct page *lazy_block_get_data(struct lazy_verified_block *block,\n                                         bool force_verify)\n{\n    if (force_verify && !block->verified) {\n        if (!lazy_block_verify(block))\n            return NULL;  /* Corruption detected */\n    }\n    return block->page;\n}\n\nstatic void lazy_block_free(struct lazy_verified_block *block)\n{\n    kfree(block);\n}\n\n/*\n * lazy_read_endio - Completion handler for lazy reads\n * @bio: completed bio\n */\nstatic void lazy_read_endio(struct bio *bio)\n{\n    struct lazy_read_ctx *ctx = bio->bi_private;\n    struct dm_integrity_c *ic = ctx->ic;\n    struct lazy_verified_block *block = ctx->block;\n    \n    // If the bio had an error, mark block as invalid and verified\n    if (bio->bi_status) {\n        unsigned long flags;\n        spin_lock_irqsave(&block->lock, flags);\n        block->valid = false;\n        block->verified = true;\n        spin_unlock_irqrestore(&block->lock, flags);\n    }\n    \n    // Restore original endio and private data\n    bio->bi_end_io = ctx->original_bi_end_io;\n    bio->bi_private = ctx->original_bi_private;\n    \n    // Call original endio if present\n    if (bio->bi_end_io)\n        bio->bi_end_io(bio);\n    \n    // Free context\n    kfree(ctx);\n}\n\n/*\n * dm_integrity_lazy_read - Submit a read with lazy verification\n * @ic: integrity context\n * @bio: read bio\n * @page: page to read into\n * @checksum: expected checksum\n *\n * Returns 0 on success, negative error code on failure\n */\nint dm_integrity_lazy_read(struct dm_integrity_c *ic, struct bio *bio,\n                           struct page *page, u32 checksum)\n{\n    struct lazy_verified_block *block;\n    struct lazy_read_ctx *ctx;\n    \n    // Allocate lazy block\n    block = lazy_block_alloc(page, checksum);\n    if (!block)\n        return -ENOMEM;\n    \n    // Allocate context\n    ctx = (struct lazy_read_ctx *)kmalloc(sizeof(*ctx), GFP_NOIO);\n    if (!ctx) {\n        lazy_block_free(block);\n        return -ENOMEM;\n    }\n    \n    // Set up context\n    ctx->ic = ic;\n    ctx->bio = bio;\n    ctx->block = block;\n    ctx->original_bi_end_io = bio->bi_end_io;\n    ctx->original_bi_private = bio->bi_private;\n    \n    // Replace bio endio handler\n    bio->bi_end_io = lazy_read_endio;\n    bio->bi_private = ctx;\n    \n    // Submit bio (this would normally call generic_make_request)\n    // In real kernel: generic_make_request(bio);\n    \n    return 0;\n}\n\n/*\n * dm_integrity_lazy_verify - Verify a lazy block on demand\n * @ic: integrity context\n * @page: page to verify\n * @block: lazy block (if known, otherwise NULL)\n *\n * Returns true if valid, false if corrupted\n */\nbool dm_integrity_lazy_verify(struct dm_integrity_c *ic, struct page *page,\n                              struct lazy_verified_block *block)\n{\n    // In a real implementation, we would look up block from page mapping\n    // For this example, assume block is passed directly\n    if (!block)\n        return false;\n        \n    return lazy_block_verify(block);\n}\n\n/*\n * dm_integrity_lazy_get_data - Get verified data from lazy block\n * @ic: integrity context\n * @page: page to retrieve\n * @block: lazy block (if known, otherwise NULL)\n * @must_verify: if true, verify before returning\n *\n * Returns page if valid, NULL if corrupted or verification fails\n */\nstruct page *dm_integrity_lazy_get_data(struct dm_integrity_c *ic,\n                                         struct page *page,\n                                         struct lazy_verified_block *block,\n                                         bool must_verify)\n{\n    // In a real implementation, we would look up block from page mapping\n    // For this example, assume block is passed directly\n    if (!block)\n        return must_verify ? NULL : page;\n        \n    return lazy_block_get_data(block, must_verify);\n}\n"
+  },
+  "score": 0.55,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.55,
+    "lazy_pattern_covered": true,
+    "security_covered": false,
+    "performance_covered": false,
+    "lazy_keywords_found": [
+      "lazy",
+      "on demand",
+      "verify",
+      "_verified",
+      "get_data"
+    ],
+    "security_keywords_found": [
+      "before"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "prompt_length": 4197,
+  "total_tokens": 2766
+}

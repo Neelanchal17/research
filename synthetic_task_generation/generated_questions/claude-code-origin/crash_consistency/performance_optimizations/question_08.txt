@@ -1,0 +1,137 @@
+## Task: Checkpoint Interval Tuning
+**Language:** C
+**Difficulty:** Medium
+**Topics:** Checkpointing, Tuning, Trade-offs
+
+Implement adaptive checkpoint interval tuning based on workload characteristics.
+
+**Provided Code Structure:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#define HISTORY_SIZE 32
+
+typedef struct {
+    double write_rate_mbps;
+    double recovery_time_ms;
+    uint64_t journal_usage_pct;
+} WorkloadSample;
+
+typedef struct {
+    WorkloadSample history[HISTORY_SIZE];
+    int history_count;
+    double current_interval_ms;
+    double min_interval_ms;
+    double max_interval_ms;
+    double target_recovery_ms;
+    uint64_t journal_size_mb;
+} CheckpointTuner;
+
+void ct_init(CheckpointTuner *ct, double min_ms, double max_ms, double target_recovery_ms, uint64_t journal_mb);
+void ct_record_sample(CheckpointTuner *ct, double write_rate, uint64_t journal_pct);
+double ct_get_optimal_interval(CheckpointTuner *ct);  // Returns interval in ms
+double ct_estimate_recovery_time(CheckpointTuner *ct);
+void ct_get_stats(CheckpointTuner *ct, double *interval, double *est_recovery, double *efficiency);
+```
+
+**Baseline Metrics:**
+- Fixed interval: May be too frequent (overhead) or too rare (long recovery)
+- No adaptation to workload
+
+**Target Metrics:**
+- Recovery time: <= target (e.g., 5 seconds)
+- Checkpoint overhead: <= 5% of throughput
+- Adaptation speed: Converge within 10 samples
+
+**Potential Optimization Methods:**
+1. Track write rate history
+2. Estimate journal fill rate
+3. Calculate checkpoint frequency to meet recovery target
+4. Balance overhead vs recovery time
+
+**Your Task:**
+
+```c
+__STUDENT_CODE__
+```
+
+**Test Harness:**
+
+```c
+int main() {
+    int passed = 0, total = 5;
+
+    printf("Test 1: Initialize checkpoint tuner... ");
+    {
+        CheckpointTuner ct;
+        ct_init(&ct, 1000, 60000, 5000, 256);  // 1s min, 60s max, 5s target, 256MB journal
+        if (ct.min_interval_ms == 1000 && ct.max_interval_ms == 60000) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 2: Record workload samples... ");
+    {
+        CheckpointTuner ct;
+        ct_init(&ct, 1000, 60000, 5000, 256);
+        ct_record_sample(&ct, 50.0, 10);  // 50 MB/s, 10% full
+        ct_record_sample(&ct, 55.0, 15);
+        if (ct.history_count == 2) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 3: High write rate -> shorter interval... ");
+    {
+        CheckpointTuner ct;
+        ct_init(&ct, 1000, 60000, 5000, 256);
+        // High write rate
+        for (int i = 0; i < 5; i++) {
+            ct_record_sample(&ct, 100.0, 50 + i * 5);
+        }
+        double interval = ct_get_optimal_interval(&ct);
+        // Should be toward min due to high write rate
+        if (interval < 30000) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 4: Low write rate -> longer interval... ");
+    {
+        CheckpointTuner ct;
+        ct_init(&ct, 1000, 60000, 5000, 256);
+        // Low write rate
+        for (int i = 0; i < 5; i++) {
+            ct_record_sample(&ct, 10.0, 5);
+        }
+        double interval = ct_get_optimal_interval(&ct);
+        // Should be toward max due to low write rate
+        if (interval > 10000) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 5: Recovery time estimation... ");
+    {
+        CheckpointTuner ct;
+        ct_init(&ct, 1000, 60000, 5000, 256);
+        for (int i = 0; i < 5; i++) {
+            ct_record_sample(&ct, 50.0, 20);
+        }
+        double recovery = ct_estimate_recovery_time(&ct);
+        if (recovery > 0 && recovery < 60000) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Scoring:** Total 5 points, Pass threshold 4/5 (80%)

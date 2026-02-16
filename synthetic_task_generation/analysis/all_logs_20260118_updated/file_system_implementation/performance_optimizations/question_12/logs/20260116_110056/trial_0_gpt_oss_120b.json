@@ -1,0 +1,25 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-16T12:01:46.302702",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "file_system_implementation/performance_optimizations/question_12",
+  "input_tokens": 809,
+  "output_tokens": 2048,
+  "total_tokens": 2857,
+  "prompt_length": 3004,
+  "llm_response": {
+    "code": "/*\n * Simple journal implementation with checkpointing.\n * Compatible with the provided test harness.\n */\n\n#include <string.h>\n#include <errno.h>\n#include <stdbool.h>\n#include <stdint.h>\n\n/* The structs and constants are defined by the harness, we just implement the functions */\n\nvoid journal_init(struct journal *jnl)\n{\n    uint32_t i;\n\n    jnl->head = 0;\n    jnl->tail = 0;\n    jnl->next_tx_id = 1;          /* start transaction IDs from 1 */\n    jnl->checkpoint_tx = 0;       /* no transaction checkpointed yet */\n    jnl->used_entries = 0;\n\n    for (i = 0; i < JOURNAL_SIZE; ++i) {\n        jnl->entries[i].tx_id = 0;\n        jnl->entries[i].block_num = 0;\n        memset(jnl->entries[i].data, 0, sizeof(jnl->entries[i].data));\n        jnl->entries[i].committed = false;\n        jnl->entries[i].checkpointed = false;\n    }\n}\n\n/* Begin a new transaction and return its ID */\nuint32_t journal_begin(struct journal *jnl)\n{\n    uint32_t id = jnl->next_tx_id++;\n    /* Wrap around if we ever overflow (very unlikely in tests) */\n    if (jnl->next_tx_id == 0)\n        jnl->next_tx_id = 1;\n    return id;\n}\n\n/* Write a single entry belonging to a transaction */\nint journal_write(struct journal *jnl, uint32_t tx_id, uint32_t block, const void *data)\n{\n    uint32_t i, count = 0;\n    uint32_t pos;\n\n    if (jnl->used_entries >= JOURNAL_SIZE)\n        return -ENOSPC;                 /* journal full */\n\n    /* Count how many entries this transaction already has */\n    for (i = 0, pos = jnl->tail; i < (uint32_t)jnl->used_entries; ++i) {\n        struct journal_entry *e = &jnl->entries[pos];\n        if (e->tx_id == tx_id)\n            count++;\n        pos = (pos + 1) % JOURNAL_SIZE;\n    }\n    if (count >= MAX_TX_SIZE)\n        return -EINVAL;                 /* transaction size limit */\n\n    /* Store the entry at the head position */\n    pos = jnl->head;\n    jnl->entries[pos].tx_id = tx_id;\n    jnl->entries[pos].block_num = block;\n    memcpy(jnl->entries[pos].data, data, sizeof(jnl->entries[pos].data));\n    jnl->entries[pos].committed = false;\n    jnl->entries[pos].checkpointed = false;\n\n    jnl->head = (jnl->head + 1) % JOURNAL_SIZE;\n    jnl->used_entries++;\n    return 0;\n}\n\n/* Mark all entries of a transaction as committed */\nint journal_commit(struct journal *jnl, uint32_t tx_id)\n{\n    uint32_t i, pos;\n    int found = 0;\n\n    for (i = 0, pos = jnl->tail; i < (uint32_t)jnl->used_entries; ++i) {\n        struct journal_entry *e = &jnl->entries[pos];\n        if (e->tx_id == tx_id) {\n            e->committed = true;\n            found = 1;\n        }\n        pos = (pos + 1) % JOURNAL_SIZE;\n    }\n    return found ? 0 : -ENOENT;\n}\n\n/* Checkpoint (reclaim) journal space up to a given transaction ID */\nint journal_checkpoint(struct journal *jnl, uint32_t up_to_tx)\n{\n    /* Prevent moving checkpoint backwards */\n    if (up_to_tx < jnl->checkpoint_tx)\n        return -EINVAL;\n\n    while (jnl->used_entries > 0) {\n        struct journal_entry *e = &jnl->entries[jnl->tail];\n        if (!e->committed)\n            break;                              /* cannot reclaim uncommitted */\n        if (e->tx_id > up_to_tx)\n            break;                              /* respect up_to_tx */\n\n        e->checkpointed = true;\n        jnl->checkpoint_tx = e->tx_id;          /* record latest checkpointed */\n        jnl->tail = (jnl->tail + 1) % JOURNAL_SIZE;\n        jnl->used_entries--;\n    }\n    return 0;\n}\n\n/* Simple recovery: discard everything that was not checkpointed (or not committed) */\nint journal_recover(struct journal *jnl)\n{\n    /* For this educational implementation we just reset the journal. */\n    journal_init(jnl);\n    return 0;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "passed": 4,
+    "total": 4,
+    "output": "Test 1 (tx write): PASS\nTest 2 (checkpoint): PASS\nTest 3 (uncommitted kept): PASS\nTest 4 (wrap): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

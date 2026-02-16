@@ -1,0 +1,195 @@
+# Debugging Question 3: Path Traversal Vulnerability
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** File System API, Security, Path Validation
+**Language:** C
+
+**Context:**
+The following function is vulnerable to directory traversal attacks,
+allowing access to files outside the intended directory.
+
+**Buggy Code:**
+```c
+  1  #include <stdio.h>
+  2  #include <stdlib.h>
+  3  #include <string.h>
+  4  #include <stdbool.h>
+  5
+  6  #define MAX_PATH 256
+  7  #define BASE_DIR "/var/data"
+  8
+  9  /* Open file within base directory - INSECURE */
+ 10  int open_user_file(const char *filename, char *full_path, size_t path_size) {
+ 11      /* BUG: No validation of filename for path traversal */
+ 12      snprintf(full_path, path_size, "%s/%s", BASE_DIR, filename);
+ 13
+ 14      /* Attacker can use "../../../etc/passwd" */
+ 15      return 0;
+ 16  }
+ 17
+ 18  /* Check if path contains dangerous sequences */
+ 19  bool is_safe_path(const char *path) {
+ 20      /* BUG: Incomplete check - doesn't handle encoded or alternate forms */
+ 21      if (strstr(path, "..") != NULL) {
+ 22          return false;
+ 23      }
+ 24      return true;
+ 25  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 12 (no path validation), 21 (incomplete check doesn't handle all traversal cases)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+  9  /* Validate and sanitize path component */
+ 10  bool is_safe_component(const char *name) {
+ 11      /* Reject empty, current dir, parent dir references */
+ 12      if (name[0] == '\0') return false;
+ 13      if (strcmp(name, ".") == 0) return false;
+ 14      if (strcmp(name, "..") == 0) return false;
+ 15
+ 16      /* Reject absolute paths and hidden files */
+ 17      if (name[0] == '/') return false;
+ 18      if (name[0] == '.') return false;
+ 19
+ 20      /* Reject paths with slashes */
+ 21      if (strchr(name, '/') != NULL) return false;
+ 22
+ 23      return true;
+ 24  }
+ 25
+ 26  int open_user_file(const char *filename, char *full_path, size_t path_size) {
+ 27      /* Validate filename is safe */
+ 28      if (!is_safe_component(filename)) {
+ 29          return -1;
+ 30      }
+ 31
+ 32      snprintf(full_path, path_size, "%s/%s", BASE_DIR, filename);
+ 33
+ 34      /* Verify resolved path is under base directory */
+ 35      char resolved[MAX_PATH];
+ 36      if (realpath(full_path, resolved) == NULL) {
+ 37          return -1;
+ 38      }
+ 39
+ 40      if (strncmp(resolved, BASE_DIR, strlen(BASE_DIR)) != 0) {
+ 41          return -1;  /* Path escaped base directory */
+ 42      }
+ 43
+ 44      return 0;
+ 45  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+
+#define MAX_PATH 256
+#define BASE_DIR "/var/data"
+
+/* Mock realpath for testing */
+char* realpath(const char *path, char *resolved_path) {
+    /* Simulate resolution - just copy for testing */
+    if (strstr(path, "..") != NULL) {
+        /* Simulate escaping */
+        strcpy(resolved_path, "/etc/passwd");
+    } else {
+        strcpy(resolved_path, path);
+    }
+    return resolved_path;
+}
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    char full_path[MAX_PATH];
+
+    /* Test 1: Normal filename accepted */
+    int ret = open_user_file("document.txt", full_path, sizeof(full_path));
+    if (ret == 0 && strstr(full_path, "document.txt") != NULL) {
+        printf("Test 1 (normal file): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (normal file): FAIL\n");
+    }
+
+    /* Test 2: Reject parent directory traversal */
+    ret = open_user_file("../etc/passwd", full_path, sizeof(full_path));
+    if (ret == -1) {
+        printf("Test 2 (parent traversal): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (parent traversal): FAIL\n");
+    }
+
+    /* Test 3: Reject absolute path */
+    ret = open_user_file("/etc/passwd", full_path, sizeof(full_path));
+    if (ret == -1) {
+        printf("Test 3 (absolute path): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (absolute path): FAIL\n");
+    }
+
+    /* Test 4: Reject hidden files */
+    ret = open_user_file(".secret", full_path, sizeof(full_path));
+    if (ret == -1) {
+        printf("Test 4 (hidden file): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (hidden file): FAIL\n");
+    }
+
+    /* Test 5: Reject path with slashes */
+    ret = open_user_file("subdir/file.txt", full_path, sizeof(full_path));
+    if (ret == -1) {
+        printf("Test 5 (subdir path): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (subdir path): FAIL\n");
+    }
+
+    /* Test 6: Reject empty filename */
+    ret = open_user_file("", full_path, sizeof(full_path));
+    if (ret == -1) {
+        printf("Test 6 (empty name): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (empty name): FAIL\n");
+    }
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+
+    # Check line identification (30%)
+    if "12" in line_answer or "21" in line_answer:
+        score += 0.3
+
+    # Compile and run (70%)
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+
+    return {"score": score}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

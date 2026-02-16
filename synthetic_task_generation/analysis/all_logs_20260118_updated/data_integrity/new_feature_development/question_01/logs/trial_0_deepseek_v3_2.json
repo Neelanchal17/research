@@ -1,0 +1,45 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-13T01:08:51.319840",
+  "model": "sglang-deepseek-v3.2",
+  "question_path": "data_integrity/new_feature_development/question_01",
+  "input_tokens": 1471,
+  "output_tokens": 1645,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdint.h>\n#include <string.h>\n#include <stdbool.h>\n#include <errno.h>\n\n/* Mock T10 PI tuple structure - matches kernel layout */\ntypedef struct t10_pi_tuple {\n    uint16_t guard_tag;\n    uint16_t app_tag;\n    uint32_t ref_tag;\n} t10_pi_tuple_t;\n\n/* Simulated dm-integrity context */\ntypedef struct dm_integrity_c {\n    bool dif_enabled;\n    uint16_t app_tag;\n    unsigned int pi_type;\n    void *private_data;\n} dm_integrity_c;\n\n/* Simulated device mapper target */\ntypedef struct dm_target {\n    dm_integrity_c *private;\n} dm_target;\n\n/* Mock CRC16 T10 DIF calculation (simplified) */\nstatic uint16_t crc_t10dif(uint16_t crc, const void *data, size_t len) {\n    /* Simplified CRC16 for demonstration */\n    const unsigned char *buf = (const unsigned char *)data;\n    for (size_t i = 0; i < len; i++) {\n        crc ^= (buf[i] << 8);\n        for (int j = 0; j < 8; j++) {\n            crc = (crc & 0x8000) ? ((crc << 1) ^ 0x8005) : (crc << 1);\n        }\n    }\n    return crc;\n}\n\n/* End-to-end integrity initialization */\nstatic int e2e_integrity_init(dm_integrity_c *ctx,\n                               dm_target *ti,\n                               unsigned int pi_type) {\n    if (!ctx || !ti) {\n        return -EINVAL;\n    }\n    \n    ctx->pi_type = pi_type;\n    ctx->dif_enabled = false;\n    ctx->app_tag = 0xFFFF; /* Default app tag */\n    \n    /* Simulate checking underlying device DIF support */\n    if (ti->private && ti->private->dif_enabled) {\n        ctx->dif_enabled = true;\n        printf(\"dm-integrity: T10 DIF Type %u enabled\\n\", pi_type);\n    }\n    \n    return 0;\n}\n\n/* Generate protection information for sector */\nstatic void e2e_generate_pi(t10_pi_tuple_t *pi,\n                             const void *data,\n                             uint64_t sector,\n                             uint16_t app_tag) {\n    if (!pi || !data) {\n        return;\n    }\n    \n    /* Guard tag: CRC16 of data */\n    pi->guard_tag = crc_t10dif(0, data, 512);\n    \n    /* Application tag: caller-provided */\n    pi->app_tag = app_tag;\n    \n    /* Reference tag: lower 32 bits of sector number */\n    pi->ref_tag = (uint32_t)(sector & 0xFFFFFFFF);\n}\n\n/* Verify protection information */\nstatic int e2e_verify_pi(const t10_pi_tuple_t *pi,\n                          const void *data,\n                          uint64_t sector) {\n    if (!pi || !data) {\n        return -EINVAL;\n    }\n    \n    /* Verify guard tag */\n    uint16_t computed_crc = crc_t10dif(0, data, 512);\n    if (pi->guard_tag != computed_crc) {\n        return -EIO;  /* Data corruption */\n    }\n    \n    /* Verify reference tag */\n    uint32_t expected_ref = (uint32_t)(sector & 0xFFFFFFFF);\n    if (pi->ref_tag != expected_ref) {\n        return -EIO;  /* Misdirected write */\n    }\n    \n    return 0;\n}\n\n/* End-to-end integrity processing */\nstatic int e2e_process_sector(dm_integrity_c *ctx,\n                               void *sector_data,\n                               void *pi_data,\n                               uint64_t sector_num,\n                               bool is_write) {\n    if (!ctx || !sector_data) {\n        return -EINVAL;\n    }\n    \n    if (!ctx->dif_enabled) {\n        return 0; /* Integrity not enabled */\n    }\n    \n    if (is_write) {\n        /* Generate PI for write */\n        t10_pi_tuple_t pi;\n        e2e_generate_pi(&pi, sector_data, sector_num, ctx->app_tag);\n        \n        /* Store PI alongside data */\n        if (pi_data) {\n            memcpy(pi_data, &pi, sizeof(t10_pi_tuple_t));\n        }\n    } else {\n        /* Verify PI for read */\n        if (pi_data) {\n            t10_pi_tuple_t pi;\n            memcpy(&pi, pi_data, sizeof(t10_pi_tuple_t));\n            \n            int result = e2e_verify_pi(&pi, sector_data, sector_num);\n            if (result != 0) {\n                /* Handle corruption */\n                printf(\"dm-integrity: Data corruption detected at sector %lu\\n\", \n                       (unsigned long)sector_num);\n                return result;\n            }\n        }\n    }\n    \n    return 0;\n}\n\n/* Performance optimization: batch processing */\nstatic int e2e_process_batch(dm_integrity_c *ctx,\n                              void *data_buffer,\n                              void *pi_buffer,\n                              uint64_t start_sector,\n                              size_t sector_count,\n                              bool is_write) {\n    if (!ctx || !data_buffer || sector_count == 0) {\n        return -EINVAL;\n    }\n    \n    if (!ctx->dif_enabled) {\n        return 0;\n    }\n    \n    for (size_t i = 0; i < sector_count; i++) {\n        void *sector_data = (char *)data_buffer + (i * 512);\n        void *sector_pi = pi_buffer ? (char *)pi_buffer + (i * sizeof(t10_pi_tuple_t)) : NULL;\n        \n        int result = e2e_process_sector(ctx, sector_data, sector_pi, \n                                        start_sector + i, is_write);\n        if (result != 0) {\n            return result;\n        }\n    }\n    \n    return 0;\n}\n\n/* Compatibility: Legacy mode without PI */\nstatic int e2e_legacy_mode(dm_integrity_c *ctx) {\n    if (!ctx) {\n        return -EINVAL;\n    }\n    \n    ctx->dif_enabled = false;\n    ctx->pi_type = 0;\n    ctx->app_tag = 0;\n    \n    return 0;\n}"
+  },
+  "score": 0.8999999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8999999999999999,
+    "protection_chain_covered": true,
+    "t10_dif_covered": true,
+    "performance_covered": false,
+    "compatibility_covered": true,
+    "protection_keywords_found": [
+      "end-to-end",
+      "application",
+      "protection"
+    ],
+    "t10_keywords_found": [
+      "t10",
+      "dif",
+      "pi",
+      "protection information",
+      "guard",
+      "app tag",
+      "512",
+      "crc"
+    ],
+    "performance_keywords_found": [
+      "performance"
+    ],
+    "compatibility_keywords_found": [
+      "application",
+      "legacy"
+    ]
+  },
+  "error": null,
+  "prompt_length": 5213,
+  "total_tokens": 3116
+}

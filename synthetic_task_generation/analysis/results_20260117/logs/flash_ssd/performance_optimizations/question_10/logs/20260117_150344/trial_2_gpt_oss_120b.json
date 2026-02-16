@@ -1,0 +1,30 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T15:34:15.670667",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "flash_ssd/performance_optimizations/question_10",
+  "input_tokens": 947,
+  "output_tokens": 2712,
+  "total_tokens": 3659,
+  "prompt_length": 3929,
+  "llm_response": {
+    "code": "#include <stdlib.h>\n#include <string.h>\n#include <stdint.h>\n\n/* Assume the struct CompressedMap is defined elsewhere as described */\n\nvoid cmap_init(CompressedMap *cm, int num_logical_pages, int pages_per_block)\n{\n    int num_blocks;\n\n    if (!cm)\n        return;\n\n    cm->num_logical_pages = num_logical_pages;\n    cm->pages_per_block = pages_per_block;\n    cm->exception_count = 0;\n\n    num_blocks = (num_logical_pages + pages_per_block - 1) / pages_per_block;\n    cm->block_map = (int64_t *)malloc(num_blocks * sizeof(int64_t));\n    if (cm->block_map) {\n        for (int i = 0; i < num_blocks; i++)\n            cm->block_map[i] = -1;   /* -1 indicates no mapping yet */\n    }\n\n    cm->max_exceptions = num_logical_pages;   /* worst\u2011case allocation */\n    cm->exception_map = (int64_t *)malloc(cm->max_exceptions * sizeof(int64_t));\n    cm->exception_lba = (int *)malloc(cm->max_exceptions * sizeof(int));\n    if (!cm->exception_map || !cm->exception_lba) {\n        /* clean up partially allocated memory */\n        if (cm->block_map)\n            free(cm->block_map);\n        if (cm->exception_map)\n            free(cm->exception_map);\n        if (cm->exception_lba)\n            free(cm->exception_lba);\n        cm->block_map = NULL;\n        cm->exception_map = NULL;\n        cm->exception_lba = NULL;\n        cm->max_exceptions = 0;\n    }\n}\n\nvoid cmap_destroy(CompressedMap *cm)\n{\n    if (!cm)\n        return;\n\n    if (cm->block_map) {\n        free(cm->block_map);\n        cm->block_map = NULL;\n    }\n    if (cm->exception_map) {\n        free(cm->exception_map);\n        cm->exception_map = NULL;\n    }\n    if (cm->exception_lba) {\n        free(cm->exception_lba);\n        cm->exception_lba = NULL;\n    }\n    cm->exception_count = 0;\n    cm->max_exceptions = 0;\n    cm->num_logical_pages = 0;\n    cm->pages_per_block = 0;\n}\n\nstatic void ensure_exception_capacity(CompressedMap *cm)\n{\n    if (cm->exception_count < cm->max_exceptions)\n        return;\n\n    /* double the capacity */\n    int new_cap = cm->max_exceptions ? cm->max_exceptions * 2 : 16;\n    int64_t *new_map = (int64_t *)realloc(cm->exception_map, new_cap * sizeof(int64_t));\n    int *new_lba = (int *)realloc(cm->exception_lba, new_cap * sizeof(int));\n    if (!new_map || !new_lba) {\n        /* allocation failure \u2013 keep old buffers (won't add new entry) */\n        return;\n    }\n    cm->exception_map = new_map;\n    cm->exception_lba = new_lba;\n    cm->max_exceptions = new_cap;\n}\n\nvoid cmap_insert(CompressedMap *cm, int lba, int ppa)\n{\n    int blk_idx, offset;\n    int64_t base;\n\n    if (!cm)\n        return;\n    if (lba < 0 || lba >= cm->num_logical_pages)\n        return;\n\n    blk_idx = lba / cm->pages_per_block;\n    offset = lba % cm->pages_per_block;\n\n    if (!cm->block_map) {\n        /* fallback \u2013 store as exception */\n        ensure_exception_capacity(cm);\n        if (cm->exception_count < cm->max_exceptions) {\n            cm->exception_lba[cm->exception_count] = lba;\n            cm->exception_map[cm->exception_count] = ppa;\n            cm->exception_count++;\n        }\n        return;\n    }\n\n    base = cm->block_map[blk_idx];\n    if (base == -1) {\n        /* first mapping for this block \u2013 store base so that base+offset == ppa */\n        cm->block_map[blk_idx] = (int64_t)ppa - offset;\n        return;\n    }\n\n    if (base + offset == (int64_t)ppa) {\n        /* fits sequential pattern \u2013 nothing else to do */\n        return;\n    }\n\n    /* conflict \u2013 store as exception */\n    ensure_exception_capacity(cm);\n    if (cm->exception_count < cm->max_exceptions) {\n        cm->exception_lba[cm->exception_count] = lba;\n        cm->exception_map[cm->exception_count] = ppa;\n        cm->exception_count++;\n    }\n}\n\nint cmap_lookup(CompressedMap *cm, int lba)\n{\n    int blk_idx, offset;\n    int i;\n\n    if (!cm)\n        return -1;\n    if (lba < 0 || lba >= cm->num_logical_pages)\n        return -1;\n\n    /* search exceptions first */\n    for (i = 0; i < cm->exception_count; i++) {\n        if (cm->exception_lba[i] == lba)\n            return (int)cm->exception_map[i];\n    }\n\n    blk_idx = lba / cm->pages_per_block;\n    offset = lba % cm->pages_per_block;\n\n    if (!cm->block_map)\n        return -1;\n\n    if (cm->block_map[blk_idx] != -1)\n        return (int)(cm->block_map[blk_idx] + offset);\n\n    return -1;\n}\n\nint cmap_get_compression_ratio(CompressedMap *cm)\n{\n    int blk_idx, num_blocks, stored_entries = 0;\n    int i;\n\n    if (!cm || cm->num_logical_pages == 0)\n        return 0;\n\n    num_blocks = (cm->num_logical_pages + cm->pages_per_block - 1) / cm->pages_per_block;\n    if (cm->block_map) {\n        for (blk_idx = 0; blk_idx < num_blocks; blk_idx++) {\n            if (cm->block_map[blk_idx] != -1)\n                stored_entries++;\n        }\n    }\n    stored_entries += cm->exception_count;\n\n    if (stored_entries == 0)\n        return 0;\n\n    return (cm->num_logical_pages * 100) / stored_entries;\n}\n"
+  },
+  "score": 0.9249999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.9249999999999999,
+    "correctness_score": 1.0,
+    "performance_score": 0.75,
+    "passed": 3,
+    "total": 3,
+    "compiled": true,
+    "output": "Test 1 (lookup sequential): PASS\nTest 2 (exception handling): PASS\nTest 3 (compression >= 2x): PASS (6023.00x)\nScore: 3/3\nPERF_TIME: 0.012419\n",
+    "student_time": 0.012419,
+    "ref_time": 0.008162,
+    "time_ratio": 1.521563342318059
+  },
+  "error": null,
+  "error_traceback": null
+}

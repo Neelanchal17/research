@@ -1,0 +1,93 @@
+## NFS Read Latency with Attribute Caching
+
+**Type:** CALCULATION
+**Difficulty:** Medium
+**Topics:** Distributed File Systems, NFS, Caching Strategies, Consistency Models, Performance Modeling
+
+**System Code:**
+The following C code models the read behavior of a Distributed File System (DFS) client similar to NFS. The client maintains a data cache to reduce network I/O and an attribute cache to validate file consistency.
+
+```c
+#include <stdio.h>
+
+// Network Round Trip Time
+#define NETWORK_RTT_MS 5.0 
+
+// Server Processing Times
+#define SERVER_DISK_READ_MS 15.0   // Time to fetch data block from server disk
+#define SERVER_GETATTR_MS 2.0      // Time for server to check file metadata
+
+// Local Client Performance
+#define LOCAL_RAM_ACCESS_MS 0.1    // Time to read from local cache
+
+typedef struct {
+    int cache_size_mb;        // Size of the client's data cache in MB
+    int attr_timeout_sec;     // Attribute cache timeout
+} NFSClientConfig;
+
+typedef struct {
+    int working_set_mb;       // Total size of unique data accessed by app
+    int read_interval_sec;    // Time elapsed between consecutive read operations
+} AppWorkload;
+
+/*
+ * Calculates the average latency for a read operation based on Data Cache Hit 
+ * Ratio (Linear model based on working set) and Attribute Cache Consistency 
+ * (revalidation).
+ */
+double model_nfs_read_latency(NFSClientConfig client, AppWorkload app) {
+    // Determine Data Cache Hit Probability
+    double hit_prob;
+    if (client.cache_size_mb >= app.working_set_mb) {
+        hit_prob = 1.0;
+    } else {
+        hit_prob = (double)client.cache_size_mb / app.working_set_mb;
+    }
+
+    // Determine Consistency Overhead
+    int needs_revalidation = 0;
+    if (app.read_interval_sec > client.attr_timeout_sec) {
+        needs_revalidation = 1;
+    }
+
+    // Calculate Component Latencies
+    double reval_cost = 0.0;
+    if (needs_revalidation) {
+        reval_cost = NETWORK_RTT_MS + SERVER_GETATTR_MS;
+    }
+
+    // Data Read Cost (Weighted Average)
+    double read_cost = (hit_prob * LOCAL_RAM_ACCESS_MS) + 
+                       ((1.0 - hit_prob) * (NETWORK_RTT_MS + SERVER_DISK_READ_MS));
+
+    // Total Latency is the sum of necessary validation + the actual read
+    return reval_cost + read_cost;
+}
+
+int main() {
+    // Current System Configuration
+    NFSClientConfig client = {
+        .cache_size_mb = 512,
+        .attr_timeout_sec = 30
+    };
+
+    AppWorkload app = {
+        .working_set_mb = 2048,
+        .read_interval_sec = 45
+    };
+
+    printf("Average Latency: %.3f ms\n", model_nfs_read_latency(client, app));
+    return 0;
+}
+```
+
+**Task:**
+Analyze the `model_nfs_read_latency` function and the `main` configuration. Calculate the Average Read Latency for this specific workload in milliseconds (ms).
+
+**Expected Answer:** 22.025 ms
+
+**Answer Derivation:**
+- `hit_prob` = 512 / 2048 = 0.25
+- `reval_cost` = 5 + 2 = 7 ms
+- `read_cost` = (0.25 * 0.1) + (0.75 * 20) = 15.025 ms
+- Average Latency = 7 + 15.025 = 22.025 ms

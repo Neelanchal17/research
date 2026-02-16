@@ -1,0 +1,50 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-14T12:02:53.184604",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "data_integrity/new_feature_development/question_03",
+  "input_tokens": 1350,
+  "output_tokens": 2115,
+  "total_tokens": 3465,
+  "prompt_length": 5340,
+  "llm_response": {
+    "code": "/* Kernel-compatible Merkle tree implementation */\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define MERKLE_HASH_SIZE 32\n#define MERKLE_BLOCK_SIZE 4096\n\nstruct merkle_node {\n    u8 hash[MERKLE_HASH_SIZE];\n    struct merkle_node *left;\n    struct merkle_node *right;\n    struct merkle_node *parent;\n};\n\nstruct merkle_tree {\n    struct merkle_node *root;\n    struct merkle_node **leaves;\n    size_t num_leaves;\n    size_t block_size;\n    struct crypto_shash *tfm;\n};\n\nstatic struct merkle_tree *merkle_tree_alloc(size_t num_blocks)\n{\n    struct merkle_tree *tree;\n\n    tree = kzalloc(sizeof(*tree), GFP_KERNEL);\n    if (!tree)\n        return NULL;\n\n    tree->leaves = kcalloc(num_blocks, sizeof(struct merkle_node *), GFP_KERNEL);\n    if (!tree->leaves) {\n        kfree(tree);\n        return NULL;\n    }\n\n    tree->num_leaves = num_blocks;\n    tree->block_size = MERKLE_BLOCK_SIZE;\n\n    tree->tfm = crypto_alloc_shash(\"sha256\", 0, 0);\n    if (IS_ERR(tree->tfm)) {\n        kfree(tree->leaves);\n        kfree(tree);\n        return NULL;\n    }\n\n    return tree;\n}\n\nstatic int merkle_hash_block(struct merkle_tree *tree, const void *data, u8 *out)\n{\n    SHASH_DESC_ON_STACK(desc, tree->tfm);\n\n    desc->tfm = tree->tfm;\n    return crypto_shash_digest(desc, data, tree->block_size, out);\n}\n\nstatic int merkle_hash_pair(struct merkle_tree *tree, const u8 *left, const u8 *right, u8 *out)\n{\n    SHASH_DESC_ON_STACK(desc, tree->tfm);\n    u8 combined[MERKLE_HASH_SIZE * 2];\n\n    memcpy(combined, left, MERKLE_HASH_SIZE);\n    memcpy(combined + MERKLE_HASH_SIZE, right, MERKLE_HASH_SIZE);\n\n    desc->tfm = tree->tfm;\n    return crypto_shash_digest(desc, combined, sizeof(combined), out);\n}\n\nstatic int merkle_build_tree(struct merkle_tree *tree, const void *data, size_t len)\n{\n    size_t num_blocks = (len + MERKLE_BLOCK_SIZE - 1) / MERKLE_BLOCK_SIZE;\n    size_t i, level_size, j;\n    struct merkle_node **current_level;\n    struct merkle_node **next_level;\n    struct merkle_node *node;\n\n    if (num_blocks == 0)\n        return -EINVAL;\n\n    /* Build leaf nodes */\n    for (i = 0; i < num_blocks; i++) {\n        const void *block = data + i * MERKLE_BLOCK_SIZE;\n        size_t block_len = (i == num_blocks - 1 && len % MERKLE_BLOCK_SIZE) ?\n                           len % MERKLE_BLOCK_SIZE : MERKLE_BLOCK_SIZE;\n\n        node = kzalloc(sizeof(*node), GFP_KERNEL);\n        if (!node)\n            goto err_free_nodes;\n\n        if (block_len < MERKLE_BLOCK_SIZE) {\n            u8 padded_block[MERKLE_BLOCK_SIZE];\n            memcpy(padded_block, block, block_len);\n            memset(padded_block + block_len, 0, MERKLE_BLOCK_SIZE - block_len);\n            if (merkle_hash_block(tree, padded_block, node->hash)) {\n                kfree(node);\n                goto err_free_nodes;\n            }\n        } else {\n            if (merkle_hash_block(tree, block, node->hash)) {\n                kfree(node);\n                goto err_free_nodes;\n            }\n        }\n\n        tree->leaves[i] = node;\n    }\n\n    /* Build internal nodes */\n    current_level = tree->leaves;\n    level_size = num_blocks;\n\n    while (level_size > 1) {\n        size_t next_level_size = (level_size + 1) / 2;\n        next_level = kcalloc(next_level_size, sizeof(struct merkle_node *), GFP_KERNEL);\n        if (!next_level)\n            goto err_free_nodes;\n\n        for (j = 0; j < level_size; j += 2) {\n            node = kzalloc(sizeof(*node), GFP_KERNEL);\n            if (!node)\n                goto err_free_next_level;\n\n            node->left = current_level[j];\n            current_level[j]->parent = node;\n\n            if (j + 1 < level_size) {\n                node->right = current_level[j + 1];\n                current_level[j + 1]->parent = node;\n\n                if (merkle_hash_pair(tree, current_level[j]->hash,\n                                    current_level[j + 1]->hash, node->hash)) {\n                    kfree(node);\n                    goto err_free_next_level;\n                }\n            } else {\n                /* Duplicate the last node if odd number */\n                node->right = current_level[j];\n                memcpy(node->hash, current_level[j]->hash, MERKLE_HASH_SIZE);\n            }\n\n            next_level[j / 2] = node;\n        }\n\n        /* Free current level array (not the nodes) */\n        if (current_level != tree->leaves)\n            kfree(current_level);\n\n        current_level = next_level;\n        level_size = next_level_size;\n    }\n\n    tree->root = current_level[0];\n    if (current_level != tree->leaves)\n        kfree(current_level);\n\n    return 0;\n\nerr_free_next_level:\n    for (j = 0; j < next_level_size; j++)\n        if (next_level[j])\n            kfree(next_level[j]);\n    kfree(next_level);\n\nerr_free_nodes:\n    for (i = 0; i < num_blocks; i++) {\n        if (tree->leaves[i])\n            kfree(tree->leaves[i]);\n    }\n    return -ENOMEM;\n}\n\nstatic int merkle_get_proof(struct merkle_tree *tree, size_t block_index, u8 **proof, size_t *proof_len)\n{\n    struct merkle_node *node;\n    size_t depth = 0, i = 0;\n    size_t max_depth = 0;\n    struct merkle_node *path[64]; /* Max depth for 2^64 blocks */\n\n    if (block_index >= tree->num_leaves)\n        return -EINVAL;\n\n    node = tree->leaves[block_index];\n    while (node != tree->root) {\n        path[depth++] = node;\n        node = node->parent;\n        if (depth > 64)\n            return -ERANGE;\n    }\n    max_depth = depth;\n\n    *proof_len = max_depth - 1;\n    *proof = kcalloc(*proof_len, MERKLE_HASH_SIZE, GFP_KERNEL);\n    if (!*proof)\n        return -ENOMEM;\n\n    for (depth = 1; depth < max_depth; depth++) {\n        struct merkle_node *sibling;\n        node = path[depth];\n\n        if (node->left == path[depth-1])\n            sibling = node->right;\n        else\n            sibling = node->left;\n\n        memcpy(*proof + i * MERKLE_HASH_SIZE, sibling->hash, MERKLE_HASH_SIZE);\n        i++;\n    }\n\n    return 0;\n}\n\nstatic bool merkle_verify_block(struct merkle_tree *tree, const void *block_data,\n                               size_t block_index, u8 **proof, size_t proof_len,\n                               const u8 *root_hash)\n{\n    u8 current_hash[MERKLE_HASH_SIZE];\n    size_t i;\n\n    /* Hash the block data */\n    if (merkle_hash_block(tree, block_data, current_hash))\n        return false;\n\n    /* Compute the root hash from the proof */\n    for (i = 0; i < proof_len; i++) {\n        u8 new_hash[MERKLE_HASH_SIZE];\n        const u8 *left, *right;\n\n        /* Determine left/right order based on index parity */\n        if (block_index % 2 == 0) {\n            left = current_hash;\n            right = *proof + i * MERKLE_HASH_SIZE;\n        } else {\n            left = *proof + i * MERKLE_HASH_SIZE;\n            right = current_hash;\n        }\n\n        if (merkle_hash_pair(tree, left, right, new_hash))\n            return false;\n\n        memcpy(current_hash, new_hash, MERKLE_HASH_SIZE);\n        block_index /= 2;\n    }\n\n    /* Compare with expected root hash */\n    return memcmp(current_hash, root_hash, MERKLE_HASH_SIZE) == 0;\n}"
+  },
+  "score": 0.9,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.9,
+    "merkle_structure_covered": true,
+    "proof_covered": true,
+    "verification_covered": true,
+    "update_covered": false,
+    "merkle_keywords_found": [
+      "merkle",
+      "tree",
+      "root",
+      "hash",
+      "leaf",
+      "node",
+      "level",
+      "parent"
+    ],
+    "proof_keywords_found": [
+      "proof",
+      "path",
+      "verify",
+      "sibling"
+    ],
+    "verification_keywords_found": [
+      "verify",
+      "block",
+      "root hash",
+      "compare"
+    ],
+    "update_keywords_found": [
+      "path"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

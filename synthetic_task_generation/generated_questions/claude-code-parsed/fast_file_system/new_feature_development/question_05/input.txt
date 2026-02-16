@@ -1,0 +1,132 @@
+# New Feature Development Question 5: Workload-Aware Placement (ext4 mballoc)
+
+## Background
+The ext4 multiblock allocator (mballoc) uses several strategies to optimize block allocation. By tracking access patterns, the allocator can choose between contiguous allocation for sequential workloads and spread allocation for random workloads. The allocation context carries hints about the expected access pattern.
+
+## Linux Source Files to Reference
+- `fs/ext4/mballoc.c` - ext4_mb_new_blocks(), allocation strategies
+- `fs/ext4/ext4.h` - ext4_allocation_context flags
+- `fs/ext4/inode.c` - Per-file access pattern tracking
+- `mm/readahead.c` - Sequential access detection
+
+## Problem Statement
+
+Design a workload-aware block placement policy for ext4 that automatically classifies files by access pattern and places them optimally.
+
+## Requirements
+
+1. Automatic workload classification (sequential, random, mixed)
+2. Placement optimization based on detected patterns
+3. Online learning with minimal overhead
+4. Support for workload migration when patterns change
+5. Integration with existing ext4 allocation policies
+
+## Expected Design
+
+Provide a design and implementation in C using kernel types:
+
+```c
+#include <linux/types.h>
+
+#define EXT4_WORKLOAD_SEQUENTIAL 0x01
+#define EXT4_WORKLOAD_RANDOM     0x02
+#define EXT4_WORKLOAD_MIXED      0x03
+#define EXT4_WORKLOAD_UNKNOWN    0x00
+
+#define EXT4_ACCESS_HISTORY_SIZE 16
+
+struct ext4_access_record {
+    u64 offset;
+    u32 size;
+    u8 is_write;
+};
+
+struct ext4_workload_classifier {
+    struct ext4_access_record history[EXT4_ACCESS_HISTORY_SIZE];
+    u32 history_count;
+    u8 classification;
+    u8 confidence;
+};
+
+struct ext4_workload_aware_alloc {
+    struct ext4_workload_classifier *classifiers;  /* Per-inode */
+    u32 max_inodes;
+    u32 seq_threshold;       /* Sequential ratio threshold */
+    u32 reclassify_interval; /* Access count between reclassification */
+};
+
+/*
+ * Key functions to implement:
+ * - ext4_record_access(): Record file access for classification
+ * - ext4_classify_workload(): Determine workload type from history
+ * - ext4_workload_allocate(): Allocate based on workload classification
+ * - ext4_migrate_workload(): Relocate file when pattern changes
+ */
+
+/**
+ * Record a file access event for workload classification.
+ * @param wa Pointer to the workload-aware allocator. Must not be NULL.
+ * @param inode Inode number of the accessed file.
+ * @param offset Offset within the file being accessed.
+ * @param size Size of the access in bytes.
+ * @param is_write Non-zero if this is a write operation, 0 for read.
+ */
+void ext4_record_access(struct ext4_workload_aware_alloc *wa, u32 inode,
+                        u64 offset, u32 size, u8 is_write);
+
+/**
+ * Classify the workload pattern from access history.
+ * @param wc Pointer to the workload classifier. Must not be NULL.
+ * @return Workload classification (EXT4_WORKLOAD_SEQUENTIAL/RANDOM/MIXED/UNKNOWN).
+ */
+u8 ext4_classify_workload(struct ext4_workload_classifier *wc);
+
+/**
+ * Allocate blocks based on the workload classification of the file.
+ * @param wa Pointer to the workload-aware allocator. Must not be NULL.
+ * @param inode Inode number of the file.
+ * @param num_blocks Number of blocks to allocate.
+ * @param parent_dir Inode number of the parent directory.
+ * @return Starting block number on success, -1 on allocation failure.
+ */
+int ext4_workload_allocate(struct ext4_workload_aware_alloc *wa,
+                           u32 inode, u32 num_blocks, u32 parent_dir);
+
+/**
+ * Migrate a file to a different location based on changed workload patterns.
+ * @param wa Pointer to the workload-aware allocator. Must not be NULL.
+ * @param inode Inode number of the file to migrate.
+ * @return 0 on success, -1 if migration not needed or failed.
+ */
+int ext4_migrate_workload(struct ext4_workload_aware_alloc *wa, u32 inode);
+```
+
+## Submission Format
+
+Provide your design and implementation in C using kernel types and conventions. Your response should demonstrate understanding of:
+- The Linux ext4 allocation infrastructure
+- Workload classification techniques
+- Online learning with minimal overhead
+
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, layout is valid
+2. **Locality (30%)**: Data grouping, cylinder utilization
+3. **Performance (30%)**: Sequential and random access times
+
+Different allocation strategies may achieve different locality scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

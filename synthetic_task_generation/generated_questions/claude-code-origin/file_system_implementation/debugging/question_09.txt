@@ -1,0 +1,135 @@
+# Debugging Question 9: Indirect Block Pointer Overflow
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** File System Implementation, Indirect Blocks, Overflow
+**Language:** C
+
+**Context:**
+Large files are experiencing data corruption. Reading past a certain offset
+returns garbage data from unrelated blocks.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3  #include <string.h>
+  4
+  5  #define DIRECT_BLOCKS 12
+  6  #define PTRS_PER_BLOCK 128
+  7  #define BLOCK_SIZE 512
+  8
+  9  struct inode {
+ 10      uint32_t direct[DIRECT_BLOCKS];
+ 11      uint32_t indirect;
+ 12  };
+ 13
+ 14  static uint32_t indirect_blocks[1000][PTRS_PER_BLOCK];
+ 15
+ 16  int get_physical_block(struct inode *inode, int logical_block) {
+ 17      if (logical_block < 0) return -1;
+ 18
+ 19      /* Direct blocks */
+ 20      if (logical_block < DIRECT_BLOCKS) {
+ 21          return inode->direct[logical_block];
+ 22      }
+ 23
+ 24      /* Indirect block - Bug: wrong index calculation */
+ 25      int indirect_index = logical_block;  /* Should subtract DIRECT_BLOCKS */
+ 26      if (indirect_index < PTRS_PER_BLOCK) {
+ 27          uint32_t indirect_blk = inode->indirect;
+ 28          return indirect_blocks[indirect_blk][indirect_index];
+ 29      }
+ 30
+ 31      return -1;  /* Beyond max file size */
+ 32  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 25 (indirect_index should be logical_block - DIRECT_BLOCKS)
+
+**Question 2:** Provide the corrected code.
+
+**Expected Fix:**
+```c
+ 16  int get_physical_block(struct inode *inode, int logical_block) {
+ 17      if (logical_block < 0) return -1;
+ 18
+ 19      /* Direct blocks */
+ 20      if (logical_block < DIRECT_BLOCKS) {
+ 21          return inode->direct[logical_block];
+ 22      }
+ 23
+ 24      /* Indirect block - Fix: correct index calculation */
+ 25      int indirect_index = logical_block - DIRECT_BLOCKS;
+ 26      if (indirect_index < PTRS_PER_BLOCK) {
+ 27          uint32_t indirect_blk = inode->indirect;
+ 28          return indirect_blocks[indirect_blk][indirect_index];
+ 29      }
+ 30
+ 31      return -1;
+ 32  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define DIRECT_BLOCKS 12
+#define PTRS_PER_BLOCK 16
+#define BLOCK_SIZE 64
+
+struct inode {
+    uint32_t direct[DIRECT_BLOCKS];
+    uint32_t indirect;
+};
+
+static uint32_t indirect_blocks[100][PTRS_PER_BLOCK];
+
+__STUDENT_CODE__
+
+int main() {
+    struct inode inode;
+    int passed = 0;
+
+    /* Setup */
+    for (int i = 0; i < DIRECT_BLOCKS; i++) {
+        inode.direct[i] = 100 + i;  /* Direct blocks: 100-111 */
+    }
+    inode.indirect = 1;
+    for (int i = 0; i < PTRS_PER_BLOCK; i++) {
+        indirect_blocks[1][i] = 200 + i;  /* Indirect: 200-215 */
+    }
+
+    /* Test 1: Direct block access */
+    if (get_physical_block(&inode, 5) == 105) {
+        printf("Test 1 (direct): PASS\n"); passed++;
+    } else { printf("Test 1 (direct %d): FAIL\n", get_physical_block(&inode, 5)); }
+
+    /* Test 2: First indirect block (logical 12 -> index 0) */
+    if (get_physical_block(&inode, 12) == 200) {
+        printf("Test 2 (first indirect): PASS\n"); passed++;
+    } else { printf("Test 2 (first indirect %d): FAIL\n", get_physical_block(&inode, 12)); }
+
+    /* Test 3: Middle indirect block (logical 15 -> index 3) */
+    if (get_physical_block(&inode, 15) == 203) {
+        printf("Test 3 (mid indirect): PASS\n"); passed++;
+    } else { printf("Test 3 (mid indirect %d): FAIL\n", get_physical_block(&inode, 15)); }
+
+    /* Test 4: Last direct block */
+    if (get_physical_block(&inode, 11) == 111) {
+        printf("Test 4 (last direct): PASS\n"); passed++;
+    } else { printf("Test 4 (last direct %d): FAIL\n", get_physical_block(&inode, 11)); }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

@@ -1,0 +1,107 @@
+# Performance Optimization Question 1: Cylinder Group Block Allocation
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** Fast File System, Cylinder Groups, Block Locality
+**Language:** C
+
+**Performance Metric:** Average seek distance between file blocks (in cylinder groups)
+**Measurement Method:** Track CG distances for sequential block allocations
+**Baseline:** Random allocation across all CGs (high seek distance)
+**Target:** <0.5 average CG distance (most blocks in same CG)
+
+**Potential Optimization Methods:**
+- Allocate blocks in same CG as inode
+- Track CG free counts for quick decisions
+- Use goal-oriented allocation toward preferred CG
+
+**Required Implementation:**
+```c
+#define NUM_CG 8
+#define BLOCKS_PER_CG 256
+
+struct cg_allocator {
+    int free_blocks[NUM_CG];
+    int last_alloc_cg;
+    int total_seeks;
+    int total_allocs;
+};
+
+void cga_init(struct cg_allocator *cga);
+int cga_alloc_block(struct cg_allocator *cga, int preferred_cg);
+double cga_avg_seek_distance(struct cg_allocator *cga);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+#include <stdlib.h>
+
+#define NUM_CG 8
+#define BLOCKS_PER_CG 256
+
+struct cg_allocator {
+    int free_blocks[NUM_CG];
+    int last_alloc_cg;
+    int total_seeks;
+    int total_allocs;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct cg_allocator cga;
+    int passed = 0;
+
+    cga_init(&cga);
+
+    /* Test 1: Allocations prefer same CG */
+    for (int i = 0; i < 50; i++) {
+        cga_alloc_block(&cga, 3);  /* Prefer CG 3 */
+    }
+    double avg_seek = cga_avg_seek_distance(&cga);
+    if (avg_seek < 0.5) {
+        printf("Test 1 (locality %.2f): PASS\n", avg_seek);
+        passed++;
+    } else {
+        printf("Test 1 (locality %.2f): FAIL\n", avg_seek);
+    }
+
+    /* Test 2: Falls back when preferred is full */
+    cga_init(&cga);
+    cga.free_blocks[3] = 10;  /* Limit CG 3 */
+    for (int i = 0; i < 20; i++) {
+        cga_alloc_block(&cga, 3);
+    }
+    if (cga.total_allocs == 20) {
+        printf("Test 2 (fallback): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (fallback): FAIL\n");
+    }
+
+    /* Test 3: Multiple files maintain locality */
+    cga_init(&cga);
+    for (int file = 0; file < 5; file++) {
+        int pref_cg = file % NUM_CG;
+        for (int blk = 0; blk < 10; blk++) {
+            cga_alloc_block(&cga, pref_cg);
+        }
+    }
+    avg_seek = cga_avg_seek_distance(&cga);
+    if (avg_seek < 1.0) {
+        printf("Test 3 (multi-file %.2f): PASS\n", avg_seek);
+        passed++;
+    } else {
+        printf("Test 3 (multi-file %.2f): FAIL\n", avg_seek);
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed >= 2 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test: 33%
+- Pass threshold: 2/3 tests

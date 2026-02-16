@@ -1,0 +1,167 @@
+# Performance Optimization Question 2: Cleaning Efficiency
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** LFS, Garbage Collection, Cost-Benefit
+**Language:** C
+
+**Performance Metric:** Cleaning efficiency (bytes reclaimed / bytes written during clean)
+**Measurement Method:** Freed space / (live data copied + new segment overhead)
+**Baseline:** 50% efficiency with random segment selection
+**Target:** >80% efficiency with cost-benefit selection
+
+**Potential Optimization Methods:**
+- Cost-benefit analysis: (1-u)*age/(1+u)
+- Prioritize segments with low utilization
+- Consider segment age (cold data more stable)
+- Greedy selection of best candidates
+
+**Task:**
+Implement efficient segment selection for garbage collection.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_SEGMENTS 64
+
+typedef struct {
+    double utilization;  /* 0.0 to 1.0 */
+    uint32_t age;        /* Higher = older */
+    bool is_free;
+} SegmentMeta;
+
+typedef struct {
+    SegmentMeta segments[MAX_SEGMENTS];
+    int num_segments;
+} CleanerState;
+
+/* Initialize cleaner state */
+void cleaner_init(CleanerState *cs, int num_segments);
+
+/* Set segment metadata */
+void cleaner_set_segment(CleanerState *cs, int seg_id, double util, uint32_t age);
+
+/* Calculate cost-benefit score for segment */
+double cleaner_calc_score(CleanerState *cs, int seg_id);
+
+/* Select best segment to clean (highest score, not free) */
+int cleaner_select_best(CleanerState *cs);
+
+/* Mark segment as cleaned (free) */
+void cleaner_mark_free(CleanerState *cs, int seg_id);
+
+/* Get average utilization of non-free segments */
+double cleaner_avg_utilization(CleanerState *cs);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <math.h>
+
+#define MAX_SEGMENTS 64
+
+typedef struct {
+    double utilization;
+    uint32_t age;
+    bool is_free;
+} SegmentMeta;
+
+typedef struct {
+    SegmentMeta segments[MAX_SEGMENTS];
+    int num_segments;
+} CleanerState;
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    CleanerState cs;
+
+    /* Test 1: Cost-benefit formula correct */
+    cleaner_init(&cs, 10);
+    cleaner_set_segment(&cs, 0, 0.5, 10);  /* (1-0.5)*10/(1+0.5) = 3.33 */
+    double score = cleaner_calc_score(&cs, 0);
+    if (fabs(score - 3.33) < 0.1) {
+        printf("Test 1 (formula): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (formula): FAIL (got %.2f)\n", score);
+    }
+
+    /* Test 2: Selects segment with highest score */
+    cleaner_init(&cs, 5);
+    cleaner_set_segment(&cs, 0, 0.8, 20);  /* (0.2*20)/1.8 = 2.22 */
+    cleaner_set_segment(&cs, 1, 0.3, 20);  /* (0.7*20)/1.3 = 10.77 */
+    cleaner_set_segment(&cs, 2, 0.5, 10);  /* (0.5*10)/1.5 = 3.33 */
+    int best = cleaner_select_best(&cs);
+    if (best == 1) {
+        printf("Test 2 (select best): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (select best): FAIL (got %d)\n", best);
+    }
+
+    /* Test 3: Full segments have 0 score */
+    cleaner_set_segment(&cs, 3, 1.0, 100);
+    if (fabs(cleaner_calc_score(&cs, 3)) < 0.01) {
+        printf("Test 3 (full = 0): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (full = 0): FAIL\n");
+    }
+
+    /* Test 4: Free segments not selected */
+    cleaner_mark_free(&cs, 1);  /* Mark best as free */
+    best = cleaner_select_best(&cs);
+    if (best != 1 && best >= 0) {
+        printf("Test 4 (skip free): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (skip free): FAIL\n");
+    }
+
+    /* Test 5: Efficiency improvement over random */
+    cleaner_init(&cs, 20);
+    for (int i = 0; i < 20; i++) {
+        cleaner_set_segment(&cs, i, 0.1 * (i % 10), 100 - i * 3);
+    }
+    /* Multiple selections should pick low utilization first */
+    int selections[5];
+    for (int i = 0; i < 5; i++) {
+        selections[i] = cleaner_select_best(&cs);
+        if (selections[i] >= 0) cleaner_mark_free(&cs, selections[i]);
+    }
+    /* Check that selected segments have low average utilization */
+    int good_selections = 0;
+    for (int i = 0; i < 5; i++) {
+        if (selections[i] >= 0 && cs.segments[selections[i]].utilization < 0.5) {
+            good_selections++;
+        }
+    }
+    if (good_selections >= 4) {
+        printf("Test 5 (efficiency): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (efficiency): FAIL\n");
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed >= 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2 -lm")
+    return {"score": result.passed / 5, "passed": result.passed, "total": 5}
+```
+
+**Scoring:**
+- Each test: 20%
+- Pass threshold: 4/5 tests (80%)

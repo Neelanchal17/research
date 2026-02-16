@@ -1,0 +1,22 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-15T22:06:23.499460",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "raid/debugging/question_08",
+  "input_tokens": 1162,
+  "output_tokens": 1625,
+  "total_tokens": 2787,
+  "prompt_length": 4347,
+  "llm_response": {
+    "answer": "B",
+    "code": "/*\n * Fixed RAID-10 read balancing implementation\n *\n * The original code always selected the primary disk of a mirror pair\n * and returned an error when that disk was marked failed.  The fix adds\n * proper mirror selection that (1) prefers healthy disks, (2) balances\n * reads between the two mirrors based on the per\u2011disk read counters, and\n * (3) falls back to the alternate mirror when the first choice has failed.\n *\n * The test harness supplies the struct raid10_array definition and the\n * prototypes for the three functions below.  No other kernel headers are\n * required \u2013 only the standard C library is used.\n */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n\n/* The struct definition and macro NUM_DISKS are provided by the harness */\n\n/* -------------------------------------------------------------------\n * init_array \u2013 initialise a raid10_array instance.\n * ------------------------------------------------------------------- */\nvoid init_array(struct raid10_array *array)\n{\n    if (!array)\n        return;\n    memset(array->disks, 0, sizeof(array->disks));\n    memset(array->disk_failed, 0, sizeof(array->disk_failed));\n    memset(array->read_count, 0, sizeof(array->read_count));\n}\n\n/* -------------------------------------------------------------------\n * select_best_mirror \u2013 return the disk index to use for a given pair.\n *\n *  pair : index of the mirror pair (0 \u2026 NUM_DISKS/2\u20111)\n *  Returns the selected disk number (0 \u2026 NUM_DISKS\u20111) or -1 if both\n *  members of the pair are failed.\n * ------------------------------------------------------------------- */\nstatic int select_best_mirror(const struct raid10_array *array, int pair)\n{\n    int primary   = pair * 2;\n    int secondary = primary + 1;\n    bool pri_ok   = !array->disk_failed[primary];\n    bool sec_ok   = !array->disk_failed[secondary];\n\n    if (pri_ok && sec_ok) {\n        /* Both healthy \u2013 choose the one with the smaller read count */\n        if (array->read_count[primary] <= array->read_count[secondary])\n            return primary;\n        else\n            return secondary;\n    }\n    if (pri_ok)\n        return primary;\n    if (sec_ok)\n        return secondary;\n    return -1; /* both failed */\n}\n\n/* -------------------------------------------------------------------\n * balancing \u2013 wrapper used by the harness (kept for compatibility).\n * ------------------------------------------------------------------- */\nint balancing(struct raid10_array *array, int pair)\n{\n    return select_best_mirror(array, pair);\n}\n\n/* -------------------------------------------------------------------\n * raid10_read \u2013 read a logical block from the RAID\u201110 array.\n *\n *  logical_block : the logical block number to read.\n *  buffer        : user\u2011provided destination buffer (BLOCK_SIZE bytes).\n *\n *  Returns 0 on success, -1 if the required mirror pair is completely\n *  failed, or a negative errno value on parameter errors.\n * ------------------------------------------------------------------- */\nint raid10_read(struct raid10_array *array, int logical_block, uint8_t *buffer)\n{\n    const int blocks_per_stripe = NUM_DISKS / 2; /* number of mirror pairs */\n    int pair, offset, disk;\n\n    if (!array || !buffer || logical_block < 0)\n        return -EINVAL;\n\n    pair   = logical_block % blocks_per_stripe;\n    offset = logical_block / blocks_per_stripe;\n\n    disk = select_best_mirror(array, pair);\n    if (disk < 0)\n        return -1;            /* both mirrors in the pair have failed */\n\n    /* Copy the data from the selected disk into the caller's buffer */\n    memcpy(buffer, array->disks[disk][offset], BLOCK_SIZE);\n    /* Update the read\u2011distribution counter */\n    ((struct raid10_array *)array)->read_count[disk]++;\n    return 0;\n}\n"
+  },
+  "score": 0.3,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.3
+  },
+  "error": null,
+  "error_traceback": null
+}

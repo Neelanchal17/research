@@ -1,0 +1,31 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-14T12:10:18.329655",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "data_integrity/performance_optimizations/question_09",
+  "input_tokens": 946,
+  "output_tokens": 1005,
+  "total_tokens": 1951,
+  "prompt_length": 4197,
+  "llm_response": {
+    "code": "static void lazy_end_io(struct bio *bio)\n{\n    struct lazy_read_ctx *ctx = bio->bi_private;\n    struct dm_integrity_c *ic = ctx->ic;\n    bool success = bio->bi_status == 0;\n\n    if (success && !ic->fail_on_corruption) {\n        struct page *page = bio_first_page_all(bio);\n        if (page && ctx->block) {\n            ctx->block->page = page;\n            if (!lazy_block_verify(ctx->block)) {\n                success = false;\n                dm_integrity_io_error(ic, \"lazy verification failed\", -EILSEQ);\n            }\n        }\n    }\n\n    bio->bi_end_io = ctx->original_bi_end_io;\n    bio->bi_private = ctx->original_bi_private;\n\n    if (!success) {\n        bio->bi_status = BLK_STS_PROTECTION;\n    }\n\n    bio_endio(bio);\n\n    kfree(ctx->block);\n    kfree(ctx);\n}\n\nstatic void dm_integrity_map_read(struct dm_target *ti, struct bio *bio)\n{\n    struct dm_integrity_c *ic = ti->private;\n    sector_t sector = bio->bi_iter.bi_sector - ti->begin;\n    unsigned int n_sectors = bio_sectors(bio);\n    struct bvec_iter iter;\n    struct bio_vec bv;\n    struct lazy_read_ctx *ctx;\n\n    if (ic->mode != INTEGRITY_MODE_LAZY || bio_op(bio) != REQ_OP_READ) {\n        dm_integrity_map(ti, bio);\n        return;\n    }\n\n    ctx = kmalloc(sizeof(*ctx), GFP_NOIO);\n    if (!ctx) {\n        bio->bi_status = BLK_STS_RESOURCE;\n        bio_endio(bio);\n        return;\n    }\n\n    ctx->ic = ic;\n    ctx->bio = bio;\n    ctx->original_bi_end_io = bio->bi_end_io;\n    ctx->original_bi_private = bio->bi_private;\n    bio->bi_end_io = lazy_end_io;\n    bio->bi_private = ctx;\n\n    bio_for_each_segment(bv, bio, iter) {\n        sector_t sector_offset = iter.bi_sector - bio->bi_iter.bi_sector;\n        sector_t sector_pos = sector + sector_offset;\n        struct lazy_verified_block *block;\n        u32 checksum;\n\n        if (dm_integrity_read_tag(ic, &checksum, sector_pos)) {\n            bio->bi_status = BLK_STS_IOERR;\n            bio_endio(bio);\n            kfree(ctx);\n            return;\n        }\n\n        block = lazy_block_alloc(bv.bv_page, checksum);\n        if (!block) {\n            bio->bi_status = BLK_STS_RESOURCE;\n            bio_endio(bio);\n            kfree(ctx);\n            return;\n        }\n        ctx->block = block;\n\n        if (ic->fail_on_corruption && !lazy_block_verify(block)) {\n            bio->bi_status = BLK_STS_PROTECTION;\n            bio_endio(bio);\n            kfree(block);\n            kfree(ctx);\n            return;\n        }\n    }\n\n    dm_integrity_map(ti, bio);\n}\n\nstatic int dm_integrity_ctr(struct dm_target *ti, unsigned int argc, char **argv)\n{\n    struct dm_integrity_c *ic;\n    int ret;\n\n    ic = kzalloc(sizeof(*ic), GFP_KERNEL);\n    if (!ic) {\n        ti->error = \"Cannot allocate context\";\n        return -ENOMEM;\n    }\n\n    ret = dm_integrity_ctr_common(ti, argc, argv, ic);\n    if (ret) {\n        kfree(ic);\n        return ret;\n    }\n\n    if (ic->mode == INTEGRITY_MODE_LAZY) {\n        ti->num_flush_bios = 0;\n        ti->flush_supported = false;\n    }\n\n    ti->private = ic;\n    return 0;\n}\n\nstatic void dm_integrity_dtr(struct dm_target *ti)\n{\n    struct dm_integrity_c *ic = ti->private;\n\n    if (ic->mode == INTEGRITY_MODE_LAZY) {\n        /* Ensure all lazy contexts are cleaned up */\n        /* This is handled in lazy_end_io */\n    }\n\n    dm_integrity_dtr_common(ti);\n}"
+  },
+  "score": 0.4,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.4,
+    "lazy_pattern_covered": true,
+    "security_covered": false,
+    "performance_covered": false,
+    "lazy_keywords_found": [
+      "lazy",
+      "verify",
+      "_verified"
+    ],
+    "security_keywords_found": [],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

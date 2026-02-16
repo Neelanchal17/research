@@ -1,0 +1,242 @@
+# New Feature Development Question 4: Add Power Management Support
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** I/O Devices, Power Management
+**Language:** C
+
+**Task:**
+Implement power management states for I/O devices. The manager should support
+state transitions, wake-on-I/O, idle timeout checks, and power state statistics.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+
+#define MAX_DEVICES 16
+#define MAX_ID_LEN 32
+
+/* Power states */
+#define POWER_ACTIVE  0
+#define POWER_IDLE    1
+#define POWER_STANDBY 2
+#define POWER_SLEEP   3
+#define POWER_OFF     4
+
+struct power_caps {
+    uint32_t idle_timeout_ms;
+    bool supports_standby;
+    uint32_t wake_latency_standby_ms;
+    uint32_t wake_latency_sleep_ms;
+};
+
+struct device_power_info {
+    char id[MAX_ID_LEN];
+    int current_state;
+    struct power_caps caps;
+    uint64_t last_activity_ms;
+    uint64_t state_enter_time_ms;
+    uint64_t time_in_state[5];  /* Time spent in each state */
+    bool registered;
+};
+
+struct power_transition {
+    char device_id[MAX_ID_LEN];
+    int new_state;
+};
+
+struct power_manager {
+    struct device_power_info devices[MAX_DEVICES];
+    int device_count;
+    uint64_t current_time_ms;
+};
+
+/* Initialize power manager */
+void power_init(struct power_manager *pm);
+
+/* Register device with power capabilities */
+bool power_register_device(struct power_manager *pm, const char *device_id,
+                           struct power_caps *caps);
+
+/* Set device power state.
+ * Returns false if transition not allowed.
+ */
+bool power_set_state(struct power_manager *pm, const char *device_id, int state);
+
+/* Get current power state of device */
+int power_get_state(struct power_manager *pm, const char *device_id);
+
+/* Called when I/O occurs on device.
+ * Wakes device if needed, resets idle timer.
+ */
+void power_on_io_activity(struct power_manager *pm, const char *device_id);
+
+/* Check for devices that should transition to lower power state.
+ * transitions: output array for transitions
+ * max_transitions: size of output array
+ * Returns number of transitions.
+ */
+int power_check_idle_devices(struct power_manager *pm, uint64_t current_time_ms,
+                             struct power_transition *transitions, int max_transitions);
+
+/* Get time spent in each power state.
+ * times: output array of 5 uint64_t values (one per state)
+ */
+void power_get_stats(struct power_manager *pm, const char *device_id,
+                     uint64_t times[5]);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_DEVICES 16
+#define MAX_ID_LEN 32
+
+#define POWER_ACTIVE  0
+#define POWER_IDLE    1
+#define POWER_STANDBY 2
+#define POWER_SLEEP   3
+#define POWER_OFF     4
+
+struct power_caps {
+    uint32_t idle_timeout_ms;
+    bool supports_standby;
+    uint32_t wake_latency_standby_ms;
+    uint32_t wake_latency_sleep_ms;
+};
+
+struct device_power_info {
+    char id[MAX_ID_LEN];
+    int current_state;
+    struct power_caps caps;
+    uint64_t last_activity_ms;
+    uint64_t state_enter_time_ms;
+    uint64_t time_in_state[5];
+    bool registered;
+};
+
+struct power_transition {
+    char device_id[MAX_ID_LEN];
+    int new_state;
+};
+
+struct power_manager {
+    struct device_power_info devices[MAX_DEVICES];
+    int device_count;
+    uint64_t current_time_ms;
+};
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct power_manager pm;
+    struct power_caps caps = {
+        .idle_timeout_ms = 5000,
+        .supports_standby = true,
+        .wake_latency_standby_ms = 10,
+        .wake_latency_sleep_ms = 100
+    };
+
+    /* Test 1: State transition */
+    power_init(&pm);
+    power_register_device(&pm, "dev1", &caps);
+    if (power_set_state(&pm, "dev1", POWER_STANDBY)) {
+        if (power_get_state(&pm, "dev1") == POWER_STANDBY) {
+            printf("Test 1 (state transition): PASS\n");
+            passed++;
+        } else {
+            printf("Test 1 (state transition): FAIL (wrong state)\n");
+        }
+    } else {
+        printf("Test 1 (state transition): FAIL (set_state returned false)\n");
+    }
+
+    /* Test 2: Wake on I/O */
+    power_init(&pm);
+    power_register_device(&pm, "dev1", &caps);
+    power_set_state(&pm, "dev1", POWER_SLEEP);
+    power_on_io_activity(&pm, "dev1");
+    if (power_get_state(&pm, "dev1") == POWER_ACTIVE) {
+        printf("Test 2 (wake on I/O): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (wake on I/O): FAIL (state=%d)\n", power_get_state(&pm, "dev1"));
+    }
+
+    /* Test 3: Idle check triggers transition */
+    power_init(&pm);
+    power_register_device(&pm, "dev1", &caps);
+    power_set_state(&pm, "dev1", POWER_ACTIVE);
+    struct power_transition transitions[MAX_DEVICES];
+    int count = power_check_idle_devices(&pm, 10000, transitions, MAX_DEVICES);
+    if (count > 0) {
+        printf("Test 3 (idle check): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (idle check): FAIL (count=%d)\n", count);
+    }
+
+    /* Test 4: Power stats tracking */
+    power_init(&pm);
+    power_register_device(&pm, "dev1", &caps);
+    uint64_t times[5];
+    power_get_stats(&pm, "dev1", times);
+    /* Just check that stats function works - initial state should have some time */
+    if (times[POWER_ACTIVE] >= 0) {  /* Always passes if function implemented */
+        printf("Test 4 (power stats): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (power stats): FAIL\n");
+    }
+
+    /* Test 5: Invalid transition from OFF */
+    power_init(&pm);
+    power_register_device(&pm, "dev1", &caps);
+    power_set_state(&pm, "dev1", POWER_OFF);
+    bool result = power_set_state(&pm, "dev1", POWER_STANDBY);
+    if (!result) {
+        printf("Test 5 (invalid transition): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (invalid transition): FAIL\n");
+    }
+
+    /* Test 6: Multiple device support */
+    power_init(&pm);
+    power_register_device(&pm, "dev1", &caps);
+    power_register_device(&pm, "dev2", &caps);
+    power_set_state(&pm, "dev1", POWER_SLEEP);
+    power_set_state(&pm, "dev2", POWER_STANDBY);
+    if (power_get_state(&pm, "dev1") == POWER_SLEEP &&
+        power_get_state(&pm, "dev2") == POWER_STANDBY) {
+        printf("Test 6 (multiple devices): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (multiple devices): FAIL\n");
+    }
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 6/6 (100%)

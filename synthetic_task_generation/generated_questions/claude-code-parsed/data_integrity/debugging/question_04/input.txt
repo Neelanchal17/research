@@ -1,0 +1,103 @@
+# Debugging Question 4: Background Verification Issue
+
+## Background
+Data integrity mechanisms are essential for detecting and preventing silent data corruption in storage systems. Background scrubbing processes verify data integrity while the system is running. Proper synchronization between scrubbing operations and concurrent I/O is essential to avoid false corruption reports when data is being legitimately modified.
+
+## Linux Source Files Reference
+- fs/btrfs/scrub.c - Btrfs scrub implementation
+- include/linux/spinlock.h - Spinlock primitives
+- include/linux/mutex.h - Mutex primitives
+
+## Context
+The background scrubber occasionally reports data corruption on blocks that are being actively written by applications. When the flagged blocks are immediately re-verified, they show no corruption.
+
+
+## Buggy Code
+
+```c
+ 1  #include <stdint.h>
+ 2  #include <stdbool.h>
+ 3  typedef uint8_t u8;
+ 4  typedef uint32_t u32;
+ 5  struct scrubber {
+ 6      spinlock_t lock;
+ 7  };
+ 8  bool scrub_block(Scrubber *s, u32 block_id) {
+ 9      u8 *data = storage_read(block_id);
+10      u32 stored_cs = checksum_store_get(block_id);
+11      u32 computed_cs = compute_checksum(data);
+12      if (computed_cs != stored_cs) {
+13          report_corruption(block_id);
+14          return false;
+15      }
+16      return true;
+17  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Incorrect block address calculation at lines 9-10
+B) Missing synchronization at lines 8-17 - no locking to prevent concurrent modification during verification
+C) Checksum algorithm weakness at lines 11-12
+D) Buffer reuse without clearing at line 9
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define SECTOR_SIZE 512
+#define T10_DIF_SIZE 8
+
+struct t10_dif {
+    u16 guard_tag;
+    u16 app_tag;
+    u32 ref_tag;
+};
+
+/* Helper function provided */
+u16 crc16_t10dif(const void *data, size_t len);
+```
+
+**Required functions to implement:**
+- `void generate_dif(const u8 *data, size_t len, u32 sector_num, struct t10_dif *dif)` - Generate T10 DIF (Data Integrity Field) protection information for a sector.
+  @param data: Pointer to the sector data buffer (typically 512 bytes). Must not be NULL.
+  @param len: Length of the sector data in bytes. Typically SECTOR_SIZE (512).
+  @param sector_num: Logical sector number to store in ref_tag for misdirected write detection.
+  @param dif: Output pointer to t10_dif structure to populate. Must not be NULL.
+  Computes guard_tag using crc16_t10dif, sets app_tag to 0, and sets ref_tag to sector_num. (no return value)
+- `bool verify_dif(const u8 *data, size_t len, const struct t10_dif *dif, u32 sector_num)` - Verify T10 DIF protection information for a sector.
+  @param data: Pointer to the sector data buffer to verify. Must not be NULL.
+  @param len: Length of the sector data in bytes.
+  @param dif: Pointer to the t10_dif structure containing expected values. Must not be NULL.
+  @param sector_num: Expected sector number to verify against dif->ref_tag.
+  Return: true if guard_tag matches computed CRC AND ref_tag matches expected sector_num (data integrity and location verified). false if either check fails (data corruption or misdirected write detected).
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

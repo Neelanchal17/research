@@ -1,0 +1,132 @@
+# Handle Lifecycle Management Issue
+
+## Background
+When the NFS server invalidates a file handle (e.g., due to file deletion), the client must ensure no in-flight operations continue using the invalidated handle. Proper lifecycle management is essential to avoid accessing freed resources.
+
+## Problem Description
+The client occasionally crashes with a segmentation fault during file operations. Core dumps show access to freed memory in the file handle structure. The crash occurs during periods of high file creation and deletion activity.
+
+## Context
+Closing a file and immediately reopening it sometimes returns EACCES. Waiting a few seconds allows the reopen to succeed.
+
+
+## Buggy Code
+```c
+ 1  #include <stdint.h>
+ 2  #include <stdlib.h>
+ 3  #include <stdbool.h>
+ 4  #include <pthread.h>
+ 5  typedef struct {
+ 6      uint64_t handle_id;
+ 7      uint32_t generation;
+ 8      char *path;
+ 9      bool valid;
+10  } file_handle_t;
+11  typedef struct {
+12      file_handle_t *handle;
+13      int operation;
+14      bool completed;
+15  } pending_op_t;
+16  typedef struct {
+17      file_handle_t **handles;
+18      int num_handles;
+19      pending_op_t *pending_ops;
+20      int num_pending;
+21      pthread_mutex_t lock;
+22  } handle_manager_t;
+23  void invalidate_handle(handle_manager_t *mgr, uint64_t handle_id) {
+24      pthread_mutex_lock(&mgr->lock);
+25      for (int i = 0; i < mgr->num_handles; i++) {
+26          if (mgr->handles[i]->handle_id == handle_id) {
+27              file_handle_t *h = mgr->handles[i];
+28              h->valid = false;
+29              free(h->path);
+30              free(h);
+31              mgr->handles[i] = mgr->handles[mgr->num_handles - 1];
+32              mgr->num_handles--;
+33              break;
+34          }
+35      }
+36      pthread_mutex_unlock(&mgr->lock);
+37  }
+38  int do_file_operation(handle_manager_t *mgr, pending_op_t *op) {
+39      pthread_mutex_lock(&mgr->lock);
+40      file_handle_t *h = op->handle;
+41      pthread_mutex_unlock(&mgr->lock);
+42      if (!h->valid) {
+43          return -1;
+44      }
+45      return 0;
+46  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Permission cache not updated at line 28
+B) Handle freed while still referenced at lines 23-37 - frees handle without checking for pending operations
+C) Session state inconsistent at line 24
+D) Lease renewal overlap at line 30
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <pthread.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+typedef struct {
+    uint64_t handle_id;
+    uint32_t generation;
+    char *path;
+    bool valid;
+    int refcount;  // Reference count for safe invalidation
+} file_handle_t;
+
+typedef struct {
+    file_handle_t *handle;
+    int operation;
+    bool completed;
+} pending_op_t;
+
+typedef struct {
+    file_handle_t **handles;
+    int num_handles;
+    int capacity;
+    pending_op_t *pending_ops;
+    int num_pending;
+    pthread_mutex_t lock;
+} handle_manager_t;
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

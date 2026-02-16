@@ -1,0 +1,257 @@
+# New Feature Development Question 4: RAID Online Array Expansion
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** RAID, Array Expansion, Data Migration, Online Resize
+**Language:** C
+
+**Task:**
+Implement RAID array online expansion that allows adding a new disk to an existing
+RAID-5 array without taking it offline. The expansion requires redistributing
+existing stripes across the new disk configuration.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define BLOCK_SIZE 64
+#define MAX_DISKS 8
+#define MAX_STRIPES 100
+
+typedef enum {
+    EXPAND_IDLE,
+    EXPAND_IN_PROGRESS,
+    EXPAND_COMPLETE
+} ExpansionState;
+
+typedef struct {
+    uint8_t disks[MAX_DISKS][MAX_STRIPES][BLOCK_SIZE];
+    int num_disks;
+    int num_stripes;
+    ExpansionState state;
+    int old_num_disks;
+    int stripes_migrated;
+} ExpandableRAID;
+
+/* Initialize array with given disk count */
+void expand_init(ExpandableRAID *array, int num_disks);
+
+/* Start expansion by adding a new disk */
+int expand_start(ExpandableRAID *array);
+
+/* Migrate one stripe to new layout, return 0 if done, 1 if more work */
+int expand_migrate_stripe(ExpandableRAID *array);
+
+/* Get expansion progress (0-100%) */
+int expand_progress(ExpandableRAID *array);
+
+/* Check if expansion is complete */
+bool expand_is_complete(ExpandableRAID *array);
+
+/* Read data during expansion (handles both old and new layout) */
+int expand_read(ExpandableRAID *array, int stripe, int disk, uint8_t *output);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define BLOCK_SIZE 8
+#define MAX_DISKS 8
+#define MAX_STRIPES 10
+
+typedef enum {
+    EXPAND_IDLE,
+    EXPAND_IN_PROGRESS,
+    EXPAND_COMPLETE
+} ExpansionState;
+
+typedef struct {
+    uint8_t disks[MAX_DISKS][MAX_STRIPES][BLOCK_SIZE];
+    int num_disks;
+    int num_stripes;
+    ExpansionState state;
+    int old_num_disks;
+    int stripes_migrated;
+} ExpandableRAID;
+
+__STUDENT_CODE__
+
+void setup_data(ExpandableRAID *array) {
+    for (int s = 0; s < array->num_stripes; s++) {
+        for (int d = 0; d < array->num_disks; d++) {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                array->disks[d][s][i] = (s * 10 + d + i) & 0xFF;
+            }
+        }
+    }
+}
+
+int main() {
+    ExpandableRAID array;
+    int passed = 0;
+
+    /* Test 1: Initialize array */
+    expand_init(&array, 4);
+    if (array.num_disks == 4 && array.state == EXPAND_IDLE) {
+        printf("Test 1 (init): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (init): FAIL\n");
+    }
+
+    /* Test 2: Start expansion */
+    expand_init(&array, 4);
+    array.num_stripes = MAX_STRIPES;
+    setup_data(&array);
+
+    int ret = expand_start(&array);
+    if (ret == 0 && array.state == EXPAND_IN_PROGRESS && array.num_disks == 5) {
+        printf("Test 2 (start expand): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (start expand): FAIL\n");
+    }
+
+    /* Test 3: Migration progress */
+    expand_init(&array, 4);
+    array.num_stripes = MAX_STRIPES;
+    setup_data(&array);
+    expand_start(&array);
+
+    for (int i = 0; i < MAX_STRIPES / 2; i++) {
+        expand_migrate_stripe(&array);
+    }
+
+    int prog = expand_progress(&array);
+    if (prog >= 45 && prog <= 55) {
+        printf("Test 3 (progress %d%%): PASS\n", prog);
+        passed++;
+    } else {
+        printf("Test 3 (progress %d%%): FAIL\n", prog);
+    }
+
+    /* Test 4: Complete expansion */
+    expand_init(&array, 4);
+    array.num_stripes = MAX_STRIPES;
+    setup_data(&array);
+    expand_start(&array);
+
+    while (!expand_is_complete(&array)) {
+        expand_migrate_stripe(&array);
+    }
+
+    if (array.state == EXPAND_COMPLETE && array.num_disks == 5) {
+        printf("Test 4 (complete): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (complete): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void expand_init(ExpandableRAID *array, int num_disks) {
+    memset(array, 0, sizeof(ExpandableRAID));
+    array->num_disks = num_disks;
+    array->num_stripes = MAX_STRIPES;
+    array->state = EXPAND_IDLE;
+    array->old_num_disks = num_disks;
+    array->stripes_migrated = 0;
+}
+
+int expand_start(ExpandableRAID *array) {
+    if (array->state != EXPAND_IDLE) {
+        return -1;
+    }
+    if (array->num_disks >= MAX_DISKS) {
+        return -1;
+    }
+
+    array->old_num_disks = array->num_disks;
+    array->num_disks++;
+    array->state = EXPAND_IN_PROGRESS;
+    array->stripes_migrated = 0;
+
+    /* Initialize new disk to zero */
+    memset(array->disks[array->num_disks - 1], 0,
+           sizeof(array->disks[0]));
+
+    return 0;
+}
+
+int expand_migrate_stripe(ExpandableRAID *array) {
+    if (array->state != EXPAND_IN_PROGRESS) {
+        return -1;
+    }
+
+    if (array->stripes_migrated >= array->num_stripes) {
+        array->state = EXPAND_COMPLETE;
+        return 0;
+    }
+
+    int s = array->stripes_migrated;
+
+    /* Recompute parity for stripe with new disk count */
+    int parity_disk = s % array->num_disks;
+    memset(array->disks[parity_disk][s], 0, BLOCK_SIZE);
+
+    for (int d = 0; d < array->num_disks; d++) {
+        if (d != parity_disk) {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                array->disks[parity_disk][s][i] ^= array->disks[d][s][i];
+            }
+        }
+    }
+
+    array->stripes_migrated++;
+
+    if (array->stripes_migrated >= array->num_stripes) {
+        array->state = EXPAND_COMPLETE;
+        return 0;
+    }
+
+    return 1;
+}
+
+int expand_progress(ExpandableRAID *array) {
+    if (array->num_stripes == 0) return 0;
+    return (array->stripes_migrated * 100) / array->num_stripes;
+}
+
+bool expand_is_complete(ExpandableRAID *array) {
+    return array->state == EXPAND_COMPLETE ||
+           array->stripes_migrated >= array->num_stripes;
+}
+
+int expand_read(ExpandableRAID *array, int stripe, int disk, uint8_t *output) {
+    if (stripe < 0 || stripe >= array->num_stripes) {
+        return -1;
+    }
+
+    /* For migrated stripes, use new layout */
+    if (stripe < array->stripes_migrated || array->state == EXPAND_COMPLETE) {
+        if (disk >= array->num_disks) return -1;
+        memcpy(output, array->disks[disk][stripe], BLOCK_SIZE);
+    } else {
+        /* For non-migrated stripes, use old layout */
+        if (disk >= array->old_num_disks) return -1;
+        memcpy(output, array->disks[disk][stripe], BLOCK_SIZE);
+    }
+
+    return 0;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 4 points
+- Pass threshold: 4/4 (100%)

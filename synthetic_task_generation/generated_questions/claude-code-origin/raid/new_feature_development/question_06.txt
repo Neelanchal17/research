@@ -1,0 +1,281 @@
+# New Feature Development Question 6: RAID I/O Priority Scheduling
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Medium
+**Topics:** RAID, I/O Scheduling, Priority Queue, QoS
+**Language:** C
+
+**Task:**
+Implement an I/O priority scheduler for RAID that handles requests with
+different priorities. Higher priority requests should be serviced before
+lower priority ones, with aging to prevent starvation.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_REQUESTS 64
+#define BLOCK_SIZE 64
+
+typedef enum {
+    PRIO_CRITICAL = 0,
+    PRIO_HIGH = 1,
+    PRIO_NORMAL = 2,
+    PRIO_LOW = 3
+} IOPriority;
+
+typedef enum {
+    IO_READ,
+    IO_WRITE
+} IOType;
+
+typedef struct {
+    int id;
+    IOType type;
+    int stripe;
+    int disk;
+    IOPriority priority;
+    int age;
+    bool completed;
+    uint8_t data[BLOCK_SIZE];
+} IORequest;
+
+typedef struct {
+    IORequest queue[MAX_REQUESTS];
+    int queue_size;
+    int next_id;
+    int completed_count;
+    int total_submitted;
+} PriorityScheduler;
+
+/* Initialize scheduler */
+void sched_init(PriorityScheduler *sched);
+
+/* Submit I/O request, returns request ID */
+int sched_submit(PriorityScheduler *sched, IOType type, int stripe,
+                 int disk, IOPriority prio, uint8_t *data);
+
+/* Get next request to process (highest effective priority) */
+IORequest* sched_next(PriorityScheduler *sched);
+
+/* Mark request as complete */
+int sched_complete(PriorityScheduler *sched, int request_id);
+
+/* Age all pending requests (to prevent starvation) */
+void sched_age_requests(PriorityScheduler *sched);
+
+/* Get queue depth for a priority level */
+int sched_queue_depth(PriorityScheduler *sched, IOPriority prio);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_REQUESTS 16
+#define BLOCK_SIZE 8
+
+typedef enum {
+    PRIO_CRITICAL = 0,
+    PRIO_HIGH = 1,
+    PRIO_NORMAL = 2,
+    PRIO_LOW = 3
+} IOPriority;
+
+typedef enum {
+    IO_READ,
+    IO_WRITE
+} IOType;
+
+typedef struct {
+    int id;
+    IOType type;
+    int stripe;
+    int disk;
+    IOPriority priority;
+    int age;
+    bool completed;
+    uint8_t data[BLOCK_SIZE];
+} IORequest;
+
+typedef struct {
+    IORequest queue[MAX_REQUESTS];
+    int queue_size;
+    int next_id;
+    int completed_count;
+    int total_submitted;
+} PriorityScheduler;
+
+__STUDENT_CODE__
+
+int main() {
+    PriorityScheduler sched;
+    uint8_t data[BLOCK_SIZE] = {0};
+    int passed = 0;
+
+    /* Test 1: Submit and retrieve request */
+    sched_init(&sched);
+    int id = sched_submit(&sched, IO_READ, 0, 0, PRIO_NORMAL, data);
+
+    IORequest *req = sched_next(&sched);
+    if (req != NULL && req->id == id) {
+        printf("Test 1 (submit/next): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (submit/next): FAIL\n");
+    }
+
+    /* Test 2: Higher priority served first */
+    sched_init(&sched);
+    int low_id = sched_submit(&sched, IO_READ, 0, 0, PRIO_LOW, data);
+    int high_id = sched_submit(&sched, IO_READ, 1, 0, PRIO_HIGH, data);
+
+    req = sched_next(&sched);
+    if (req != NULL && req->id == high_id) {
+        printf("Test 2 (priority order): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (priority order): FAIL\n");
+    }
+
+    /* Test 3: Complete removes from queue */
+    sched_init(&sched);
+    id = sched_submit(&sched, IO_WRITE, 0, 0, PRIO_NORMAL, data);
+    sched_complete(&sched, id);
+
+    if (sched_queue_depth(&sched, PRIO_NORMAL) == 0) {
+        printf("Test 3 (complete): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (complete): FAIL\n");
+    }
+
+    /* Test 4: Aging promotes low priority */
+    sched_init(&sched);
+    low_id = sched_submit(&sched, IO_READ, 0, 0, PRIO_LOW, data);
+
+    /* Age many times */
+    for (int i = 0; i < 10; i++) {
+        sched_age_requests(&sched);
+    }
+
+    high_id = sched_submit(&sched, IO_READ, 1, 0, PRIO_HIGH, data);
+
+    /* Aged low priority should now compete with high */
+    req = sched_next(&sched);
+    if (req != NULL && req->id == low_id) {
+        printf("Test 4 (aging): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (aging): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void sched_init(PriorityScheduler *sched) {
+    memset(sched, 0, sizeof(PriorityScheduler));
+    sched->queue_size = 0;
+    sched->next_id = 1;
+    sched->completed_count = 0;
+    sched->total_submitted = 0;
+}
+
+int sched_submit(PriorityScheduler *sched, IOType type, int stripe,
+                 int disk, IOPriority prio, uint8_t *data) {
+    if (sched->queue_size >= MAX_REQUESTS) {
+        return -1;
+    }
+
+    int idx = sched->queue_size++;
+    sched->queue[idx].id = sched->next_id++;
+    sched->queue[idx].type = type;
+    sched->queue[idx].stripe = stripe;
+    sched->queue[idx].disk = disk;
+    sched->queue[idx].priority = prio;
+    sched->queue[idx].age = 0;
+    sched->queue[idx].completed = false;
+
+    if (data != NULL) {
+        memcpy(sched->queue[idx].data, data, BLOCK_SIZE);
+    }
+
+    sched->total_submitted++;
+    return sched->queue[idx].id;
+}
+
+static int effective_priority(IORequest *req) {
+    /* Lower number = higher priority */
+    /* Age reduces effective priority (makes it higher priority) */
+    int eff = req->priority - (req->age / 3);
+    if (eff < 0) eff = 0;
+    return eff;
+}
+
+IORequest* sched_next(PriorityScheduler *sched) {
+    int best = -1;
+    int best_prio = 999;
+
+    for (int i = 0; i < sched->queue_size; i++) {
+        if (!sched->queue[i].completed) {
+            int prio = effective_priority(&sched->queue[i]);
+            if (prio < best_prio) {
+                best_prio = prio;
+                best = i;
+            }
+        }
+    }
+
+    if (best < 0) return NULL;
+    return &sched->queue[best];
+}
+
+int sched_complete(PriorityScheduler *sched, int request_id) {
+    for (int i = 0; i < sched->queue_size; i++) {
+        if (sched->queue[i].id == request_id) {
+            sched->queue[i].completed = true;
+            sched->completed_count++;
+
+            /* Remove from queue */
+            for (int j = i; j < sched->queue_size - 1; j++) {
+                sched->queue[j] = sched->queue[j + 1];
+            }
+            sched->queue_size--;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+void sched_age_requests(PriorityScheduler *sched) {
+    for (int i = 0; i < sched->queue_size; i++) {
+        if (!sched->queue[i].completed) {
+            sched->queue[i].age++;
+        }
+    }
+}
+
+int sched_queue_depth(PriorityScheduler *sched, IOPriority prio) {
+    int count = 0;
+    for (int i = 0; i < sched->queue_size; i++) {
+        if (!sched->queue[i].completed &&
+            sched->queue[i].priority == prio) {
+            count++;
+        }
+    }
+    return count;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 4 points
+- Pass threshold: 4/4 (100%)

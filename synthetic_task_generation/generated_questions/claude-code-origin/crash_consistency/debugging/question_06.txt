@@ -1,0 +1,139 @@
+## Task: Missing Transaction Checksum
+**Language:** C
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** Journaling, Data Integrity
+
+**Buggy Code:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef struct {
+    uint32_t txn_id;
+    uint32_t num_blocks;
+    // No checksum field!
+} TxnBeginBlock;
+
+typedef struct {
+    uint32_t txn_id;
+    // No checksum field!
+} TxnEndBlock;
+
+void *read_block(int addr);
+
+bool is_transaction_valid(void *journal, int txn_start) {
+    TxnBeginBlock *begin = (TxnBeginBlock*)read_block(txn_start);
+    TxnEndBlock *end = (TxnEndBlock*)read_block(txn_start + begin->num_blocks + 1);
+
+    // Only check if IDs match - BUG: Insufficient validation!
+    return begin->txn_id == end->txn_id;
+}
+```
+
+**Part 1 - LINE_IDENTIFICATION:**
+
+What problem can occur during recovery with this validation approach?
+A) Valid transactions may be skipped
+B) Partially written transactions may be incorrectly replayed
+C) Transaction IDs may overflow
+D) The journal may run out of space
+
+**Expected Answer:** B
+
+**Part 2 - FIX_IMPLEMENTATION:**
+
+Implement proper transaction validation with checksums:
+
+```c
+__STUDENT_CODE__
+```
+
+**Provided Code Structure:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#define MAX_BLOCKS 64
+#define BLOCK_SIZE 256
+
+typedef struct {
+    uint32_t txn_id;
+    uint32_t num_blocks;
+    uint32_t checksum;
+} TxnBeginBlock;
+
+typedef struct {
+    uint32_t txn_id;
+    uint32_t checksum;
+} TxnEndBlock;
+
+typedef struct {
+    uint8_t blocks[MAX_BLOCKS][BLOCK_SIZE];
+    int block_count;
+} MockJournal;
+
+void journal_init(MockJournal *j);
+uint32_t calculate_checksum(uint8_t *data, size_t len);
+bool write_transaction(MockJournal *j, uint32_t txn_id, uint8_t data[][BLOCK_SIZE], int num_blocks);
+bool is_transaction_valid(MockJournal *j, int txn_start);
+```
+
+**Test Harness:**
+
+```c
+int main() {
+    int passed = 0, total = 3;
+
+    printf("Test 1: Valid transaction passes... ");
+    {
+        MockJournal j;
+        journal_init(&j);
+        uint8_t data[2][BLOCK_SIZE] = {0};
+        memset(data[0], 'A', BLOCK_SIZE);
+        memset(data[1], 'B', BLOCK_SIZE);
+        write_transaction(&j, 1, data, 2);
+        if (is_transaction_valid(&j, 0)) { printf("PASS\n"); passed++; }
+        else printf("FAIL\n");
+    }
+
+    printf("Test 2: Corrupted data detected... ");
+    {
+        MockJournal j;
+        journal_init(&j);
+        uint8_t data[2][BLOCK_SIZE] = {0};
+        write_transaction(&j, 1, data, 2);
+        // Corrupt middle block
+        j.blocks[1][0] = 0xFF;
+        if (!is_transaction_valid(&j, 0)) { printf("PASS\n"); passed++; }
+        else printf("FAIL\n");
+    }
+
+    printf("Test 3: Mismatched IDs detected... ");
+    {
+        MockJournal j;
+        journal_init(&j);
+        uint8_t data[1][BLOCK_SIZE] = {0};
+        write_transaction(&j, 1, data, 1);
+        // Change txn_id in end block
+        TxnEndBlock *end = (TxnEndBlock*)&j.blocks[2];
+        end->txn_id = 2;
+        if (!is_transaction_valid(&j, 0)) { printf("PASS\n"); passed++; }
+        else printf("FAIL\n");
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Answer Derivation:**
+Without checksums, a partially written transaction can appear valid if TxnBegin and TxnEnd blocks are written but middle data blocks contain garbage.
+
+**Scoring:** Total 3 points, Pass threshold 2/3 (67%)

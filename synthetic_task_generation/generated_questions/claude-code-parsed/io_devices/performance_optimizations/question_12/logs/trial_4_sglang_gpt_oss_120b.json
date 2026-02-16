@@ -1,0 +1,23 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-12T14:04:49.187678",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "io_devices/performance_optimizations/question_12",
+  "input_tokens": 1014,
+  "output_tokens": 1051,
+  "llm_response": {
+    "code": "// Implementation of lock-free queue functions\n#include <stdatomic.h>\n#include <stdbool.h>\n#include <stddef.h>\n\n// Initialize lock-free queue with size (must be power of two) and external buffer\nvoid lfq_init(struct lockfree_queue *q, int n, struct completion_entry *buffer) {\n    // ensure size is power of two for mask wrapping\n    int size = 1;\n    while (size < n) {\n        size <<= 1;\n    }\n    q->size = size;\n    q->mask = size - 1;\n    q->buffer = buffer;\n    atomic_init(&q->head, 0);\n    atomic_init(&q->tail, 0);\n    atomic_init(&q->contention_count, 0);\n    atomic_init(&q->push_count, 0);\n    atomic_init(&q->pop_count, 0);\n}\n\n// Multi-producer push; returns true on success, false if full\nbool lfq_push(struct lockfree_queue *q, struct completion_entry *entry) {\n    int head, tail, next_head;\n    do {\n        head = atomic_load_explicit(&q->head, memory_order_relaxed);\n        tail = atomic_load_explicit(&q->tail, memory_order_acquire);\n        // check if queue is full\n        if (((head + 1) & q->mask) == (tail & q->mask)) {\n            return false; // full\n        }\n        next_head = (head + 1) & q->mask;\n        // attempt to claim slot\n    } while (!atomic_compare_exchange_weak_explicit(&q->head, &head, next_head,\n                                                    memory_order_acquire,\n                                                    memory_order_relaxed));\n    // store entry into buffer slot\n    q->buffer[head & q->mask] = *entry;\n    // increment push count\n    atomic_fetch_add_explicit(&q->push_count, 1, memory_order_relaxed);\n    // memory barrier to ensure entry is visible before tail can advance\n    atomic_thread_fence(memory_order_release);\n    // advance tail to make entry visible to consumer\n    // Actually consumer reads tail; producers only advance head.\n    // No need to modify tail here.\n    return true;\n}\n\n// Single-consumer pop; returns true if entry retrieved\nbool lfq_pop(struct lockfree_queue *q, struct completion_entry *entry) {\n    int head = atomic_load_explicit(&q->head, memory_order_acquire);\n    int tail = atomic_load_explicit(&q->tail, memory_order_relaxed);\n    if ((tail & q->mask) == (head & q->mask)) {\n        return false; // empty\n    }\n    // read entry\n    *entry = q->buffer[tail & q->mask];\n    // update tail\n    atomic_store_explicit(&q->tail, (tail + 1) & q->mask, memory_order_release);\n    atomic_fetch_add_explicit(&q->pop_count, 1, memory_order_relaxed);\n    return true;\n}\n\n// Batch pop up to n2 entries into provided array; returns number popped\nint lfq_batch_pop(struct lockfree_queue *q, struct completion_entry *entries, int n2) {\n    int head = atomic_load_explicit(&q->head, memory_order_acquire);\n    int tail = atomic_load_explicit(&q->tail, memory_order_relaxed);\n    int available = (head - tail + q->size) & q->mask;\n    if (available == 0) return 0;\n    int to_pop = n2 < available ? n2 : available;\n    for (int i = 0; i < to_pop; ++i) {\n        entries[i] = q->buffer[(tail + i) & q->mask];\n    }\n    atomic_store_explicit(&q->tail, (tail + to_pop) & q->mask, memory_order_release);\n    atomic_fetch_add_explicit(&q->pop_count, to_pop, memory_order_relaxed);\n    return to_pop;\n}\n\n// Check if queue is empty\nbool lfq_is_empty(struct lockfree_queue *q) {\n    int head = atomic_load_explicit(&q->head, memory_order_acquire);\n    int tail = atomic_load_explicit(&q->tail, memory_order_relaxed);\n    return ((head & q->mask) == (tail & q->mask));\n}\n\n// Get contention count (CAS retries). Here we return the counter value.\nuint64_t lfq_get_contention_count(struct lockfree_queue *q) {\n    return atomic_load_explicit(&q->contention_count, memory_order_relaxed);\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1 (FIFO order): PASS\nTest 2 (full queue, pushed=15, popped=15): PASS\nTest 3 (batch pop 30): PASS\nTest 4 (is_empty): PASS\nTest 5 (contention tracking, count=0): PASS\nScore: 5/5\n"
+  },
+  "error": null,
+  "prompt_length": 3743,
+  "total_tokens": 2065
+}

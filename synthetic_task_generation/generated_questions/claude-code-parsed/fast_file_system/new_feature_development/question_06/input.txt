@@ -1,0 +1,131 @@
+# New Feature Development Question 6: SSD-Optimized Allocation (ext4 discard)
+
+## Background
+The ext4 filesystem includes support for SSDs through TRIM/discard commands and aligned allocation. The discard mount option enables automatic TRIM for deleted blocks, and the stripe_size parameter can be set to match SSD erase block boundaries. These optimizations reduce write amplification and improve SSD performance.
+
+## Linux Source Files to Reference
+- `fs/ext4/mballoc.c` - ext4_mb_new_blocks(), aligned allocation
+- `fs/ext4/super.c` - Mount options for discard and stripe
+- `fs/ext4/extents.c` - Extent allocation alignment
+- `include/linux/blkdev.h` - blkdev_issue_discard()
+
+## Problem Statement
+
+Design an SSD-optimized allocation variant for ext4 that adapts allocation strategies to flash storage characteristics.
+
+## Requirements
+
+1. Eliminate seek-time-based optimizations irrelevant to SSDs
+2. Minimize write amplification through aligned writes
+3. Support TRIM/discard for deleted blocks (batched)
+4. Implement wear-aware block allocation
+5. Maintain compatibility with standard ext4 tools
+
+## Expected Design
+
+Provide a design and implementation in C using kernel types:
+
+```c
+#include <linux/types.h>
+
+#define EXT4_SSD_PAGE_SIZE 4096
+#define EXT4_SSD_ERASE_BLOCK 2097152  /* 2MiB typical */
+#define EXT4_TRIM_BATCH_SIZE 256
+
+struct ext4_ssd_device_info {
+    u32 page_size;
+    u32 erase_block_size;
+    u32 blocks_per_erase;
+};
+
+struct ext4_wear_info {
+    u32 *erase_counts;      /* Per-erase-block wear count */
+    u32 erase_block_count;
+    u32 avg_erase_count;
+};
+
+struct ext4_ssd_alloc {
+    struct ext4_ssd_device_info dev_info;
+    struct ext4_wear_info wear;
+    u32 *trim_queue;
+    u32 trim_queue_size;
+    u32 trim_queue_head;
+};
+
+/*
+ * Key functions to implement:
+ * - ext4_ssd_init(): Initialize SSD-optimized allocation
+ * - ext4_ssd_allocate_aligned(): Allocate with page/erase alignment
+ * - ext4_ssd_queue_trim(): Queue blocks for batched TRIM
+ * - ext4_ssd_flush_trim(): Issue batched TRIM commands
+ * - ext4_ssd_find_low_wear(): Find erase block with lowest wear
+ */
+
+/**
+ * Initialize SSD-optimized allocation structures.
+ * @param ssd Pointer to the SSD allocator structure. Must not be NULL.
+ * @param page_size SSD page size in bytes.
+ * @param erase_size SSD erase block size in bytes.
+ */
+void ext4_ssd_init(struct ext4_ssd_alloc *ssd, u32 page_size, u32 erase_size);
+
+/**
+ * Allocate blocks with alignment to SSD page/erase boundaries.
+ * @param ssd Pointer to the SSD allocator structure. Must not be NULL.
+ * @param num_blocks Number of blocks to allocate.
+ * @return Starting block number of aligned allocation on success, -1 on failure.
+ */
+int ext4_ssd_allocate_aligned(struct ext4_ssd_alloc *ssd, u32 num_blocks);
+
+/**
+ * Queue a block for batched TRIM operation.
+ * @param ssd Pointer to the SSD allocator structure. Must not be NULL.
+ * @param block Block number to queue for TRIM.
+ */
+void ext4_ssd_queue_trim(struct ext4_ssd_alloc *ssd, u32 block);
+
+/**
+ * Flush the TRIM queue by issuing batched TRIM commands.
+ * @param ssd Pointer to the SSD allocator structure. Must not be NULL.
+ * @return Number of blocks actually TRIMmed, or -1 on error.
+ */
+int ext4_ssd_flush_trim(struct ext4_ssd_alloc *ssd);
+
+/**
+ * Find an erase block with the lowest wear count that has sufficient space.
+ * @param ssd Pointer to the SSD allocator structure. Must not be NULL.
+ * @param blocks_needed Number of blocks required.
+ * @return Erase block number with lowest wear that has sufficient space.
+ */
+u32 ext4_ssd_find_low_wear(struct ext4_ssd_alloc *ssd, u32 blocks_needed);
+```
+
+## Submission Format
+
+Provide your design and implementation in C using kernel types and conventions. Your response should demonstrate understanding of:
+- The Linux ext4 discard infrastructure
+- SSD characteristics and optimization strategies
+- Write amplification minimization
+
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, layout is valid
+2. **Locality (30%)**: Data grouping, cylinder utilization
+3. **Performance (30%)**: Sequential and random access times
+
+Different allocation strategies may achieve different locality scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

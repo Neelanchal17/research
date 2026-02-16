@@ -1,0 +1,218 @@
+# Basic Implementation Question 7: RAID Integrity Coordinator
+
+## Background
+Modern distributed storage systems like Ceph and GlusterFS replicate data across multiple nodes. The Linux kernel includes the Ceph client (fs/ceph/) which communicates with OSD (Object Storage Daemon) nodes. When replicas disagree on data content, a consensus mechanism determines the correct version.
+
+## Linux Source Files Reference
+- fs/ceph/file.c - Ceph client file operations
+- net/ceph/osd_client.c - OSD communication
+- fs/ceph/caps.c - Capability management
+
+## Feature Request
+Design an integrity verification system for distributed storage where data is replicated across multiple nodes.
+
+## Requirements
+- Detect corruption when replicas disagree
+- Determine which replica has correct data
+- Automatic repair from good replicas
+- Handle Byzantine (lying) nodes
+
+## Expected Design
+```c
+/* Kernel-compatible distributed integrity consensus design */
+#include <linux/completion.h>
+#include <linux/workqueue.h>
+
+#define MAX_REPLICAS 5
+#define QUORUM_SIZE(n) ((n) / 2 + 1)
+
+struct replica_response {
+    int node_id;
+    u32 checksum;
+    bool valid;
+    struct completion done;
+};
+
+struct consensus_request {
+    u64 object_id;
+    struct replica_response responses[MAX_REPLICAS];
+    int num_replicas;
+    int responses_received;
+    spinlock_t lock;
+    struct completion all_done;
+};
+
+struct distributed_integrity {
+    struct ceph_client *client;
+    int num_nodes;
+    int quorum_size;
+    struct workqueue_struct *consensus_wq;
+    atomic64_t consensus_failures;
+};
+
+/*
+ * di_init - Initialize distributed integrity
+ * @di: distributed integrity context
+ * @client: ceph client
+ * @num_nodes: number of replica nodes
+ */
+static int di_init(struct distributed_integrity *di,
+                    struct ceph_client *client, int num_nodes)
+{
+    di->client = client;
+    di->num_nodes = num_nodes;
+    di->quorum_size = QUORUM_SIZE(num_nodes);
+    atomic64_set(&di->consensus_failures, 0);
+
+    di->consensus_wq = alloc_workqueue("di-consensus",
+                                        WQ_UNBOUND | WQ_HIGHPRI, 0);
+    return di->consensus_wq ? 0 : -1;
+}
+
+/*
+ * di_gather_checksums - Gather checksums from all replicas
+ * @di: distributed integrity context
+ * @req: consensus request
+ *
+ * Sends parallel requests to all replica nodes
+ */
+static int di_gather_checksums(struct distributed_integrity *di,
+                                struct consensus_request *req)
+{
+    int i;
+
+    spin_lock_init(&req->lock);
+    init_completion(&req->all_done);
+    req->responses_received = 0;
+
+    for (i = 0; i < req->num_replicas; i++) {
+        init_completion(&req->responses[i].done);
+        req->responses[i].node_id = i;
+        /* Submit async checksum request to each OSD */
+        submit_checksum_request(di, req, i);
+    }
+
+    /* Wait for quorum of responses */
+    wait_for_completion_timeout(&req->all_done, HZ * 30);
+
+    return req->responses_received >= di->quorum_size ? 0 : -ETIMEDOUT;
+}
+
+/*
+ * di_find_consensus - Find majority checksum
+ * @req: consensus request with gathered responses
+ * @majority_cs: output majority checksum
+ *
+ * Returns number of nodes agreeing on majority
+ */
+static int di_find_consensus(struct consensus_request *req, u32 *majority_cs)
+{
+    u32 checksums[MAX_REPLICAS];
+    int counts[MAX_REPLICAS] = {0};
+    int unique = 0, i, j;
+    int best_count = 0, best_idx = 0;
+
+    /* Count occurrences of each checksum */
+    for (i = 0; i < req->num_replicas; i++) {
+        if (!req->responses[i].valid)
+            continue;
+
+        for (j = 0; j < unique; j++) {
+            if (checksums[j] == req->responses[i].checksum) {
+                counts[j]++;
+                goto found;
+            }
+        }
+        checksums[unique] = req->responses[i].checksum;
+        counts[unique] = 1;
+        unique++;
+found:
+        continue;
+    }
+
+    /* Find majority */
+    for (i = 0; i < unique; i++) {
+        if (counts[i] > best_count) {
+            best_count = counts[i];
+            best_idx = i;
+        }
+    }
+
+    *majority_cs = checksums[best_idx];
+    return best_count;
+}
+
+/*
+ * di_read_with_consensus - Read with consensus verification
+ * @di: distributed integrity context
+ * @object_id: object to read
+ * @buffer: output buffer
+ * @len: buffer length
+ *
+ * Returns 0 on success, -1 if consensus cannot be reached
+ */
+static int di_read_with_consensus(struct distributed_integrity *di,
+                                   u64 object_id, void *buffer, size_t len)
+{
+    struct consensus_request *req;
+    u32 majority_cs;
+    int consensus_count, i, ret;
+
+    req = kzalloc(sizeof(*req), GFP_KERNEL);
+    if (!req)
+        return -1;
+
+    req->object_id = object_id;
+    req->num_replicas = di->num_nodes;
+
+    ret = di_gather_checksums(di, req);
+    if (ret)
+        goto out;
+
+    consensus_count = di_find_consensus(req, &majority_cs);
+    if (consensus_count < di->quorum_size) {
+        atomic64_inc(&di->consensus_failures);
+        pr_warn("di: consensus failure for object %llu\n", object_id);
+        ret = -1;
+        goto out;
+    }
+
+    /* Read from any node with matching checksum */
+    for (i = 0; i < req->num_replicas; i++) {
+        if (req->responses[i].checksum == majority_cs) {
+            ret = read_from_node(di, i, object_id, buffer, len);
+            if (ret == 0)
+                break;
+        }
+    }
+
+    /* Repair minority replicas in background */
+    if (consensus_count < req->num_replicas)
+        queue_repair_work(di, req, majority_cs);
+
+out:
+    kfree(req);
+    return ret;
+}
+```
+
+## Linux Source Files to Modify
+- fs/ceph/file.c (add distributed_integrity for Ceph reads)
+
+## Evaluation Criteria
+- Consensus algorithm (35%)
+- Conflict resolution (25%)
+- Byzantine tolerance consideration (20%)
+- Repair mechanism (20%)
+
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

@@ -1,0 +1,113 @@
+# Debugging Question 5: Summary Information Not Synced
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** Fast File System, Summary, Consistency
+**Language:** C
+
+**Buggy Code:**
+```c
+#define NUM_CG 8
+
+struct cg_summary {
+    int free_blocks;
+    int free_inodes;
+    int num_dirs;
+};
+
+struct ffs_state {
+    struct cg_summary summary[NUM_CG];
+    int total_free_blocks;
+    int total_free_inodes;
+};
+
+int alloc_inode(struct ffs_state *fs, int cg, int is_dir) {
+    if (fs->summary[cg].free_inodes <= 0) return -1;
+
+    fs->summary[cg].free_inodes--;
+    // BUG ON LINE 18: Missing total update
+    // fs->total_free_inodes--;  // Line 18 - MISSING
+
+    if (is_dir) {
+        fs->summary[cg].num_dirs++;
+    }
+
+    return 0;
+}
+
+int get_total_free_inodes(struct ffs_state *fs) {
+    return fs->total_free_inodes;
+}
+```
+
+**Expected Answer:**
+- Bug Location: Line 18 (missing statement)
+- Bug Type: Summary information not synchronized - per-CG count updated but total not decremented
+- The total_free_inodes is never decremented, causing inconsistency
+
+**Expected Fix:**
+```c
+// Add after line 17:
+fs->summary[cg].free_inodes--;
+fs->total_free_inodes--;  // Must also update total
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define NUM_CG 8
+#define INODES_PER_CG 100
+
+struct cg_summary {
+    int free_blocks;
+    int free_inodes;
+    int num_dirs;
+};
+
+struct ffs_state {
+    struct cg_summary summary[NUM_CG];
+    int total_free_blocks;
+    int total_free_inodes;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct ffs_state fs;
+    int passed = 0;
+
+    /* Initialize */
+    for (int i = 0; i < NUM_CG; i++) {
+        fs.summary[i].free_inodes = INODES_PER_CG;
+        fs.summary[i].free_blocks = 1000;
+        fs.summary[i].num_dirs = 0;
+    }
+    fs.total_free_inodes = NUM_CG * INODES_PER_CG;
+
+    /* Test 1: Allocation decrements CG count */
+    alloc_inode(&fs, 0, 0);
+    if (fs.summary[0].free_inodes == INODES_PER_CG - 1) {
+        printf("Test 1 (cg count): PASS\n"); passed++;
+    } else { printf("Test 1 (cg count): FAIL\n"); }
+
+    /* Test 2: Total count is synchronized */
+    if (fs.total_free_inodes == NUM_CG * INODES_PER_CG - 1) {
+        printf("Test 2 (total sync): PASS\n"); passed++;
+    } else { printf("Test 2 (total sync): FAIL (got %d)\n", fs.total_free_inodes); }
+
+    /* Test 3: Directory count incremented */
+    alloc_inode(&fs, 1, 1);
+    if (fs.summary[1].num_dirs == 1) {
+        printf("Test 3 (dir count): PASS\n"); passed++;
+    } else { printf("Test 3 (dir count): FAIL\n"); }
+
+    printf("Score: %d/3\n", passed);
+    return passed == 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 3 points

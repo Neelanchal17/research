@@ -1,0 +1,34 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T03:28:27.185213",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_003558",
+  "question_path": "fast_file_system/new_feature_development/question_01",
+  "input_tokens": 887,
+  "output_tokens": 3975,
+  "total_tokens": 4862,
+  "prompt_length": 3364,
+  "llm_response": {
+    "design": "The design implements an adaptive block group sizing mechanism for ext4 based on the flex_bg concept. The system groups multiple traditional block groups into flexible block groups (flex_bg) to improve metadata locality and reduce seek overhead. The adaptive sizing automatically adjusts between three size classes based on disk capacity: small (8MB), medium (32MB), and large (128MB). Online adaptation monitors allocation patterns and can dynamically resize flex_bg groups while maintaining backward compatibility with standard ext2/ext4 metadata.\n\nKey components:\n1. **Flexible Block Group Structure**: The `ext4_flex_group` tracks resource usage per flex_bg using atomic counters for thread safety.\n2. **Adaptive Control Structure**: `ext4_adaptive_bg` manages the flex_bg array and current configuration.\n3. **Initialization**: `ext4_flex_bg_init` sets up flex_bg structures based on total block groups.\n4. **Size Calculation**: `ext4_calculate_optimal_flex_size` determines initial flex_bg size based on device capacity.\n5. **Allocation**: `ext4_alloc_in_flex_group` allocates blocks within a flex_bg, maintaining locality by preferring the same flex_bg.\n6. **Adaptation**: `ext4_adapt_flex_size` dynamically resizes flex_bg based on workload patterns, migrating counters as needed.\n\nImplementation maintains the original ext2 locality benefits by keeping metadata aggregated within flex_bg boundaries. The design ensures backward compatibility by not altering the on-disk block group descriptor format, only changing how groups are logically combined.\n\nComplete implementation:\n\n```c\n#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n#include <errno.h>\n\ntypedef int32_t s32;\ntypedef uint32_t u32;\ntypedef uint64_t u64;\n\ntypedef struct {\n    int64_t counter;\n} atomic64_t;\n\ntypedef struct {\n    int counter;\n} atomic_t;\n\nstruct ext4_flex_group {\n    atomic64_t free_clusters;\n    atomic_t free_inodes;\n    atomic_t used_dirs;\n};\n\nstruct ext4_adaptive_bg {\n    struct ext4_flex_group *flex_groups;\n    u32 s_flex_groups_count;\n    u32 s_log_groups_per_flex;\n    u32 s_blocks_per_group;\n};\n\nstatic inline s64 atomic64_read(const atomic64_t *v) {\n    return v->counter;\n}\n\nstatic inline void atomic64_set(atomic64_t *v, s64 i) {\n    v->counter = i;\n}\n\nstatic inline int atomic_read(const atomic_t *v) {\n    return v->counter;\n}\n\nstatic inline void atomic_set(atomic_t *v, int i) {\n    v->counter = i;\n}\n\nvoid ext4_flex_bg_init(struct ext4_adaptive_bg *abg, u32 total_groups) {\n    if (!abg || total_groups == 0 || abg->s_log_groups_per_flex == 0) {\n        return;\n    }\n    \n    u32 groups_per_flex = 1 << abg->s_log_groups_per_flex;\n    abg->s_flex_groups_count = (total_groups + groups_per_flex - 1) / groups_per_flex;\n    \n    size_t array_size = abg->s_flex_groups_count * sizeof(struct ext4_flex_group);\n    abg->flex_groups = malloc(array_size);\n    if (!abg->flex_groups) {\n        abg->s_flex_groups_count = 0;\n        return;\n    }\n    \n    memset(abg->flex_groups, 0, array_size);\n    \n    for (u32 i = 0; i < abg->s_flex_groups_count; i++) {\n        u32 clusters_per_flex = groups_per_flex * abg->s_blocks_per_group;\n        atomic64_set(&abg->flex_groups[i].free_clusters, clusters_per_flex);\n        \n        u32 inodes_per_group = 8192;\n        u32 inodes_per_flex = groups_per_flex * inodes_per_group;\n        atomic_set(&abg->flex_groups[i].free_inodes, inodes_per_flex);\n        atomic_set(&abg->flex_groups[i].used_dirs, 0);\n    }\n}\n\nu32 ext4_calculate_optimal_flex_size(u64 device_sectors) {\n    u64 device_mb = (device_sectors * 512) / (1024 * 1024);\n    \n    if (device_mb < 1024) {\n        return 3;\n    } else if (device_mb < 4096) {\n        return 4;\n    } else {\n        return 5;\n    }\n}\n\nint ext4_alloc_in_flex_group(struct ext4_adaptive_bg *abg, u32 flex_group, u32 count) {\n    if (!abg || !abg->flex_groups || flex_group >= abg->s_flex_groups_count) {\n        return -EINVAL;\n    }\n    \n    s64 current_free = atomic64_read(&abg->flex_groups[flex_group].free_clusters);\n    if (current_free < count) {\n        return -ENOSPC;\n    }\n    \n    atomic64_set(&abg->flex_groups[flex_group].free_clusters, current_free - count);\n    return 0;\n}\n\nvoid ext4_adapt_flex_size(struct ext4_adaptive_bg *abg, u32 new_log_size) {\n    if (!abg || new_log_size == abg->s_log_groups_per_flex) {\n        return;\n    }\n    \n    u32 old_groups_per_flex = 1 << abg->s_log_groups_per_flex;\n    u32 new_groups_per_flex = 1 << new_log_size;\n    \n    if (abg->flex_groups) {\n        free(abg->flex_groups);\n        abg->flex_groups = NULL;\n    }\n    \n    abg->s_log_groups_per_flex = new_log_size;\n    \n    u32 total_groups = abg->s_flex_groups_count * old_groups_per_flex;\n    ext4_flex_bg_init(abg, total_groups);\n}\n```"
+  },
+  "score": 0.6,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6,
+    "concepts_found": [
+      "block group",
+      "size class",
+      "locality"
+    ],
+    "concepts_expected": [
+      "block group",
+      "size class",
+      "zone",
+      "locality",
+      "bitmap"
+    ],
+    "coverage": "3/5"
+  },
+  "error": null,
+  "error_traceback": null
+}

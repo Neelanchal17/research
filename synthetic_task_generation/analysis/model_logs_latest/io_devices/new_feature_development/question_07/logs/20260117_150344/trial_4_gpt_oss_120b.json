@@ -1,0 +1,28 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T15:38:16.125023",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "io_devices/new_feature_development/question_07",
+  "input_tokens": 1252,
+  "output_tokens": 2799,
+  "total_tokens": 4051,
+  "prompt_length": 5112,
+  "llm_response": {
+    "code": "#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\n#define ONE_SEC_US 1000000ULL\n\nstatic struct client_limit *find_client(struct rate_limiter *rl, const char *id)\n{\n    for (int i = 0; i < rl->client_count; ++i) {\n        if (rl->clients[i].active && strcmp(rl->clients[i].client_id, id) == 0)\n            return &rl->clients[i];\n    }\n    return NULL;\n}\n\nstatic struct client_limit *alloc_client(struct rate_limiter *rl, const char *id)\n{\n    if (rl->client_count >= MAX_CLIENTS)\n        return NULL;\n    struct client_limit *c = &rl->clients[rl->client_count];\n    memset(c, 0, sizeof(*c));\n    strncpy(c->client_id, id, MAX_ID_LEN - 1);\n    c->client_id[MAX_ID_LEN - 1] = '\\0';\n    c->active = true;\n    c->window_start_us = 0; // will be set on first acquire\n    rl->client_count++;\n    return c;\n}\n\nvoid limiter_init(struct rate_limiter *rl)\n{\n    if (!rl)\n        return;\n    memset(rl, 0, sizeof(*rl));\n    rl->client_count = 0;\n    rl->current_time_us = 0;\n}\n\nvoid limiter_set_limit(struct rate_limiter *rl, const char *client_id, int iops_limit, double bandwidth_mbps)\n{\n    if (!rl || !client_id)\n        return;\n    struct client_limit *c = find_client(rl, client_id);\n    if (!c) {\n        c = alloc_client(rl, client_id);\n        if (!c)\n            return; // no space\n    }\n    c->iops_limit = iops_limit;\n    c->bandwidth_mbps = bandwidth_mbps;\n    /* reset usage when limits change */\n    c->current_iops = 0;\n    c->total_bytes = 0;\n    c->total_ops = 0;\n    c->window_start_us = 0;\n}\n\nstatic uint64_t calc_wait_until_next_window(struct client_limit *c, uint64_t now_us)\n{\n    uint64_t next_window = c->window_start_us + ONE_SEC_US;\n    if (next_window <= now_us)\n        return 0;\n    return (uint64_t)(next_window - now_us);\n}\n\nint limiter_acquire(struct rate_limiter *rl, const char *client_id, int size, uint64_t time_us)\n{\n    if (!rl || !client_id)\n        return 0;\n    struct client_limit *c = find_client(rl, client_id);\n    if (!c) {\n        // No limits configured for this client \u2013 allow immediately.\n        return 0;\n    }\n\n    // Initialise window if this is the first request.\n    if (c->window_start_us == 0 || time_us - c->window_start_us >= ONE_SEC_US) {\n        c->window_start_us = time_us;\n        c->current_iops = 0;\n        c->total_bytes = 0;\n        c->total_ops = 0;\n    }\n\n    uint64_t wait_iops = 0, wait_bw = 0;\n    if (c->iops_limit > 0 && (c->current_iops + 1) > c->iops_limit) {\n        wait_iops = calc_wait_until_next_window(c, time_us);\n    }\n    if (c->bandwidth_mbps > 0.0) {\n        uint64_t bw_limit_bytes = (uint64_t)(c->bandwidth_mbps * 1000000.0);\n        if (c->total_bytes + (uint64_t)size > bw_limit_bytes) {\n            wait_bw = calc_wait_until_next_window(c, time_us);\n        }\n    }\n\n    uint64_t wait = wait_iops > wait_bw ? wait_iops : wait_bw;\n    if (wait > 0) {\n        return (int)wait; // caller will delay this many microseconds\n    }\n\n    // Permit the operation and update accounting.\n    c->current_iops++;\n    c->total_ops++;\n    c->total_bytes += (uint64_t)size;\n    return 0;\n}\n\nvoid limiter_release(struct rate_limiter *rl, const char *client_id, uint32_t size)\n{\n    // In this simple implementation, accounting is performed at acquire time.\n    // The release function is kept for API compatibility; no action required.\n    (void)rl;\n    (void)client_id;\n    (void)size;\n}\n\nvoid limiter_get_usage(struct rate_limiter *rl, const char *client_id, int *iops, double *bw)\n{\n    if (!rl || !client_id) {\n        if (iops) *iops = 0;\n        if (bw) *bw = 0.0;\n        return;\n    }\n    struct client_limit *c = find_client(rl, client_id);\n    if (!c) {\n        if (iops) *iops = 0;\n        if (bw) *bw = 0.0;\n        return;\n    }\n    if (iops) *iops = c->current_iops;\n    if (bw) {\n        // Convert bytes used in current window to MB/s.\n        *bw = (double)c->total_bytes / 1000000.0;\n    }\n}\n\nvoid limiter_reset_usage(struct rate_limiter *rl, const char *client_id)\n{\n    if (!rl || !client_id)\n        return;\n    struct client_limit *c = find_client(rl, client_id);\n    if (!c)\n        return;\n    c->current_iops = 0;\n    c->total_bytes = 0;\n    c->total_ops = 0;\n    c->window_start_us = 0;\n}\n"
+  },
+  "score": 0.7899999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7899999999999999,
+    "correctness_score": 0.7,
+    "performance_score": 1.0,
+    "student_time": 0.004089,
+    "reference_time": 0.005033,
+    "time_ratio": 0.8124379097953506,
+    "compiled": true,
+    "output": "Test 1 (IOPS limiting): PASS\nTest 2 (unlimited client): PASS\nTest 3 (bandwidth limiting): PASS\nTest 4 (usage tracking): FAIL (iops=0)\nTest 5 (reset usage): PASS\nTest 6 (multiple clients): PASS\nTest 7 (500 acquires): PASS\nTest 8 (32 clients stress): PASS\nTest 9 (window reset): FAIL (delay=0, succeed=1)\nTest 10 (usage accumulation): FAIL (iops=0)\nScore: 7/10\nPERF_TIME: 0.004089\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

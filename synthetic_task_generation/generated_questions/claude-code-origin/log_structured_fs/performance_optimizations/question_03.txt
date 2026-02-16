@@ -1,0 +1,174 @@
+# Performance Optimization Question 3: Imap Cache Performance
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** LFS, Caching, Inode Map
+**Language:** C
+
+**Performance Metric:** Cache hit rate
+**Measurement Method:** Cache hits / total lookups
+**Baseline:** 0% with no caching
+**Target:** >80% hit rate with LRU cache
+
+**Potential Optimization Methods:**
+- LRU eviction policy
+- Cache recently accessed inode locations
+- Prefetch nearby inodes
+- Batch imap reads
+
+**Task:**
+Implement an imap cache with LRU eviction.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define CACHE_SIZE 16
+
+typedef struct {
+    int32_t inode_num;
+    int32_t disk_addr;
+    uint32_t access_time;
+    bool valid;
+} CacheEntry;
+
+typedef struct {
+    CacheEntry entries[CACHE_SIZE];
+    uint32_t current_time;
+    uint32_t hits;
+    uint32_t misses;
+} ImapCache;
+
+/* Initialize cache */
+void cache_init(ImapCache *c);
+
+/* Lookup inode in cache. Returns disk_addr or -1 if miss */
+int32_t cache_lookup(ImapCache *c, int32_t inode_num);
+
+/* Insert/update entry in cache (evict LRU if needed) */
+void cache_insert(ImapCache *c, int32_t inode_num, int32_t disk_addr);
+
+/* Get cache hit rate */
+double cache_get_hit_rate(ImapCache *c);
+
+/* Invalidate entry for inode */
+void cache_invalidate(ImapCache *c, int32_t inode_num);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <math.h>
+
+#define CACHE_SIZE 16
+
+typedef struct {
+    int32_t inode_num;
+    int32_t disk_addr;
+    uint32_t access_time;
+    bool valid;
+} CacheEntry;
+
+typedef struct {
+    CacheEntry entries[CACHE_SIZE];
+    uint32_t current_time;
+    uint32_t hits;
+    uint32_t misses;
+} ImapCache;
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    ImapCache c;
+
+    /* Test 1: Miss then hit */
+    cache_init(&c);
+    if (cache_lookup(&c, 1) == -1) {
+        cache_insert(&c, 1, 100);
+        if (cache_lookup(&c, 1) == 100) {
+            printf("Test 1 (miss then hit): PASS\n");
+            passed++;
+        } else {
+            printf("Test 1 (miss then hit): FAIL\n");
+        }
+    } else {
+        printf("Test 1 (miss then hit): FAIL\n");
+    }
+
+    /* Test 2: LRU eviction */
+    cache_init(&c);
+    for (int i = 0; i < CACHE_SIZE + 5; i++) {
+        cache_lookup(&c, i);  /* Miss */
+        cache_insert(&c, i, i * 10);
+    }
+    /* First entries should be evicted */
+    if (cache_lookup(&c, 0) == -1 && cache_lookup(&c, CACHE_SIZE + 4) == (CACHE_SIZE + 4) * 10) {
+        printf("Test 2 (LRU eviction): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (LRU eviction): FAIL\n");
+    }
+
+    /* Test 3: Hit rate calculation */
+    cache_init(&c);
+    cache_insert(&c, 1, 100);
+    cache_insert(&c, 2, 200);
+    cache_lookup(&c, 1);  /* Hit */
+    cache_lookup(&c, 2);  /* Hit */
+    cache_lookup(&c, 3);  /* Miss */
+    cache_lookup(&c, 1);  /* Hit */
+    double hr = cache_get_hit_rate(&c);
+    if (hr >= 0.7 && hr <= 0.8) {  /* 3/4 = 0.75 */
+        printf("Test 3 (hit rate): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (hit rate): FAIL (got %.2f)\n", hr);
+    }
+
+    /* Test 4: Invalidation */
+    cache_init(&c);
+    cache_insert(&c, 5, 500);
+    cache_invalidate(&c, 5);
+    if (cache_lookup(&c, 5) == -1) {
+        printf("Test 4 (invalidate): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (invalidate): FAIL\n");
+    }
+
+    /* Test 5: Working set fits in cache */
+    cache_init(&c);
+    for (int round = 0; round < 5; round++) {
+        for (int i = 0; i < CACHE_SIZE; i++) {
+            if (cache_lookup(&c, i) == -1) {
+                cache_insert(&c, i, i * 10);
+            }
+        }
+    }
+    hr = cache_get_hit_rate(&c);
+    if (hr >= 0.75) {  /* Most lookups after first round should hit */
+        printf("Test 5 (working set): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (working set): FAIL (hr=%.2f)\n", hr);
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed >= 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2 -lm")
+    return {"score": result.passed / 5, "passed": result.passed, "total": 5}
+```
+
+**Scoring:**
+- Each test: 20%
+- Pass threshold: 4/5 tests (80%)

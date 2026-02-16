@@ -1,0 +1,38 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T00:48:29.299247",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_003558",
+  "question_path": "data_integrity/performance_optimizations/question_02",
+  "input_tokens": 785,
+  "output_tokens": 4956,
+  "total_tokens": 5741,
+  "prompt_length": 3098,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <time.h>\n\n/*\n * NOTE: All structs are pre-declared in the test harness.\n * We only implement function bodies here.\n */\n\n/* Helper function to convert seconds to time structure */\nstatic void time64_to_tm(time_t time, int offset, struct tm *tm_result) {\n    time_t adjusted_time = time + offset * 3600;\n    gmtime_r(&adjusted_time, tm_result);\n}\n\n/* Get current time in seconds since epoch */\nstatic time_t ktime_get_real_seconds(void) {\n    return time(NULL);\n}\n\n/* Compare function for sorting disks by error count (descending) */\nstatic int compare_error_count(void *priv, const struct list_head *a, const struct list_head *b) {\n    struct device_error_entry *entry_a = container_of(a, struct device_error_entry, list);\n    struct device_error_entry *entry_b = container_of(b, struct device_error_entry, list);\n    \n    if (entry_b->error_count > entry_a->error_count) return 1;\n    if (entry_b->error_count < entry_a->error_count) return -1;\n    return 0;\n}\n\n/* Calculate current parallelism based on time of day */\nstatic int get_current_parallelism(struct parallel_scrub_ctx *ctx) {\n    struct tm tm;\n    time64_to_tm(ktime_get_real_seconds(), 0, &tm);\n    \n    /* Reduce parallelism during business hours (8 AM to 6 PM) */\n    if (tm.tm_hour >= 8 && tm.tm_hour < 18) {\n        return ctx->max_parallel / 2;\n    }\n    return ctx->max_parallel;\n}\n\n/* Priority queue for error-prone disks - sort by error_count descending */\nstatic void prioritize_disks(struct parallel_scrub_ctx *ctx) {\n    spin_lock(&ctx->lock);\n    list_sort(NULL, &ctx->disk_list, compare_error_count);\n    spin_unlock(&ctx->lock);\n}\n\n/* Main scrub scheduling function */\nstatic void schedule_parallel_scrub(struct parallel_scrub_ctx *ctx) {\n    int max_workers = get_current_parallelism(ctx);\n    struct list_head *pos, *tmp;\n    struct device_error_entry *entry;\n    \n    /* Prioritize disks with recent errors */\n    prioritize_disks(ctx);\n    \n    spin_lock(&ctx->lock);\n    \n    /* Schedule scrub work for up to max_workers disks */\n    int scheduled = 0;\n    list_for_each_safe(pos, tmp, &ctx->disk_list) {\n        if (scheduled >= max_workers) {\n            break;\n        }\n        \n        entry = container_of(pos, struct device_error_entry, list);\n        \n        /* Check if device is ready for scrubbing */\n        if (entry->dev->scrub_status == SCRUB_STATUS_IDLE) {\n            /* Create scrub work item */\n            struct scrub_work *work = malloc(sizeof(struct scrub_work));\n            if (!work) {\n                continue;\n            }\n            \n            work->dev = entry->dev;\n            work->ctx = ctx;\n            INIT_WORK(&work->work, scrub_worker_func);\n            \n            /* Submit to workqueue */\n            queue_work(ctx->scrub_wq, &work->work);\n            atomic_inc(&ctx->active_workers);\n            entry->dev->scrub_status = SCRUB_STATUS_RUNNING;\n            scheduled++;\n        }\n    }\n    \n    spin_unlock(&ctx->lock);\n}\n\n/* Worker function that performs actual scrubbing */\nstatic void scrub_worker_func(struct work_struct *work) {\n    struct scrub_work *scrub_work = container_of(work, struct scrub_work, work);\n    struct parallel_scrub_ctx *ctx = scrub_work->ctx;\n    struct btrfs_device *dev = scrub_work->dev;\n    \n    /* Perform scrub operation */\n    int result = perform_device_scrub(dev);\n    \n    spin_lock(&ctx->lock);\n    \n    /* Update error tracking */\n    struct device_error_entry *entry;\n    list_for_each_entry(entry, &ctx->disk_list, list) {\n        if (entry->dev == dev) {\n            if (result < 0) {\n                entry->error_count++;\n                entry->last_error_jiffies = jiffies;\n            }\n            dev->scrub_status = SCRUB_STATUS_IDLE;\n            break;\n        }\n    }\n    \n    atomic_dec(&ctx->active_workers);\n    spin_unlock(&ctx->lock);\n    \n    free(scrub_work);\n    \n    /* Schedule next batch of scrubs if needed */\n    if (!list_empty(&ctx->disk_list)) {\n        schedule_parallel_scrub(ctx);\n    }\n}\n\n/* Initialize parallel scrub context */\nstatic int init_parallel_scrub(struct parallel_scrub_ctx *ctx, struct btrfs_fs_info *fs_info, int max_parallel) {\n    ctx->fs_info = fs_info;\n    ctx->max_parallel = max_parallel;\n    atomic_set(&ctx->active_workers, 0);\n    INIT_LIST_HEAD(&ctx->disk_list);\n    spin_lock_init(&ctx->lock);\n    \n    /* Create workqueue for scrub operations */\n    ctx->scrub_wq = alloc_workqueue(\"btrfs-scrub\", WQ_UNBOUND | WQ_MEM_RECLAIM, max_parallel);\n    if (!ctx->scrub_wq) {\n        return -ENOMEM;\n    }\n    \n    /* Populate disk list from filesystem devices */\n    struct btrfs_device *device;\n    list_for_each_entry(device, &fs_info->fs_devices->devices, dev_list) {\n        struct device_error_entry *entry = malloc(sizeof(struct device_error_entry));\n        if (!entry) {\n            continue;\n        }\n        entry->dev = device;\n        entry->error_count = device->last_read_errors;\n        entry->last_error_jiffies = device->last_error_time;\n        list_add_tail(&entry->list, &ctx->disk_list);\n    }\n    \n    return 0;\n}\n\n/* Cleanup function */\nstatic void cleanup_parallel_scrub(struct parallel_scrub_ctx *ctx) {\n    /* Wait for all workers to complete */\n    flush_workqueue(ctx->scrub_wq);\n    destroy_workqueue(ctx->scrub_wq);\n    \n    /* Free device error entries */\n    struct device_error_entry *entry, *tmp;\n    list_for_each_entry_safe(entry, tmp, &ctx->disk_list, list) {\n        list_del(&entry->list);\n        free(entry);\n    }\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "parallelization_covered": true,
+    "throttling_covered": true,
+    "calculation_covered": true,
+    "parallelization_keywords_found": [
+      "parallel",
+      "max_parallel",
+      "worker"
+    ],
+    "throttling_keywords_found": [
+      "reduce",
+      "business hours",
+      "schedule"
+    ],
+    "calculation_keywords_found": [
+      "priorit",
+      "error"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

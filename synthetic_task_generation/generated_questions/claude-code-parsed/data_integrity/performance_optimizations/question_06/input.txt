@@ -1,0 +1,128 @@
+# Performance Optimizations Question 6: Batch Verification for dm-integrity
+
+## Background
+Optimizing data integrity operations is critical for high-performance storage systems. The Linux kernel's dm-integrity target can benefit from batched verification to amortize function call overhead and improve cache efficiency. Batching verification allows better CPU cache utilization and reduced per-block overhead by processing multiple verification items together.
+
+## Linux Source Files Reference
+- drivers/md/dm-integrity.c - Device mapper integrity target
+- include/linux/workqueue.h - Kernel workqueue API
+- include/linux/list.h - Linked list primitives
+
+## Current System
+- Verifies each block individually
+- Context switch overhead per verification
+- 100,000 small reads per second
+
+## Optimization Task
+Implement a batch verification system that queues verification items and processes them in batches for improved throughput.
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <time.h>
+
+#define MAX_BATCH_SIZE 64
+#define BLOCK_SIZE 512
+
+typedef uint8_t u8;
+typedef uint32_t u32;
+typedef uint64_t sector_t;
+
+typedef struct {
+    sector_t sector;
+    u8 data[BLOCK_SIZE];
+    u32 stored_checksum;
+    bool valid;
+    bool processed;
+} VerifyItem;
+
+typedef struct {
+    VerifyItem items[MAX_BATCH_SIZE];
+    int count;
+    int batch_size;
+} BatchVerifier;
+```
+
+**Required Implementation:**
+```c
+/*
+ * batch_init - Initialize a batch verifier
+ * @bv: pointer to BatchVerifier structure
+ * @batch_size: maximum items before auto-flush (1 to MAX_BATCH_SIZE)
+ *
+ * Initializes the batch verifier with empty queue and specified batch size.
+ */
+void batch_init(BatchVerifier *bv, int batch_size);
+
+/*
+ * compute_checksum - Compute XOR checksum of data
+ * @data: pointer to data buffer
+ * @len: length of data
+ *
+ * Return: XOR checksum as u32
+ */
+u32 compute_checksum(const u8 *data, size_t len);
+
+/*
+ * batch_queue - Queue a block for verification
+ * @bv: pointer to BatchVerifier
+ * @sector: sector number of the block
+ * @data: block data to verify
+ * @stored_checksum: expected checksum
+ *
+ * Adds item to pending queue. If queue reaches batch_size, automatically
+ * calls batch_flush to process all pending items.
+ *
+ * Return: true if queued successfully, false if queue was full and flush failed
+ */
+bool batch_queue(BatchVerifier *bv, sector_t sector, const u8 *data, u32 stored_checksum);
+
+/*
+ * batch_flush - Process all pending verification items
+ * @bv: pointer to BatchVerifier
+ *
+ * Verifies all pending items by computing checksums and comparing to stored values.
+ * Sets the 'valid' and 'processed' fields of each item.
+ *
+ * Return: number of items that passed verification
+ */
+int batch_flush(BatchVerifier *bv);
+
+/*
+ * batch_get_result - Get verification result for a specific sector
+ * @bv: pointer to BatchVerifier
+ * @sector: sector to look up
+ * @valid: output parameter for validity result
+ *
+ * Looks up a processed item by sector number and returns its verification status.
+ *
+ * Return: true if sector was found and processed, false otherwise
+ */
+bool batch_get_result(BatchVerifier *bv, sector_t sector, bool *valid);
+
+/*
+ * batch_reset - Clear all items from the verifier
+ * @bv: pointer to BatchVerifier
+ *
+ * Resets the batch verifier to empty state, ready for new items.
+ */
+void batch_reset(BatchVerifier *bv);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

@@ -1,0 +1,36 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-16T04:06:19.173955",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260116_035156",
+  "question_path": "data_integrity/performance_optimizations/question_09",
+  "input_tokens": 944,
+  "output_tokens": 969,
+  "total_tokens": 1913,
+  "prompt_length": 4197,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Assuming these are defined elsewhere or mocked for this context */\ntypedef struct page { char data[4096]; } page_t;\ntypedef struct bio { void *bi_private; void (*bi_end_io)(struct bio *); } bio_t;\ntypedef struct dm_integrity_c { int dummy; } dm_integrity_c_t;\n\nstruct lazy_verified_block {\n    struct page *page;\n    uint32_t stored_checksum;\n    bool verified;\n    bool valid;\n    /* Simulating spinlock with a simple flag for this user-space example */\n    volatile int lock_flag;\n};\n\nstruct lazy_read_ctx {\n    struct dm_integrity_c *ic;\n    struct bio *bio;\n    struct lazy_verified_block *block;\n    void (*original_bi_end_io)(struct bio *);\n    void *original_bi_private;\n};\n\n/* Mock CRC32 function */\nuint32_t crc32(uint32_t crc, const void *buf, size_t len) {\n    // Simplified CRC32 for demonstration\n    const unsigned char *p = buf;\n    while (len--) {\n        crc ^= *p++;\n        for (int i = 0; i < 8; i++) {\n            if (crc & 1)\n                crc = (crc >> 1) ^ 0xEDB88320;\n            else\n                crc >>= 1;\n        }\n    }\n    return ~crc;\n}\n\n/* Mock atomic operations for locking simulation */\nvoid spin_lock_irqsave(volatile int *lock, unsigned long *flags) {\n    *flags = 0; // dummy\n    while (__sync_lock_test_and_set(lock, 1));\n}\n\nvoid spin_unlock_irqrestore(volatile int *lock, unsigned long flags) {\n    __sync_lock_release(lock);\n}\n\nvoid *kmap_atomic(struct page *page) {\n    return page->data;\n}\n\nvoid kunmap_atomic(void *addr) {\n    // No-op in this mock\n}\n\n/*\n * lazy_block_alloc - Allocate lazy verification wrapper\n * @page: page containing data\n * @checksum: stored checksum value\n *\n * Data is not verified until explicitly requested\n */\nstruct lazy_verified_block *lazy_block_alloc(struct page *page,\n                                             uint32_t checksum)\n{\n    struct lazy_verified_block *block;\n\n    block = malloc(sizeof(*block));\n    if (!block)\n        return NULL;\n\n    block->page = page;\n    block->stored_checksum = checksum;\n    block->verified = false;\n    block->valid = false;\n    block->lock_flag = 0;\n\n    return block;\n}\n\n/*\n * lazy_block_verify - Verify checksum on demand\n * @block: lazy block to verify\n *\n * Thread-safe verification - only computed once\n */\nbool lazy_block_verify(struct lazy_verified_block *block)\n{\n    unsigned long flags;\n    bool result;\n\n    spin_lock_irqsave(&block->lock_flag, &flags);\n    if (!block->verified) {\n        void *data = kmap_atomic(block->page);\n        uint32_t computed = crc32(0, data, 4096); // Assuming PAGE_SIZE=4096\n        kunmap_atomic(data);\n\n        block->valid = (computed == block->stored_checksum);\n        block->verified = true;\n    }\n    result = block->valid;\n    spin_unlock_irqrestore(&block->lock_flag, flags);\n\n    return result;\n}\n\n/*\n * lazy_block_get_data - Get data with optional verification\n * @block: lazy block\n * @force_verify: if true, verify before returning\n *\n * Returns page or NULL if verification fails\n */\nstruct page *lazy_block_get_data(struct lazy_verified_block *block,\n                                 bool force_verify)\n{\n    if (force_verify && !block->verified) {\n        if (!lazy_block_verify(block))\n            return NULL;  /* Corruption detected */\n    }\n    return block->page;\n}"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "lazy_pattern_covered": true,
+    "security_covered": true,
+    "performance_covered": false,
+    "lazy_keywords_found": [
+      "lazy",
+      "on demand",
+      "verify",
+      "_verified",
+      "get_data"
+    ],
+    "security_keywords_found": [
+      "before",
+      "use"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,25 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-16T11:45:07.253909",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "crash_consistency/new_feature_development/question_10",
+  "input_tokens": 916,
+  "output_tokens": 2000,
+  "total_tokens": 2916,
+  "prompt_length": 3603,
+  "llm_response": {
+    "code": "#include <stddef.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Initialize the ordered journal writer */\nvoid ojw_init(OrderedJournalWriter *ojw)\n{\n    if (!ojw)\n        return;\n    ojw->entry_count = 0;\n    ojw->current_group = 0;\n    ojw->next_entry_id = 0;\n    ojw->writes_performed = 0;\n    ojw->flushes_performed = 0;\n    /* Clear the entry array */\n    memset(ojw->entries, 0, sizeof(ojw->entries));\n}\n\n/* Add a journal entry. n is the block id, data points to BLOCK_SIZE bytes, n3 is the entry id this entry depends on (or -1). */\nint ojw_add_entry(OrderedJournalWriter *ojw, int n, const uint8_t *data, int n3)\n{\n    JournalEntry *e;\n    if (!ojw || !data)\n        return -EINVAL;\n    if (ojw->entry_count >= MAX_ENTRIES)\n        return -ENOSPC;\n\n    e = &ojw->entries[ojw->entry_count];\n    e->entry_id = ojw->next_entry_id++;\n    e->block_id = n;\n    memcpy(e->data, data, BLOCK_SIZE);\n    e->depends_on = n3;          /* -1 means no dependency */\n    e->written = false;\n    e->order_group = ojw->current_group;\n\n    ojw->entry_count++;\n    return e->entry_id;\n}\n\n/* Insert a write barrier, starting a new ordering group */\nvoid ojw_insert_barrier(OrderedJournalWriter *ojw)\n{\n    if (!ojw)\n        return;\n    ojw->current_group++;\n}\n\n/* Helper: find entry by id */\nstatic JournalEntry *find_entry(OrderedJournalWriter *ojw, int entry_id)\n{\n    int i;\n    for (i = 0; i < ojw->entry_count; i++) {\n        if (ojw->entries[i].entry_id == entry_id)\n            return &ojw->entries[i];\n    }\n    return NULL;\n}\n\n/* Flush entries respecting order groups and dependencies */\nint ojw_flush(OrderedJournalWriter *ojw)\n{\n    int max_group, g, i, progress;\n    if (!ojw)\n        return -EINVAL;\n\n    max_group = ojw->current_group;\n    for (g = 0; g <= max_group; g++) {\n        do {\n            progress = 0;\n            for (i = 0; i < ojw->entry_count; i++) {\n                JournalEntry *e = &ojw->entries[i];\n                if (e->order_group != g || e->written)\n                    continue;\n                if (e->depends_on != -1) {\n                    JournalEntry *dep = find_entry(ojw, e->depends_on);\n                    if (!dep || !dep->written)\n                        continue;   /* dependency not yet satisfied */\n                }\n                /* Simulate write */\n                e->written = true;\n                ojw->writes_performed++;\n                progress = 1;\n            }\n        } while (progress);\n        /* After attempting to write all entries in this group, verify none remain unwritten */\n        for (i = 0; i < ojw->entry_count; i++) {\n            JournalEntry *e = &ojw->entries[i];\n            if (e->order_group == g && !e->written)\n                return -EIO;   /* could not satisfy ordering */\n        }\n    }\n    ojw->flushes_performed++;\n    return 0;\n}\n\n/* Check if a specific entry has been written */\nbool ojw_is_written(OrderedJournalWriter *ojw, int entry_id)\n{\n    JournalEntry *e;\n    if (!ojw)\n        return false;\n    e = find_entry(ojw, entry_id);\n    return e ? e->written : false;\n}\n\n/* Retrieve statistics */\nvoid ojw_get_stats(OrderedJournalWriter *ojw, int *entries, int *writes, int *flushes)\n{\n    if (!ojw)\n        return;\n    if (entries)\n        *entries = ojw->entry_count;\n    if (writes)\n        *writes = ojw->writes_performed;\n    if (flushes)\n        *flushes = ojw->flushes_performed;\n}\n"
+  },
+  "score": 0.6666666666666666,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.6666666666666666,
+    "passed": 8,
+    "total": 12,
+    "compiled": true,
+    "output": "Test 1: Initialize ordered writer... PASS\nTest 2: Add entries... PASS\nTest 3: Barrier creates new group... PASS\nTest 4: Flush writes entries... FAIL\nTest 5: Dependencies respected... PASS\nTest 6: Stats tracking... PASS\nTest 7: Multiple barriers create multiple groups... PASS\nTest 8: Chain dependencies... PASS\nTest 9: Stress test - 100 entries with complex dependencies... FAIL\nTest 10: Multiple barriers with interleaved entries... FAIL\nTest 11: Deep dependency chain (50 levels)... FAIL\nTest 12: Multiple flushes with incremental entries... PASS\n\nScore: 8/12\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

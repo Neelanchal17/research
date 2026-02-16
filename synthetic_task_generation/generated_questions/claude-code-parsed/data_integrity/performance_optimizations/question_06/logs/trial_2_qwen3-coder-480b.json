@@ -1,0 +1,32 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T01:22:55.207429",
+  "model": "qwen3-coder-480b",
+  "question_path": "data_integrity/performance_optimizations/question_06",
+  "input_tokens": 1069,
+  "output_tokens": 1374,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define BATCH_SIZE 64\n#define PAGE_SIZE 4096\n\n// Mock CRC32 implementation for demonstration\nstatic uint32_t crc32(uint32_t crc, const void *buf, size_t len) {\n    crc ^= 0xffffffff;\n    const uint8_t *p = (const uint8_t *)buf;\n    while (len--) {\n        crc ^= *p++;\n        for (int i = 0; i < 8; i++)\n            crc = (crc >> 1) ^ (0xEDB88320 & (-(crc & 1)));\n    }\n    return crc ^ 0xffffffff;\n}\n\n// Mock sector_t as uint64_t\ntypedef uint64_t sector_t;\n\n// Mock workqueue structures\nstruct list_head {\n    struct list_head *next, *prev;\n};\n\nstruct work_struct {\n    struct list_head entry;\n    void (*func)(struct work_struct *work);\n};\n\nstruct workqueue_struct {\n    // Simplified representation\n    int placeholder;\n};\n\n// Initialize a list\nstatic inline void INIT_LIST_HEAD(struct list_head *list) {\n    list->next = list;\n    list->prev = list;\n}\n\n// Add item to tail of list\nstatic inline void list_add_tail(struct list_head *new, struct list_head *head) {\n    struct list_head *prev = head->prev;\n    prev->next = new;\n    new->prev = prev;\n    new->next = head;\n    head->prev = new;\n}\n\n// Delete entry from list\nstatic inline void list_del(struct list_head *entry) {\n    struct list_head *prev = entry->prev;\n    struct list_head *next = entry->next;\n    prev->next = next;\n    next->prev = prev;\n}\n\n// Check if list is empty\nstatic inline int list_empty(const struct list_head *head) {\n    return head->next == head;\n}\n\n// Move all entries from one list to another\nstatic inline void list_splice_init(struct list_head *list, struct list_head *head) {\n    if (!list_empty(list)) {\n        struct list_head *first = list->next;\n        struct list_head *last = list->prev;\n        struct list_head *at = head->next;\n\n        first->prev = head;\n        head->next = first;\n\n        last->next = at;\n        at->prev = last;\n\n        INIT_LIST_HEAD(list);\n    }\n}\n\n// Get container from member\n#define container_of(ptr, type, member) ({          \\\n    void *__mptr = (void *)(ptr);                      \\\n    ((type *)(__mptr - offsetof(type, member))); })\n\n#define offsetof(TYPE, MEMBER) ((size_t) &((TYPE *)0)->MEMBER)\n\nstruct verify_item {\n    struct list_head list;\n    sector_t sector;\n    void *data;\n    uint32_t stored_checksum;\n    bool valid;\n};\n\nstruct batch_verifier {\n    struct list_head pending;\n    int count;\n    int batch_size;\n    struct workqueue_struct *verify_wq;\n    struct work_struct verify_work;\n};\n\nstatic void do_batch_verify(struct work_struct *work);\n\nstatic void batch_verify_init(struct batch_verifier *bv, int batch_size)\n{\n    INIT_LIST_HEAD(&bv->pending);\n    bv->count = 0;\n    bv->batch_size = batch_size;\n    bv->verify_wq = malloc(sizeof(struct workqueue_struct)); // Simplified allocation\n    if (bv->verify_wq) {\n        bv->verify_wq->placeholder = 1;\n    }\n    // Initialize work struct\n    memset(&bv->verify_work, 0, sizeof(bv->verify_work));\n    bv->verify_work.func = do_batch_verify;\n}\n\nstatic int queue_verification(struct batch_verifier *bv,\n                               sector_t sector, void *data, uint32_t stored_cs)\n{\n    struct verify_item *item;\n\n    item = malloc(sizeof(*item));\n    if (!item)\n        return -ENOMEM;\n\n    item->sector = sector;\n    item->data = data;\n    item->stored_checksum = stored_cs;\n    item->valid = false;\n\n    // Add to pending list\n    list_add_tail(&item->list, &bv->pending);\n    bv->count++;\n\n    if (bv->count >= bv->batch_size) {\n        // In real kernel, this would queue work to the workqueue\n        // Here we'll just call the function directly for demonstration\n        do_batch_verify(&bv->verify_work);\n    }\n\n    return 0;\n}\n\nstatic void do_batch_verify(struct work_struct *work)\n{\n    struct batch_verifier *bv = container_of(work, struct batch_verifier, verify_work);\n    struct verify_item *item, *tmp;\n    struct list_head batch;\n    \n    INIT_LIST_HEAD(&batch);\n\n    // Move all pending items to batch list\n    list_splice_init(&bv->pending, &batch);\n    bv->count = 0;\n\n    // Process batch - good cache locality\n    struct list_head *pos, *n;\n    for (pos = batch.next, n = pos->next; pos != &batch; pos = n, n = pos->next) {\n        item = container_of(pos, struct verify_item, list);\n        uint32_t computed = crc32(0, item->data, PAGE_SIZE);\n        item->valid = (computed == item->stored_checksum);\n        // In a real implementation, we would signal completion or handle errors here\n        // For this example, we just free the item\n        list_del(&item->list);\n        free(item);\n    }\n}"
+  },
+  "score": 0.55,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.55,
+    "batching_covered": true,
+    "async_covered": false,
+    "tradeoff_covered": false,
+    "batching_keywords_found": [
+      "batch",
+      "queue",
+      "pending",
+      "batch_size"
+    ],
+    "async_keywords_found": [],
+    "tradeoff_keywords_found": [
+      "cache"
+    ]
+  },
+  "error": null,
+  "prompt_length": 4053,
+  "total_tokens": 2443
+}

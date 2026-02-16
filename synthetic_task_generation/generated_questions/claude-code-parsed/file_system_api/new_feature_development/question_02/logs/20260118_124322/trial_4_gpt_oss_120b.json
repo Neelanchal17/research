@@ -1,0 +1,47 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-18T12:48:59.562352",
+  "model": "gpt_oss_120b",
+  "run_timestamp": "20260118_124322",
+  "question_path": "file_system_api/new_feature_development/question_02",
+  "input_tokens": 1505,
+  "output_tokens": 2704,
+  "total_tokens": 4209,
+  "llm_response": {
+    "code": "/*\n * Extended Attribute System Implementation\n *\n * The implementation follows a simple in\u2011memory model provided by the\n * test harness.  It stores a fixed maximum number of files (MAX_FILES) and a\n * fixed maximum number of attributes per file (MAX_XATTRS).  All operations\n * are O(N) where N is small (<=100), which satisfies the performance\n * requirements of the evaluation harness.\n */\n\n#include <string.h>\n#include <errno.h>\n#include <stdbool.h>\n\n/* Forward declarations \u2013 the structures are defined in the harness */\n\nvoid xattr_init(xattr_system_t *xs);\nint xattr_set(xattr_system_t *xs, int inode, const char *name,\n              const char *value, size_t value_len);\nssize_t xattr_get(xattr_system_t *xs, int inode, const char *name,\n                  char *buf, size_t size);\nint xattr_remove(xattr_system_t *xs, int inode, const char *name);\nssize_t xattr_list(xattr_system_t *xs, int inode, char *list_buf,\n                   size_t size);\nu32 xattr_count(xattr_system_t *xs, u32 inode);\n\n/* ---------------------------------------------------------------------\n * Helper Functions\n * ------------------------------------------------------------------- */\n\n/* Find an existing file entry; return pointer or NULL if not present */\nstatic file_xattrs_t *find_file(xattr_system_t *xs, int inode)\n{\n    for (int i = 0; i < xs->file_count; ++i) {\n        if (xs->files[i].inode == inode)\n            return &xs->files[i];\n    }\n    return NULL;\n}\n\n/* Allocate a new file entry; returns NULL if system is full */\nstatic file_xattrs_t *alloc_file(xattr_system_t *xs, int inode)\n{\n    if (xs->file_count >= MAX_FILES)\n        return NULL;\n    file_xattrs_t *f = &xs->files[xs->file_count];\n    f->inode = inode;\n    f->count = 0;\n    /* Initialise attribute slots */\n    for (int i = 0; i < MAX_XATTRS; ++i)\n        f->attrs[i].in_use = false;\n    xs->file_count++;\n    return f;\n}\n\n/* Find an attribute inside a file; returns pointer or NULL */\nstatic xattr_entry_t *find_attr(file_xattrs_t *f, const char *name)\n{\n    for (int i = 0; i < f->count; ++i) {\n        if (f->attrs[i].in_use && strcmp(f->attrs[i].name, name) == 0)\n            return &f->attrs[i];\n    }\n    return NULL;\n}\n\n/* Allocate a new attribute slot inside a file; returns NULL if full */\nstatic xattr_entry_t *alloc_attr(file_xattrs_t *f)\n{\n    if (f->count >= MAX_XATTRS)\n        return NULL;\n    /* The slot at index count is guaranteed to be free */\n    xattr_entry_t *a = &f->attrs[f->count];\n    a->in_use = true;\n    f->count++;\n    return a;\n}\n\n/* ---------------------------------------------------------------------\n * Public API\n * ------------------------------------------------------------------- */\n\nvoid xattr_init(xattr_system_t *xs)\n{\n    if (!xs)\n        return;\n    xs->file_count = 0;\n    /* Zero\u2011out the whole array for safety */\n    memset(xs->files, 0, sizeof(xs->files));\n}\n\nint xattr_set(xattr_system_t *xs, int inode, const char *name,\n              const char *value, size_t value_len)\n{\n    if (!xs || !name || !value)\n        return -1;\n\n    if (value_len > MAX_XATTR_VALUE)\n        return -1;               /* value too large */\n\n    size_t name_len = strnlen(name, MAX_XATTR_NAME);\n    if (name_len == 0 || name_len >= MAX_XATTR_NAME)\n        return -1;               /* invalid name length */\n\n    file_xattrs_t *f = find_file(xs, inode);\n    if (!f) {\n        f = alloc_file(xs, inode);\n        if (!f)\n            return -1;           /* no space for new file */\n    }\n\n    xattr_entry_t *attr = find_attr(f, name);\n    if (attr) {\n        /* Update existing attribute */\n        memcpy(attr->value, value, value_len);\n        attr->value_len = value_len;\n        attr->in_use = true;    /* ensure flag is set */\n        return 0;\n    }\n\n    /* Need a new attribute slot */\n    attr = alloc_attr(f);\n    if (!attr)\n        return -1;               /* no space for new attribute */\n\n    strncpy(attr->name, name, MAX_XATTR_NAME - 1);\n    attr->name[MAX_XATTR_NAME - 1] = '\\0';\n    memcpy(attr->value, value, value_len);\n    attr->value_len = value_len;\n    attr->in_use = true;\n    return 0;\n}\n\nssize_t xattr_get(xattr_system_t *xs, int inode, const char *name,\n                  char *buf, size_t size)\n{\n    if (!xs || !name)\n        return -ENODATA;\n\n    file_xattrs_t *f = find_file(xs, inode);\n    if (!f)\n        return -ENODATA;\n\n    xattr_entry_t *attr = find_attr(f, name);\n    if (!attr)\n        return -ENODATA;\n\n    if (size && buf) {\n        size_t copy_len = size < attr->value_len ? size : attr->value_len;\n        memcpy(buf, attr->value, copy_len);\n    }\n    return (ssize_t)attr->value_len;\n}\n\nint xattr_remove(xattr_system_t *xs, int inode, const char *name)\n{\n    if (!xs || !name)\n        return -ENODATA;\n\n    file_xattrs_t *f = find_file(xs, inode);\n    if (!f)\n        return -ENODATA;\n\n    for (int i = 0; i < f->count; ++i) {\n        if (f->attrs[i].in_use && strcmp(f->attrs[i].name, name) == 0) {\n            /* Shift remaining entries left to keep array compact */\n            for (int j = i; j < f->count - 1; ++j) {\n                f->attrs[j] = f->attrs[j + 1];\n            }\n            f->count--;\n            /* Clear the now\u2011unused slot */\n            f->attrs[f->count].in_use = false;\n            return 0;\n        }\n    }\n    return -ENODATA;\n}\n\nssize_t xattr_list(xattr_system_t *xs, int inode, char *list_buf,\n                   size_t size)\n{\n    if (!xs)\n        return 0;\n\n    file_xattrs_t *f = find_file(xs, inode);\n    if (!f)\n        return 0;\n\n    size_t total_len = 0;\n    for (int i = 0; i < f->count; ++i) {\n        if (!f->attrs[i].in_use)\n            continue;\n        total_len += strlen(f->attrs[i].name) + 1; /* name + '\\0' */\n    }\n\n    if (list_buf && size > 0) {\n        size_t copied = 0;\n        for (int i = 0; i < f->count && copied < size; ++i) {\n            if (!f->attrs[i].in_use)\n                continue;\n            size_t namelen = strlen(f->attrs[i].name) + 1; /* include '\\0' */\n            if (copied + namelen > size) {\n                /* Not enough room for the whole name; truncate */\n                size_t remain = size - copied - 1; /* leave space for final '\\0' */\n                if (remain > 0) {\n                    memcpy(list_buf + copied, f->attrs[i].name, remain);\n                    copied += remain;\n                }\n                break;\n            }\n            memcpy(list_buf + copied, f->attrs[i].name, namelen);\n            copied += namelen;\n        }\n        if (copied < size)\n            list_buf[copied] = '\\0';\n    }\n\n    return (ssize_t)total_len;\n}\n\nu32 xattr_count(xattr_system_t *xs, u32 inode)\n{\n    if (!xs)\n        return 0;\n    file_xattrs_t *f = find_file(xs, (int)inode);\n    if (!f)\n        return 0;\n    return (u32)f->count;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "tests_passed": 15,
+    "tests_total": 15,
+    "passed_tests": [
+      "set/get xattr",
+      "update xattr",
+      "multiple xattrs",
+      "remove xattr",
+      "list xattrs",
+      "non-existent",
+      "different files",
+      "remove non-existent",
+      "non-existent inode",
+      "zero-length value",
+      "stress 500 ops",
+      "state consistency",
+      "max xattrs boundary",
+      "large value",
+      "list after remove"
+    ],
+    "failed_tests": [],
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "student_time": 2.3e-05,
+    "reference_time": 2.2e-05,
+    "performance_ratio": 1.0454545454545454,
+    "output": "Test 1 (set/get xattr): PASS\nTest 2 (update xattr): PASS\nTest 3 (multiple xattrs): PASS\nTest 4 (remove xattr): PASS\nTest 5 (list xattrs): PASS\nTest 6 (non-existent): PASS\nTest 7 (different files): PASS\nTest 8 (remove non-existent): PASS\nTest 9 (non-existent inode): PASS\nTest 10 (zero-length value): PASS\nTest 11 (stress 500 ops): PASS\nTest 12 (state consistency): PASS\nTest 13 (max xattrs boundary): PASS\nTest 14 (large value): PASS\nTest 15 (list after remove): PASS\nScore: 15/15\nPERF_TIME: 0.000023\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

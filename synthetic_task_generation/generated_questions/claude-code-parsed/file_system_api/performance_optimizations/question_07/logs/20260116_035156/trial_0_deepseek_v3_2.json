@@ -1,0 +1,21 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-16T06:23:27.541438",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "file_system_api/performance_optimizations/question_07",
+  "input_tokens": 897,
+  "output_tokens": 4967,
+  "total_tokens": 5864,
+  "prompt_length": 3518,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <fcntl.h>\n#include <unistd.h>\n\nstatic u64 timestamp_counter = 0;\n\nvoid fdp_init(struct fd_pool *pool) {\n    if (!pool) return;\n    memset(pool, 0, sizeof(struct fd_pool));\n    for (int i = 0; i < MAX_POOL_SIZE; i++) {\n        pool->entries[i].fd = -1;\n        pool->entries[i].valid = 0;\n        pool->entries[i].ref_count = 0;\n        pool->entries[i].last_use = 0;\n        pool->entries[i].path[0] = '\\0';\n    }\n}\n\nstatic struct fd_entry* find_entry_by_path(struct fd_pool *pool, const char *path) {\n    for (u32 i = 0; i < MAX_POOL_SIZE; i++) {\n        if (pool->entries[i].valid &&\n            strcmp(pool->entries[i].path, path) == 0) {\n            return &pool->entries[i];\n        }\n    }\n    return NULL;\n}\n\nstatic struct fd_entry* find_entry_by_fd(struct fd_pool *pool, int fd) {\n    for (u32 i = 0; i < MAX_POOL_SIZE; i++) {\n        if (pool->entries[i].valid && pool->entries[i].fd == fd) {\n            return &pool->entries[i];\n        }\n    }\n    return NULL;\n}\n\nstatic struct fd_entry* get_free_entry(struct fd_pool *pool) {\n    for (u32 i = 0; i < MAX_POOL_SIZE; i++) {\n        if (!pool->entries[i].valid) {\n            return &pool->entries[i];\n        }\n    }\n    return NULL;\n}\n\nstatic struct fd_entry* lru_evict_entry(struct fd_pool *pool) {\n    u64 min_time = UINT64_MAX;\n    struct fd_entry *evict = NULL;\n    for (u32 i = 0; i < MAX_POOL_SIZE; i++) {\n        if (pool->entries[i].valid && pool->entries[i].ref_count == 0) {\n            if (pool->entries[i].last_use < min_time) {\n                min_time = pool->entries[i].last_use;\n                evict = &pool->entries[i];\n            }\n        }\n    }\n    return evict;\n}\n\nint fdp_open(struct fd_pool *pool, const char *path, int flags) {\n    if (!pool || !path) {\n        errno = EINVAL;\n        return -1;\n    }\n    \n    struct fd_entry *entry = find_entry_by_path(pool, path);\n    if (entry) {\n        entry->ref_count++;\n        entry->last_use = ++timestamp_counter;\n        pool->hits++;\n        return entry->fd;\n    }\n    \n    entry = get_free_entry(pool);\n    if (!entry) {\n        entry = lru_evict_entry(pool);\n        if (!entry) {\n            errno = EMFILE;\n            return -1;\n        }\n        if (close(entry->fd) < 0) {\n            return -1;\n        }\n        pool->closes++;\n        entry->valid = 0;\n    }\n    \n    int fd = open(path, flags);\n    if (fd < 0) {\n        return -1;\n    }\n    \n    strncpy(entry->path, path, 255);\n    entry->path[255] = '\\0';\n    entry->fd = fd;\n    entry->ref_count = 1;\n    entry->valid = 1;\n    entry->last_use = ++timestamp_counter;\n    pool->opens++;\n    if (pool->count < MAX_POOL_SIZE) {\n        pool->count++;\n    }\n    \n    return fd;\n}\n\nvoid fdp_close(struct fd_pool *pool, int fd) {\n    if (!pool || fd < 0) return;\n    \n    struct fd_entry *entry = find_entry_by_fd(pool, fd);\n    if (!entry) {\n        close(fd);\n        return;\n    }\n    \n    entry->ref_count--;\n    if (entry->ref_count == 0) {\n        entry->last_use = ++timestamp_counter;\n    }\n}\n\nu32 fdp_get_open_count(struct fd_pool *pool) {\n    if (!pool) return 0;\n    u32 open_count = 0;\n    for (u32 i = 0; i < MAX_POOL_SIZE; i++) {\n        if (pool->entries[i].valid && pool->entries[i].ref_count > 0) {\n            open_count++;\n        }\n    }\n    return open_count;\n}\n\nfloat fdp_hit_rate(struct fd_pool *pool) {\n    if (!pool || pool->opens == 0) return 0.0f;\n    return (float)pool->hits / (float)pool->opens;\n}\n"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0
+  },
+  "error": null,
+  "error_traceback": null
+}

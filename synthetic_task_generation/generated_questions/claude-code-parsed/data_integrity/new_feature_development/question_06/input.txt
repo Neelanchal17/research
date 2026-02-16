@@ -1,0 +1,143 @@
+# New Feature Development Question 6: Physical ID Storage for dm-integrity
+
+## Background
+Misdirected writes occur when disk or RAID controllers write data to the wrong location on disk. In such cases, the data itself may be correct, but it ends up at the wrong address, corrupting the block that was supposed to be there. The Linux kernel's dm-integrity target (drivers/md/dm-integrity.c) addresses this by storing sector information in journal entries. When reading a block, the system verifies that the stored physical ID matches the expected location. The dm-integrity superblock structure includes fields for tracking sector positions.
+
+## Linux Source Files Reference
+- drivers/md/dm-integrity.c - Device mapper integrity target
+- include/linux/types.h - Kernel type definitions (__le32, __le64, sector_t)
+
+## System Code
+
+```c
+/* From dm-integrity.c - on-disk structures for sector tracking */
+struct superblock {
+	__u8 magic[8];
+	__u8 version;
+	__u8 log2_interleave_sectors;
+	__le16 integrity_tag_size;
+	__le32 journal_sections;
+	__le64 provided_data_sectors;
+	__le32 flags;
+	__u8 log2_sectors_per_block;
+	/* ... */
+};
+
+struct journal_entry {
+	union {
+		struct {
+			__le32 sector_lo;
+			__le32 sector_hi;
+		} s;
+		__le64 sector;
+	} u;
+	commit_id_t last_bytes[];
+};
+```
+Implement a block with physical ID for misdirected write detection using kernel-compatible types.
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define BLOCK_HEADER_SIZE 12
+
+struct physical_block {
+    uint32_t disk_id;
+    uint32_t sector;
+    uint32_t checksum;
+    uint8_t data[4096 - BLOCK_HEADER_SIZE];
+    size_t data_len;
+};
+```
+
+**Required Implementation:**
+```c
+/*
+ * physical_block_init - Initialize a physical block with location metadata and data for misdirected write detection.
+ * @block: Pointer to physical_block structure to initialize. Must not be NULL.
+ * @disk_id: Disk identifier to store in block for location verification.
+ * @sector: Sector number on disk to store in block for location verification.
+ * @data: Pointer to data buffer to copy into block. Must not be NULL.
+ * @len: Length of data in bytes. Must not exceed (4096 - BLOCK_HEADER_SIZE).
+ */
+void physical_block_init(struct physical_block *block, u32 disk_id, u32 sector, const u8 *data, size_t len);
+
+/*
+ * physical_block_serialize - Serialize a physical block structure to raw bytes for storage.
+ * @block: Pointer to physical_block structure to serialize. Must not be NULL.
+ * @buffer: Output buffer for serialized data. Must be large enough to hold header plus data.
+ *
+ * Return: Total size of serialized block in bytes. The serialized format
+ *         includes header (disk_id, sector, checksum) followed by data.
+ */
+size_t physical_block_serialize(const struct physical_block *block, u8 *buffer);
+
+/*
+ * physical_block_deserialize - Deserialize raw bytes from storage into a physical block structure.
+ * @block: Pointer to physical_block structure to populate. Must not be NULL.
+ * @buffer: Input buffer containing serialized block data. Must not be NULL.
+ * @len: Length of input buffer in bytes. Must be at least BLOCK_HEADER_SIZE.
+ *
+ * Return: true on success (block structure populated from buffer). false on
+ *         failure (buffer too small or invalid format).
+ */
+bool physical_block_deserialize(struct physical_block *block, const u8 *buffer, size_t len);
+
+/*
+ * physical_block_verify_location - Verify a block is at its expected physical location to detect misdirected writes.
+ * @block: Pointer to physical_block structure to verify. Must not be NULL.
+ * @expected_disk: Expected disk ID where the block should reside.
+ * @expected_sector: Expected sector number where the block should reside.
+ *
+ * Return: true if block->disk_id matches expected_disk AND block->sector
+ *         matches expected_sector. false if misdirected write detected
+ *         (location metadata does not match expected location).
+ */
+bool physical_block_verify_location(const struct physical_block *block,
+                                    u32 expected_disk, u32 expected_sector);
+
+/*
+ * physical_block_verify_checksum - Verify the data integrity of a physical block by recomputing its checksum.
+ * @block: Pointer to physical_block structure to verify. Must not be NULL.
+ *         Uses block->data and block->data_len for checksum computation.
+ *
+ * Return: true if recomputed checksum of block data matches block->checksum
+ *         (data integrity verified). false if checksums differ (data
+ *         corruption detected).
+ */
+bool physical_block_verify_checksum(const struct physical_block *block);
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, checksums computed correctly
+2. **Detection (30%)**: Catches corruption accurately
+3. **Efficiency (30%)**: Computation overhead, space usage
+
+Different checksum/integrity algorithms may achieve different efficiency scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

@@ -1,0 +1,23 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-13T17:27:37.544699",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "crash_consistency/basic_implementation/question_12",
+  "input_tokens": 1002,
+  "output_tokens": 876,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n\n/* Initialize the crash injector with a mock storage device. */\nvoid crash_injector_init(CrashInjector *ci, MockStorage *storage)\n{\n    ci->storage = storage;\n    ci->crash_op = OP_WRITE;            /* default: no crash */\n    ci->crash_count = -1;               /* -1 means \"no crash\" */\n    ci->crashed = false;\n    memset(ci->op_counters, 0, sizeof(ci->op_counters));\n    memset(ci->pending, 0, sizeof(ci->pending));\n    memset(ci->has_pending, 0, sizeof(ci->has_pending));\n}\n\n/* Set a crash to occur after \"n\" operations of type \"op\". */\nvoid crash_injector_set_crash_point(CrashInjector *ci, OpType op, int n)\n{\n    ci->crash_op = op;\n    ci->crash_count = n;\n    ci->crashed = false;\n}\n\n/* Helper: check whether the next operation of type \"op\" should trigger a crash. */static bool should_crash(CrashInjector *ci, OpType op)\n{\n    if (ci->crashed)\n        return false;\n    if (ci->crash_op != op)\n        return false;\n    if (ci->crash_count < 0)\n        return false;\n    return (++ci->op_counters[op] == ci->crash_count);\n}\n\n/* Submit a write operation. \"n\" is the block number, \"str\" points to BLOCK_SIZE bytes. */\nbool crash_injector_write(CrashInjector *ci, int n, uint8_t *str)\n{\n    if (n < 0 || n >= MAX_BLOCKS)\n        return false;\n\n    /* Store in the pending cache first. */\n    memcpy(ci->pending[n], str, BLOCK_SIZE);\n    ci->has_pending[n] = true;\n\n    if (should_crash(ci, OP_WRITE)) {\n        ci->crashed = true;\n        return false;               /* write never reaches storage */\n    }\n    return true;\n}\n\n/* Sync (flush) pending writes to persistent storage. */\nbool crash_injector_sync(CrashInjector *ci)\n{\n    if (should_crash(ci, OP_SYNC)) {\n        ci->crashed = true;\n        return false;\n    }\n\n    for (int i = 0; i < MAX_BLOCKS; ++i) {\n        if (ci->has_pending[i]) {\n            memcpy(ci->storage->blocks[i], ci->pending[i], BLOCK_SIZE);\n            ci->storage->valid[i] = true;\n            ci->has_pending[i] = false;\n        }\n    }\n    return true;\n}\n\nbool crash_injector_has_crashed(CrashInjector *ci)\n{\n    return ci->crashed;\n}\n\nbool crash_injector_get_persisted(CrashInjector *ci, int block_id, uint8_t *out)\n{\n    if (block_id < 0 || block_id >= MAX_BLOCKS)\n        return false;\n    if (!ci->storage->valid[block_id])\n        return false;\n    memcpy(out, ci->storage->blocks[block_id], BLOCK_SIZE);\n    return true;\n}\n\nvoid crash_injector_reset(CrashInjector *ci)\n{\n    ci->crashed = false;\n    ci->crash_count = -1;\n    memset(ci->op_counters, 0, sizeof(ci->op_counters));\n    memset(ci->pending, 0, sizeof(ci->pending));\n    memset(ci->has_pending, 0, sizeof(ci->has_pending));\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 4,
+    "total": 4,
+    "compiled": true,
+    "output": "Test 1: Crash after N writes... PASS\nTest 2: Check persisted... PASS\nTest 3: Reset... PASS\nTest 4: Crash on sync... PASS\n\nScore: 4/4\n"
+  },
+  "error": null,
+  "prompt_length": 3597,
+  "total_tokens": 1878
+}

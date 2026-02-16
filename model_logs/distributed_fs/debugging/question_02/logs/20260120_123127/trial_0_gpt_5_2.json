@@ -1,0 +1,25 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-20T12:34:14.978435",
+  "model": "gpt-5.2",
+  "run_timestamp": "20260120_123127",
+  "question_path": "distributed_fs/debugging/question_02",
+  "input_tokens": 944,
+  "output_tokens": 598,
+  "total_tokens": 1542,
+  "llm_response": {
+    "answer": "B",
+    "code": "#include <errno.h>\n\nint handle_delegation_recall(nfs_inode_t *inode, uint64_t stateid)\n{\n    if (inode == NULL)\n        return -EINVAL;\n\n    pthread_mutex_lock(&inode->lock);\n\n    delegation_t *deleg = inode->delegation;\n    if (deleg == NULL) {\n        pthread_mutex_unlock(&inode->lock);\n        return -ENOENT;\n    }\n\n    /* Validate under the lock so the pointer/state can't change concurrently. */\n    if (deleg->stateid != stateid) {\n        pthread_mutex_unlock(&inode->lock);\n        return -ENOENT;\n    }\n\n    /* Mark invalid so new acquirers stop taking references. */\n    deleg->valid = false;\n\n    /* Wait for active users to drop references.\n     * Note: with only a mutex (no condvar), we must poll.\n     */\n    while (deleg->refcount > 0) {\n        pthread_mutex_unlock(&inode->lock);\n        usleep(1000);\n        pthread_mutex_lock(&inode->lock);\n\n        /* Re-check that the inode still points at the same delegation.\n         * If it changed, someone else handled recall/replacement.\n         */\n        if (inode->delegation != deleg) {\n            pthread_mutex_unlock(&inode->lock);\n            return 0;\n        }\n    }\n\n    /* Safe to detach and free while holding the lock. */\n    inode->delegation = NULL;\n    pthread_mutex_unlock(&inode->lock);\n\n    free(deleg);\n    return 0;\n}\n\ndelegation_t *acquire_delegation(nfs_inode_t *inode)\n{\n    if (inode == NULL)\n        return NULL;\n\n    pthread_mutex_lock(&inode->lock);\n\n    delegation_t *deleg = inode->delegation;\n    if (deleg != NULL && deleg->valid) {\n        deleg->refcount++;\n        pthread_mutex_unlock(&inode->lock);\n        return deleg;\n    }\n\n    pthread_mutex_unlock(&inode->lock);\n    return NULL;\n}\n\n/* Optional but typically required for correctness: drop a reference. */\nvoid release_delegation(nfs_inode_t *inode, delegation_t *deleg)\n{\n    if (inode == NULL || deleg == NULL)\n        return;\n\n    pthread_mutex_lock(&inode->lock);\n    if (inode->delegation == deleg && deleg->refcount > 0)\n        deleg->refcount--;\n    pthread_mutex_unlock(&inode->lock);\n}\n"
+  },
+  "score": 0.3,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.3,
+    "error": "Could not parse score",
+    "output": "",
+    "mcq_correct": true,
+    "code_compiled": true
+  },
+  "error": null,
+  "error_traceback": null
+}

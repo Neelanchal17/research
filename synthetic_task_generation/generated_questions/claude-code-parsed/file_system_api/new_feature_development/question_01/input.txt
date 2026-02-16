@@ -1,0 +1,145 @@
+# New Feature Development Question 1: File Change Notification System (Linux VFS Compatible)
+
+## Background
+Linux provides file system event notification through inotify (and the newer fanotify). The inotify subsystem, implemented in `fs/notify/inotify/`, allows processes to monitor file system events like modifications, creation, deletion, and attribute changes. The kernel maintains watch descriptors that map to monitored paths, and events are queued for user-space retrieval. The `inotify_add_watch()` syscall registers interest, while `read()` on the inotify fd retrieves events. The kernel uses `struct inotify_event` to deliver event information.
+
+## Linux Source Files Reference
+- `fs/notify/inotify/inotify_user.c` - User interface (inotify_add_watch, inotify_rm_watch)
+- `fs/notify/inotify/inotify_fsnotify.c` - Event generation
+- `include/linux/inotify.h` - Inotify constants and structures
+- `fs/notify/fsnotify.c` - Generic notification framework
+
+## Task
+Implement a file change notification system similar to inotify.
+
+## Required Implementation
+
+You must implement the following functions using Linux kernel-compatible types:
+
+```c
+/**
+ * Initializes the watch system to an empty state with no watches or pending events.
+ * @param ws Pointer to the watch system structure to initialize (must not be NULL)
+ */
+void watch_init(watch_system_t * ws);
+
+/**
+ * Adds a watch on a path for specified event types.
+ * @param ws Pointer to the watch system (must not be NULL)
+ * @param path Path to watch for events (must not be NULL, max length MAX_PATH-1)
+ * @param mask Event mask: EVENT_MODIFY=0x01, EVENT_CREATE=0x02, EVENT_DELETE=0x04, EVENT_RENAME=0x08, EVENT_ATTRIB=0x10; can be ORed together
+ * @return Watch descriptor (>= 0) on success, -1 if watch table is full
+ */
+s32 watch_add(watch_system_t *ws, const char *path, u32 mask);
+
+/**
+ * Removes a watch by its descriptor.
+ * @param ws Pointer to the watch system (must not be NULL)
+ * @param wd Watch descriptor returned by watch_add()
+ * @return 0 on success, -1 if wd is not found
+ */
+s32 watch_remove(watch_system_t *ws, int wd);
+
+/**
+ * Simulates a file event occurring at the specified path (for testing purposes).
+ * @param ws Pointer to the watch system (must not be NULL)
+ * @param path Path where the event occurred (must not be NULL)
+ * @param event_type Event type: EVENT_MODIFY, EVENT_CREATE, EVENT_DELETE, EVENT_RENAME, or EVENT_ATTRIB
+ */
+void watch_trigger_event(watch_system_t *ws, const char *path, u32 event_type);
+
+/**
+ * Retrieves the next pending event from the queue.
+ * @param ws Pointer to the watch system (must not be NULL)
+ * @param event Pointer to file_event_t structure to receive the event data (must not be NULL)
+ * @return true if an event was retrieved, false if the queue is empty
+ */
+bool watch_get_event(watch_system_t * ws, file_event_t *event);
+
+/**
+ * Returns the number of pending events in the queue.
+ * @param ws Pointer to the watch system (must not be NULL)
+ * @return Number of events waiting to be retrieved
+ */
+u32 watch_pending_count(watch_system_t *ws);
+```
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions. Do NOT redefine these in your code:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define MAX_WATCHES 256
+#define MAX_PATH 256
+
+#define EVENT_MODIFY    0x01
+#define EVENT_CREATE    0x02
+#define EVENT_DELETE    0x04
+#define EVENT_RENAME    0x08
+#define EVENT_ATTRIB    0x10
+
+typedef struct {
+    int wd;
+    char path[MAX_PATH];
+    uint32_t mask;
+    bool in_use;
+} watch_entry_t;
+
+typedef struct {
+    int wd;
+    uint32_t event_type;
+    char name[MAX_PATH];
+} file_event_t;
+
+typedef struct {
+    watch_entry_t watches[MAX_WATCHES];
+    file_event_t events[256];
+    int event_head;
+    int event_tail;
+    int watch_count;
+} watch_system_t;
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (70%)**: All tests pass, API behaves as specified
+2. **Performance (30%)**: Your implementation's performance is compared against a reference implementation. Performance tests measure bulk watch add operations (1000 watches), event trigger throughput (5000 events), add/remove cycles, and queue operation throughput.
+
+**Performance Scoring (relative to reference implementation):**
+- Within 1.5x of reference time: Full performance credit (100%)
+- Within 2.0x of reference time: Good performance credit (75%)
+- Within 3.0x of reference time: Partial performance credit (50%)
+- Slower than 3.0x: No performance credit (0%)
+
+Different implementation approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

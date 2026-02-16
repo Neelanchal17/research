@@ -1,0 +1,27 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-16T12:04:20.827920",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "fast_file_system/debugging/question_10",
+  "input_tokens": 1004,
+  "output_tokens": 1790,
+  "total_tokens": 2794,
+  "prompt_length": 3616,
+  "llm_response": {
+    "answer": "The bug is caused by an incorrect conversion from a local block number to a global block number. The calculation on line 14 adds only the group index instead of the group offset (group * EXT2_BLOCKS_PER_GROUP), resulting in wrong global addresses.",
+    "code": "/*\n * Implementation of a simple pre\u2011allocation pool.\n *\n * The pool stores non\u2011overlapping ranges (prealloc structures) that can be\n * reserved, released and used to obtain sequential block numbers.\n *\n * - prealloc_reserve() adds a new range to the pool. Overlapping ranges are\n *   rejected. The pool grows automatically when needed.\n * - prealloc_release() removes a previously reserved range identified by its\n *   start address.\n * - prealloc_get_block() returns the next free block from a reserved range\n *   (identified by its start address) and advances the internal usage counter.\n *   When the range is exhausted it is automatically removed from the pool.\n *   If no suitable range exists, UINT64_MAX is returned to signal failure.\n */\n\n#include <stdlib.h>\n#include <string.h>\n#include <stdint.h>\n#include <errno.h>\n\nint prealloc_reserve(struct prealloc_pool *pool, uint64_t start, uint32_t length)\n{\n    if (!pool || length == 0)\n        return -EINVAL;\n\n    /* Check for overlap with existing entries */\n    for (int i = 0; i < pool->count; ++i) {\n        uint64_t s = pool->entries[i].start;\n        uint64_t e = s + pool->entries[i].length - 1;\n        uint64_t ns = start;\n        uint64_t ne = start + (uint64_t)length - 1;\n        if (!(ne < s || ns > e))\n            return -EEXIST;  /* overlapping range */\n    }\n\n    /* Ensure there is space in the array */\n    if (pool->count >= pool->capacity) {\n        int new_cap = pool->capacity ? pool->capacity * 2 : 4;\n        struct prealloc *new_arr = realloc(pool->entries, new_cap * sizeof(*new_arr));\n        if (!new_arr)\n            return -ENOMEM;\n        pool->entries = new_arr;\n        pool->capacity = new_cap;\n    }\n\n    /* Insert the new entry */\n    pool->entries[pool->count].start = start;\n    pool->entries[pool->count].length = length;\n    pool->entries[pool->count].used = 0;\n    pool->count++;\n\n    return 0;\n}\n\nint prealloc_release(struct prealloc_pool *pool, uint64_t start)\n{\n    if (!pool)\n        return -EINVAL;\n\n    for (int i = 0; i < pool->count; ++i) {\n        if (pool->entries[i].start == start) {\n            /* Remove this entry by shifting the tail forward */\n            memmove(&pool->entries[i], &pool->entries[i + 1],\n                    (pool->count - i - 1) * sizeof(*pool->entries));\n            pool->count--;\n            return 0;   /* success */\n        }\n    }\n    return -ENOENT;   /* not found */\n}\n\nuint64_t prealloc_get_block(struct prealloc_pool *pool, uint64_t start)\n{\n    if (!pool)\n        return UINT64_MAX;\n\n    for (int i = 0; i < pool->count; ++i) {\n        if (pool->entries[i].start == start) {\n            struct prealloc *p = &pool->entries[i];\n            if (p->used >= p->length)\n                return UINT64_MAX;   /* range exhausted */\n\n            uint64_t block = p->start + p->used;\n            p->used++;\n\n            /* If the range is now fully consumed, remove it */\n            if (p->used == p->length) {\n                prealloc_release(pool, start);\n            }\n            return block;\n        }\n    }\n    return UINT64_MAX;   /* no matching reservation */\n}"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "mcq_correct": false,
+    "code_compiled": true,
+    "tests_passed": 4,
+    "tests_total": 4,
+    "output": "Test 1 (reserve): PASS\nTest 2 (use): PASS\nTest 3 (release): PASS\nTest 4 (multiple): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

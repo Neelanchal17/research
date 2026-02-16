@@ -1,0 +1,35 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T00:51:10.581157",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_003558",
+  "question_path": "data_integrity/performance_optimizations/question_09",
+  "input_tokens": 1005,
+  "output_tokens": 6355,
+  "total_tokens": 7360,
+  "prompt_length": 4197,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdlib.h>\n#include <stdbool.h>\n\nstruct page {\n    void *data;\n};\n\ntypedef unsigned int sector_t;\n\ntypedef void (*bio_end_io_t)(void);\n\nstruct dm_integrity_c {\n    sector_t start;\n    void *metadata;\n};\n\nstruct bio {\n    struct page **pages;\n    unsigned int page_count;\n    sector_t bi_sector;\n    bio_end_io_t bi_end_io;\n    void *bi_private;\n    unsigned long bi_flags;\n};\n\nstruct lazy_verified_block {\n    struct page *page;\n    uint32_t stored_checksum;\n    bool verified;\n    bool valid;\n    int lock;\n};\n\nstruct lazy_read_ctx {\n    struct dm_integrity_c *ic;\n    struct bio *bio;\n    struct lazy_verified_block *block;\n    bio_end_io_t original_bi_end_io;\n    void *original_bi_private;\n};\n\nstatic uint32_t crc32c(uint32_t crc, const void *data, size_t len) {\n    static const uint32_t table[256] = {0};\n    const uint8_t *buf = (const uint8_t *)data;\n    crc = ~crc;\n    while (len--) {\n        crc = table[(crc ^ *buf++) & 0xFF] ^ (crc >> 8);\n    }\n    return ~crc;\n}\n\nstatic struct lazy_verified_block *lazy_block_alloc(struct page *page, uint32_t checksum) {\n    struct lazy_verified_block *block = malloc(sizeof(struct lazy_verified_block));\n    if (!block) return NULL;\n    \n    block->page = page;\n    block->stored_checksum = checksum;\n    block->verified = false;\n    block->valid = false;\n    block->lock = 0;\n    \n    return block;\n}\n\nstatic bool lazy_block_verify(struct lazy_verified_block *block) {\n    int lock_flag = 1;\n    while (__sync_lock_test_and_set(&block->lock, 1)) {}\n    \n    if (!block->verified) {\n        uint32_t computed = crc32c(0, block->page->data, 4096);\n        block->valid = (computed == block->stored_checksum);\n        block->verified = true;\n    }\n    bool result = block->valid;\n    \n    __sync_lock_release(&block->lock);\n    return result;\n}\n\nstatic struct page *lazy_block_get_data(struct lazy_verified_block *block, bool force_verify) {\n    if (force_verify && !block->verified) {\n        if (!lazy_block_verify(block)) {\n            return NULL;\n        }\n    }\n    return block->page;\n}\n\nstatic void lazy_read_endio(struct bio *bio) {\n    struct lazy_read_ctx *ctx = (struct lazy_read_ctx *)bio->bi_private;\n    struct lazy_verified_block *block = ctx->block;\n    \n    if (bio->bi_flags & 0x01) {  /* BIO_TRUSTED_BOUNDARY flag */\n        lazy_block_verify(block);\n    }\n    \n    bio->bi_end_io = ctx->original_bi_end_io;\n    bio->bi_private = ctx->original_bi_private;\n    \n    if (bio->bi_end_io) {\n        bio->bi_end_io();\n    }\n    \n    free(ctx);\n}\n\nstatic int dm_integrity_lazy_read(struct dm_integrity_c *ic, struct bio *bio) {\n    sector_t sector = bio->bi_sector - ic->start;\n    uint32_t stored_checksum = *((uint32_t *)(ic->metadata + sector * 4));\n    \n    struct lazy_verified_block *block = lazy_block_alloc(bio->pages[0], stored_checksum);\n    if (!block) {\n        return -1;\n    }\n    \n    struct lazy_read_ctx *ctx = malloc(sizeof(struct lazy_read_ctx));\n    if (!ctx) {\n        free(block);\n        return -1;\n    }\n    \n    ctx->ic = ic;\n    ctx->bio = bio;\n    ctx->block = block;\n    ctx->original_bi_end_io = bio->bi_end_io;\n    ctx->original_bi_private = bio->bi_private;\n    \n    bio->bi_end_io = (bio_end_io_t)lazy_read_endio;\n    bio->bi_private = ctx;\n    \n    bio->bi_flags &= ~0x01;  /* Clear trusted boundary flag initially */\n    \n    return 0;\n}\n\nstatic void dm_integrity_mark_trusted_boundary(struct bio *bio) {\n    bio->bi_flags |= 0x01;  /* Set trusted boundary flag */\n}\n\nstatic int dm_integrity_lazy_verify(struct bio *bio) {\n    struct lazy_read_ctx *ctx = (struct lazy_read_ctx *)bio->bi_private;\n    if (!ctx || !ctx->block) {\n        return -1;\n    }\n    return lazy_block_verify(ctx->block) ? 0 : -1;\n}"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "lazy_pattern_covered": true,
+    "security_covered": true,
+    "performance_covered": false,
+    "lazy_keywords_found": [
+      "lazy",
+      "verify",
+      "_verified",
+      "get_data"
+    ],
+    "security_keywords_found": [
+      "trust",
+      "boundary"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

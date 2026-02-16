@@ -1,0 +1,137 @@
+# Directory Size Tracking Issue
+
+## Background
+Directory metadata in ext4 includes `i_size` which tracks the total size of directory entries. The inode's `i_size` must stay consistent with the actual directory content. Inconsistent updates between internal tracking and `i_size` cause tools like `ls` to display incorrect information.
+
+**Linux Source Files Reference:**
+- `fs/ext4/namei.c` - `ext4_add_entry()`, `ext4_delete_entry()`, size management
+- `fs/ext4/dir.c` - Directory iteration using `i_size`
+- `include/linux/fs.h` - `inode->i_size`
+
+## Context
+The reported directory size doesn't match the actual number of entries. Adding or removing entries doesn't update the reported size.
+
+
+## Buggy Code
+
+```c
+ 1  #include <linux/types.h>
+ 2  #include <linux/string.h>
+ 3  #define MAX_ENTRIES 64
+ 4  #define NAME_LEN 28
+ 5  struct dir_entry {
+ 6      char name[NAME_LEN];
+ 7      __le32 inode;
+ 8      bool valid;
+ 9  };
+10  struct ext4_dir_inode {
+11      struct dir_entry entries[MAX_ENTRIES];
+12      u32 entry_count;
+13      __le32 i_size;
+14  };
+15  s32 dir_add_entry(struct ext4_dir_inode *dir, const char *name, u32 inode) {
+16      if (dir->entry_count >= MAX_ENTRIES) return -1;
+17      u32 i;
+18      for (i = 0; i < MAX_ENTRIES; i++) {
+19          if (!dir->entries[i].valid) {
+20              strncpy(dir->entries[i].name, name, NAME_LEN-1);
+21              dir->entries[i].inode = cpu_to_le32(inode);
+22              dir->entries[i].valid = true;
+23              dir->entry_count++;
+24              return 0;
+25          }
+26      }
+27      return -1;
+28  }
+29  s32 ext4_delete_entry(struct ext4_dir_inode *dir, const char *name) {
+30      u32 i;
+31      for (i = 0; i < MAX_ENTRIES; i++) {
+32          if (dir->entries[i].valid &&
+33              strcmp(dir->entries[i].name, name) == 0) {
+34              dir->entries[i].valid = false;
+35              dir->entry_count--;
+36              return 0;
+37          }
+38      }
+39      return -1;
+40  }
+41  u32 dir_get_size(struct ext4_dir_inode *dir) {
+42      return le32_to_cpu(dir->i_size);
+43  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Entry count not updated at line 23
+B) Reported size (i_size) not updated at lines 15-43 - entry_count changes but i_size field is never modified
+C) Name copy truncation at line 20
+D) Entry validation wrong at line 19
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_ENTRIES 16
+#define NAME_LEN 28
+
+struct dir_entry {
+    char name[NAME_LEN];
+    uint32_t inode;
+    bool valid;
+};
+
+struct directory {
+    struct dir_entry entries[MAX_ENTRIES];
+    int entry_count;
+    int reported_size;
+};
+
+/* Function prototypes */
+
+/**
+ * Add a new entry to the directory with the given name and inode number.
+ * @param dir Pointer to the directory structure
+ * @param name Null-terminated filename to add
+ * @param inode Inode number to associate with this entry
+ * @return 0 on success, -1 if directory is full
+ */
+int dir_add_entry(struct directory *dir, const char *name, uint32_t inode);
+
+/**
+ * Remove an entry from the directory by name.
+ * @param dir Pointer to the directory structure
+ * @param name Null-terminated filename to remove
+ * @return 0 on success, -1 if entry not found
+ */
+int dir_remove_entry(struct directory *dir, const char *name);
+
+/**
+ * Get the reported size of the directory.
+ * @param dir Pointer to the directory structure
+ * @return The reported size (number of valid entries)
+ */
+int dir_get_size(struct directory *dir);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

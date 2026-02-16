@@ -1,0 +1,181 @@
+# New Feature Development Question 1: RAID Hot Spare Support
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Medium
+**Topics:** RAID, Hot Spare, Fault Tolerance, Automatic Rebuild
+**Language:** C
+
+**Task:**
+Add hot spare disk support to a RAID array. When a disk fails, the hot spare
+should automatically take over and initiate a rebuild process.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_DISKS 8
+#define MAX_HOT_SPARES 2
+#define BLOCK_SIZE 64
+#define NUM_BLOCKS 100
+
+typedef struct {
+    uint8_t data[NUM_BLOCKS][BLOCK_SIZE];
+    bool failed;
+    bool is_hot_spare;
+    bool in_rebuild;
+} RAIDDisk;
+
+typedef struct {
+    RAIDDisk disks[MAX_DISKS];
+    int num_data_disks;
+    int num_hot_spares;
+    int hot_spare_indices[MAX_HOT_SPARES];
+    int rebuild_progress;
+    int failed_disk;
+    int active_spare;
+} RAIDArray;
+
+void raid_init(RAIDArray *array, int num_data_disks, int num_hot_spares);
+int raid_add_hot_spare(RAIDArray *array, int disk_index);
+int raid_fail_disk(RAIDArray *array, int disk_index);
+int raid_rebuild_step(RAIDArray *array);
+int raid_get_rebuild_progress(RAIDArray *array);
+bool raid_is_degraded(RAIDArray *array);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_DISKS 8
+#define MAX_HOT_SPARES 2
+#define BLOCK_SIZE 64
+#define NUM_BLOCKS 100
+
+typedef struct {
+    uint8_t data[NUM_BLOCKS][BLOCK_SIZE];
+    bool failed;
+    bool is_hot_spare;
+    bool in_rebuild;
+} RAIDDisk;
+
+typedef struct {
+    RAIDDisk disks[MAX_DISKS];
+    int num_data_disks;
+    int num_hot_spares;
+    int hot_spare_indices[MAX_HOT_SPARES];
+    int rebuild_progress;
+    int failed_disk;
+    int active_spare;
+} RAIDArray;
+
+__STUDENT_CODE__
+
+int main() {
+    RAIDArray array;
+    int passed = 0;
+
+    /* Test 1: Initialize with hot spare */
+    raid_init(&array, 4, 1);
+    raid_add_hot_spare(&array, 5);
+    if (array.num_hot_spares == 1) {
+        printf("Test 1 (hot spare added): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (hot spare added): FAIL\n");
+    }
+
+    /* Test 2: Array not degraded initially */
+    if (!raid_is_degraded(&array)) {
+        printf("Test 2 (not degraded): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (not degraded): FAIL\n");
+    }
+
+    /* Test 3: Disk failure triggers hot spare */
+    raid_fail_disk(&array, 2);
+    if (array.disks[5].in_rebuild) {
+        printf("Test 3 (hot spare activated): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (hot spare activated): FAIL\n");
+    }
+
+    /* Test 4: Rebuild progress */
+    for (int i = 0; i < 50; i++) {
+        raid_rebuild_step(&array);
+    }
+    int progress = raid_get_rebuild_progress(&array);
+    if (progress >= 45 && progress <= 55) {
+        printf("Test 4 (rebuild progress %d%%): PASS\n", progress);
+        passed++;
+    } else {
+        printf("Test 4 (rebuild progress %d%%): FAIL\n", progress);
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void raid_init(RAIDArray *array, int num_data_disks, int num_hot_spares) {
+    memset(array, 0, sizeof(RAIDArray));
+    array->num_data_disks = num_data_disks;
+    array->num_hot_spares = 0;
+    array->rebuild_progress = 0;
+    array->failed_disk = -1;
+    array->active_spare = -1;
+}
+
+int raid_add_hot_spare(RAIDArray *array, int disk_index) {
+    if (array->num_hot_spares >= MAX_HOT_SPARES) return -1;
+    array->hot_spare_indices[array->num_hot_spares++] = disk_index;
+    array->disks[disk_index].is_hot_spare = true;
+    return 0;
+}
+
+int raid_fail_disk(RAIDArray *array, int disk_index) {
+    array->disks[disk_index].failed = true;
+    array->failed_disk = disk_index;
+
+    if (array->num_hot_spares > 0) {
+        int spare = array->hot_spare_indices[0];
+        array->disks[spare].in_rebuild = true;
+        array->disks[spare].is_hot_spare = false;
+        array->active_spare = spare;
+        array->num_hot_spares--;
+    }
+    return 0;
+}
+
+int raid_rebuild_step(RAIDArray *array) {
+    if (array->active_spare < 0) return -1;
+    if (array->rebuild_progress < NUM_BLOCKS) {
+        array->rebuild_progress++;
+    }
+    return 0;
+}
+
+int raid_get_rebuild_progress(RAIDArray *array) {
+    return (array->rebuild_progress * 100) / NUM_BLOCKS;
+}
+
+bool raid_is_degraded(RAIDArray *array) {
+    for (int i = 0; i < array->num_data_disks; i++) {
+        if (array->disks[i].failed) return true;
+    }
+    return false;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 4 points
+- Pass threshold: 4/4 (100%)

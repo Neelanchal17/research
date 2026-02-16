@@ -1,0 +1,174 @@
+# Basic Implementation Question 9: Write Buffer with Threshold
+**Type:** UNIT_TEST
+**Difficulty:** Medium
+**Topics:** LFS, Write Buffering, Segment Management
+**Language:** C
+
+**Task:**
+LFS buffers writes until enough data accumulates to write a full segment. Implement a write buffer with flush threshold.
+
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+
+#define MAX_PENDING_BLOCKS 64
+
+typedef struct {
+    int inode_num;
+    int block_num;
+    bool is_inode;
+    bool valid;
+} PendingWrite;
+
+typedef struct {
+    PendingWrite pending[MAX_PENDING_BLOCKS];
+    size_t segment_size;
+    size_t block_size;
+    size_t max_blocks;
+    size_t pending_count;
+    double flush_threshold;
+} WriteBuffer;
+
+/* Initialize write buffer */
+void wbuf_init(WriteBuffer *wb, size_t segment_size, size_t block_size, double threshold);
+
+/* Buffer a data write. Returns true if buffered */
+bool wbuf_add_data(WriteBuffer *wb, int inode_num, int block_num);
+
+/* Buffer an inode write. Returns true if buffered */
+bool wbuf_add_inode(WriteBuffer *wb, int inode_num);
+
+/* Check if flush threshold reached */
+bool wbuf_needs_flush(WriteBuffer *wb);
+
+/* Get number of pending blocks */
+size_t wbuf_get_pending(WriteBuffer *wb);
+
+/* Get buffer utilization (0.0 to 1.0) */
+double wbuf_get_utilization(WriteBuffer *wb);
+
+/* Flush buffer (clear all pending). Returns count flushed */
+size_t wbuf_flush(WriteBuffer *wb);
+
+/* Cancel writes for inode. Returns count cancelled */
+int wbuf_cancel_inode(WriteBuffer *wb, int inode_num);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+#include <math.h>
+
+#define MAX_PENDING_BLOCKS 64
+
+typedef struct {
+    int inode_num;
+    int block_num;
+    bool is_inode;
+    bool valid;
+} PendingWrite;
+
+typedef struct {
+    PendingWrite pending[MAX_PENDING_BLOCKS];
+    size_t segment_size;
+    size_t block_size;
+    size_t max_blocks;
+    size_t pending_count;
+    double flush_threshold;
+} WriteBuffer;
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    WriteBuffer wb;
+
+    /* Test 1: Initialize (4096 seg, 512 block = 8 blocks, 7 usable, 0.8 threshold) */
+    wbuf_init(&wb, 4096, 512, 0.8);
+    if (wbuf_get_pending(&wb) == 0 && !wbuf_needs_flush(&wb)) {
+        printf("Test 1 (init): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (init): FAIL\n");
+    }
+
+    /* Test 2: Add data writes */
+    wbuf_add_data(&wb, 1, 0);
+    wbuf_add_data(&wb, 1, 1);
+    if (wbuf_get_pending(&wb) == 2) {
+        printf("Test 2 (add data): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (add data): FAIL\n");
+    }
+
+    /* Test 3: Add inode */
+    wbuf_add_inode(&wb, 1);
+    if (wbuf_get_pending(&wb) == 3) {
+        printf("Test 3 (add inode): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (add inode): FAIL\n");
+    }
+
+    /* Test 4: Check utilization */
+    double util = wbuf_get_utilization(&wb);
+    if (fabs(util - 3.0/7.0) < 0.05) {
+        printf("Test 4 (utilization): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (utilization): FAIL (%.2f)\n", util);
+    }
+
+    /* Test 5: Threshold triggering (2048 seg = 4 blocks, 3 usable, 0.8 = 2.4) */
+    WriteBuffer wb2;
+    wbuf_init(&wb2, 2048, 512, 0.8);
+    wbuf_add_data(&wb2, 1, 0);
+    wbuf_add_data(&wb2, 1, 1);
+    bool before = wbuf_needs_flush(&wb2);
+    wbuf_add_data(&wb2, 1, 2);
+    bool after = wbuf_needs_flush(&wb2);
+    if (!before && after) {
+        printf("Test 5 (threshold): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (threshold): FAIL\n");
+    }
+
+    /* Test 6: Cancel writes */
+    WriteBuffer wb3;
+    wbuf_init(&wb3, 4096, 512, 0.8);
+    wbuf_add_data(&wb3, 1, 0);
+    wbuf_add_data(&wb3, 2, 0);
+    wbuf_add_inode(&wb3, 1);
+    int cancelled = wbuf_cancel_inode(&wb3, 1);
+    if (cancelled == 2 && wbuf_get_pending(&wb3) == 1) {
+        printf("Test 6 (cancel): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (cancel): FAIL\n");
+    }
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 5/6 (83%)

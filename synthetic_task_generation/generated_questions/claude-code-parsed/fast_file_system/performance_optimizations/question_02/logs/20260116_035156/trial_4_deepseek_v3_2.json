@@ -1,0 +1,25 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-16T10:38:55.437685",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "fast_file_system/performance_optimizations/question_02",
+  "input_tokens": 703,
+  "output_tokens": 5822,
+  "total_tokens": 6525,
+  "prompt_length": 2655,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <string.h>\n\n#define FRAGS_PER_BLOCK 8\n#define MAX_BLOCKS 32\n\nvoid fm_init(struct frag_manager *fm) {\n    if (!fm) return;\n    memset(fm->frag_bitmap, 0, sizeof(fm->frag_bitmap));\n    fm->total_frags_used = 0;\n    fm->total_allocs = 0;\n    fm->coalesce_count = 0;\n}\n\nstatic int find_free_run(const uint8_t *bitmap, int start_block, int start_bit, int count) {\n    int total_frags = MAX_BLOCKS * FRAGS_PER_BLOCK;\n    int cur_block = start_block;\n    int cur_bit = start_bit;\n    int found = 0;\n    \n    while (cur_block < MAX_BLOCKS) {\n        uint8_t block_bits = bitmap[cur_block];\n        \n        while (cur_bit < FRAGS_PER_BLOCK) {\n            if (!(block_bits & (1 << cur_bit))) {\n                found++;\n                if (found == count) {\n                    return (cur_block * FRAGS_PER_BLOCK + cur_bit - (count - 1));\n                }\n            } else {\n                found = 0;\n            }\n            cur_bit++;\n        }\n        cur_bit = 0;\n        cur_block++;\n    }\n    return -1;\n}\n\nint fm_alloc_frags(struct frag_manager *fm, int count) {\n    if (!fm || count <= 0 || count > MAX_BLOCKS * FRAGS_PER_BLOCK) {\n        return -1;\n    }\n    \n    int start = find_free_run(fm->frag_bitmap, 0, 0, count);\n    if (start == -1) {\n        return -1;\n    }\n    \n    int block = start / FRAGS_PER_BLOCK;\n    int bit = start % FRAGS_PER_BLOCK;\n    \n    for (int i = 0; i < count; i++) {\n        int cur_block = (start + i) / FRAGS_PER_BLOCK;\n        int cur_bit = (start + i) % FRAGS_PER_BLOCK;\n        fm->frag_bitmap[cur_block] |= (1 << cur_bit);\n    }\n    \n    fm->total_frags_used += count;\n    fm->total_allocs++;\n    return start;\n}\n\nstatic void try_coalesce(struct frag_manager *fm, int block, int frag_start, int frag_end) {\n    uint8_t block_bits = fm->frag_bitmap[block];\n    int coalesced = 0;\n    \n    if (frag_start > 0 && !(block_bits & (1 << (frag_start - 1)))) {\n        int left_start = frag_start - 1;\n        while (left_start >= 0 && !(block_bits & (1 << left_start))) {\n            left_start--;\n        }\n        left_start++;\n        if (left_start < frag_start) {\n            coalesced = 1;\n        }\n    }\n    \n    if (frag_end < FRAGS_PER_BLOCK - 1 && !(block_bits & (1 << (frag_end + 1)))) {\n        int right_end = frag_end + 1;\n        while (right_end < FRAGS_PER_BLOCK && !(block_bits & (1 << right_end))) {\n            right_end++;\n        }\n        right_end--;\n        if (right_end > frag_end) {\n            coalesced = 1;\n        }\n    }\n    \n    fm->coalesce_count += coalesced;\n}\n\nvoid fm_free_frags(struct frag_manager *fm, int start, int count) {\n    if (!fm || count <= 0 || start < 0 || \n        start >= MAX_BLOCKS * FRAGS_PER_BLOCK) {\n        return;\n    }\n    \n    int end_block = (start + count - 1) / FRAGS_PER_BLOCK;\n    int start_block = start / FRAGS_PER_BLOCK;\n    \n    if (start_block != end_block) {\n        return;\n    }\n    \n    int block = start_block;\n    int frag_start = start % FRAGS_PER_BLOCK;\n    int frag_end = (start + count - 1) % FRAGS_PER_BLOCK;\n    \n    if (frag_end < frag_start) {\n        return;\n    }\n    \n    for (int i = 0; i < count; i++) {\n        int bit_pos = frag_start + i;\n        if (bit_pos >= FRAGS_PER_BLOCK) break;\n        \n        if (fm->frag_bitmap[block] & (1 << bit_pos)) {\n            fm->frag_bitmap[block] &= ~(1 << bit_pos);\n            fm->total_frags_used--;\n        }\n    }\n    \n    try_coalesce(fm, block, frag_start, frag_end);\n}\n\ndouble fm_utilization(struct frag_manager *fm) {\n    if (!fm) return 0.0;\n    if (MAX_BLOCKS == 0 || FRAGS_PER_BLOCK == 0) return 0.0;\n    \n    int total_frags = MAX_BLOCKS * FRAGS_PER_BLOCK;\n    if (total_frags == 0) return 0.0;\n    \n    return (double)fm->total_frags_used / total_frags;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "passed": 3,
+    "total": 3,
+    "output": "Test 1 (basic alloc): PASS\nTest 2 (reuse): PASS\nTest 3 (utilization 0.38): PASS\nScore: 3/3\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

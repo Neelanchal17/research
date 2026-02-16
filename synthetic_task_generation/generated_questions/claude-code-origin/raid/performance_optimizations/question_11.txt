@@ -1,0 +1,217 @@
+# Performance Optimization Question 11: RAID Write Batching
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** RAID, Write Batching, I/O Optimization
+**Language:** C
+
+**Performance Metric:** Parity computations per write
+**Measurement Method:** Count parity calculations vs logical writes
+**Baseline:** 1.0 (one parity calc per write)
+**Target:** <0.5 (batch multiple writes per parity calc)
+
+**Potential Optimization Methods:**
+- Buffer writes to same stripe
+- Compute parity once for multiple data updates
+- Delay parity until stripe is full or timeout
+- Commit batched writes atomically
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define NUM_DATA_DISKS 4
+#define BLOCK_SIZE 64
+#define MAX_BATCH 16
+
+struct pending_write {
+    int stripe;
+    int disk;
+    uint8_t data[BLOCK_SIZE];
+    bool valid;
+};
+
+struct write_batcher {
+    struct pending_write batch[MAX_BATCH];
+    int batch_count;
+    int logical_writes;
+    int parity_calcs;
+    int flushes;
+};
+
+void batcher_init(struct write_batcher *wb);
+int batcher_write(struct write_batcher *wb, int stripe, int disk, uint8_t *data);
+int batcher_flush(struct write_batcher *wb);
+double get_parity_efficiency(struct write_batcher *wb);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define NUM_DATA_DISKS 4
+#define BLOCK_SIZE 64
+#define MAX_BATCH 16
+
+struct pending_write {
+    int stripe;
+    int disk;
+    uint8_t data[BLOCK_SIZE];
+    bool valid;
+};
+
+struct write_batcher {
+    struct pending_write batch[MAX_BATCH];
+    int batch_count;
+    int logical_writes;
+    int parity_calcs;
+    int flushes;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct write_batcher wb;
+    uint8_t data[BLOCK_SIZE];
+    int passed = 0;
+
+    /* Test 1: Parity efficiency with same-stripe writes */
+    batcher_init(&wb);
+
+    /* Write all disks in same stripe multiple times */
+    for (int round = 0; round < 10; round++) {
+        for (int d = 0; d < NUM_DATA_DISKS; d++) {
+            memset(data, round * 10 + d, BLOCK_SIZE);
+            batcher_write(&wb, 0, d, data);
+        }
+    }
+    batcher_flush(&wb);
+
+    double efficiency = get_parity_efficiency(&wb);
+    if (efficiency < 0.5) {
+        printf("Test 1 (efficiency %.2f): PASS\n", efficiency);
+        passed++;
+    } else {
+        printf("Test 1 (efficiency %.2f): FAIL\n", efficiency);
+    }
+
+    /* Test 2: All writes processed */
+    if (wb.logical_writes >= 40) {
+        printf("Test 2 (writes processed %d): PASS\n", wb.logical_writes);
+        passed++;
+    } else {
+        printf("Test 2 (writes processed %d): FAIL\n", wb.logical_writes);
+    }
+
+    /* Test 3: Batch reduces parity calcs significantly */
+    if (wb.parity_calcs < wb.logical_writes / 2) {
+        printf("Test 3 (parity calcs %d < %d): PASS\n",
+               wb.parity_calcs, wb.logical_writes / 2);
+        passed++;
+    } else {
+        printf("Test 3 (parity calcs %d): FAIL\n", wb.parity_calcs);
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed >= 2 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void batcher_init(struct write_batcher *wb) {
+    memset(wb, 0, sizeof(struct write_batcher));
+    wb->batch_count = 0;
+    wb->logical_writes = 0;
+    wb->parity_calcs = 0;
+    wb->flushes = 0;
+}
+
+static int find_pending(struct write_batcher *wb, int stripe, int disk) {
+    for (int i = 0; i < wb->batch_count; i++) {
+        if (wb->batch[i].valid &&
+            wb->batch[i].stripe == stripe &&
+            wb->batch[i].disk == disk) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int batcher_write(struct write_batcher *wb, int stripe, int disk, uint8_t *data) {
+    wb->logical_writes++;
+
+    /* Check if we already have a pending write for this location */
+    int idx = find_pending(wb, stripe, disk);
+    if (idx >= 0) {
+        /* Update existing pending write - no new entry needed */
+        memcpy(wb->batch[idx].data, data, BLOCK_SIZE);
+        return 0;
+    }
+
+    /* Check if batch is full */
+    if (wb->batch_count >= MAX_BATCH) {
+        batcher_flush(wb);
+    }
+
+    /* Add to batch */
+    idx = wb->batch_count++;
+    wb->batch[idx].stripe = stripe;
+    wb->batch[idx].disk = disk;
+    memcpy(wb->batch[idx].data, data, BLOCK_SIZE);
+    wb->batch[idx].valid = true;
+
+    return 0;
+}
+
+int batcher_flush(struct write_batcher *wb) {
+    if (wb->batch_count == 0) return 0;
+
+    /* Group writes by stripe */
+    int stripes_seen[MAX_BATCH];
+    int stripe_count = 0;
+
+    for (int i = 0; i < wb->batch_count; i++) {
+        if (!wb->batch[i].valid) continue;
+
+        int stripe = wb->batch[i].stripe;
+        bool seen = false;
+
+        for (int j = 0; j < stripe_count; j++) {
+            if (stripes_seen[j] == stripe) {
+                seen = true;
+                break;
+            }
+        }
+
+        if (!seen) {
+            stripes_seen[stripe_count++] = stripe;
+        }
+    }
+
+    /* One parity calc per unique stripe */
+    wb->parity_calcs += stripe_count;
+    wb->flushes++;
+
+    /* Clear batch */
+    for (int i = 0; i < wb->batch_count; i++) {
+        wb->batch[i].valid = false;
+    }
+    wb->batch_count = 0;
+
+    return stripe_count;
+}
+
+double get_parity_efficiency(struct write_batcher *wb) {
+    if (wb->logical_writes == 0) return 0.0;
+    return (double)wb->parity_calcs / wb->logical_writes;
+}
+```
+
+**Scoring:**
+- Each test: 33%
+- Pass threshold: 2/3 tests (67%)

@@ -1,0 +1,42 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T01:24:44.219020",
+  "model": "qwen3-coder-480b",
+  "question_path": "data_integrity/basic_implementation/question_04",
+  "input_tokens": 1242,
+  "output_tokens": 1256,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Assuming these are defined in the test harness */\nextern struct page;\nextern void get_page(struct page *page);\nextern void *kmap_atomic(struct page *page);\nextern void kunmap_atomic(void *addr);\nextern unsigned long jiffies;\nextern unsigned long crc32(unsigned long crc, const unsigned char *buf, size_t len);\nextern void pr_err(const char *fmt, ...);\nextern struct radix_tree_root;\nextern void radix_tree_insert(struct radix_tree_root *root, unsigned long index, void *item);\nextern void *radix_tree_lookup(struct radix_tree_root *root, unsigned long index);\nextern struct workqueue_struct;\nextern void queue_work(struct workqueue_struct *wq, struct work_struct *work);\nextern struct work_struct;\nextern void INIT_WORK(struct work_struct *work, void (*func)(struct work_struct *));\nextern void spin_lock_init(spinlock_t *lock);\nextern void spin_lock(spinlock_t *lock);\nextern void spin_unlock(spinlock_t *lock);\nextern void rwlock_init(rwlock_t *lock);\nextern void read_lock(rwlock_t *lock);\nextern void read_unlock(rwlock_t *lock);\nextern void write_lock(rwlock_t *lock);\nextern void write_unlock(rwlock_t *lock);\nextern void atomic_inc(atomic_t *v);\n\ntypedef struct {\n    unsigned int slock;\n} spinlock_t;\n\ntypedef struct {\n    unsigned int lock;\n} rwlock_t;\n\ntypedef struct {\n    int counter;\n} atomic_t;\n\nstruct protected_page {\n    struct page *page;\n    uint32_t disk_checksum;\n    uint32_t memory_checksum;\n    unsigned long verified_jiffies;\n    bool dirty;\n    spinlock_t lock;\n};\n\nstruct protected_page_cache {\n    struct radix_tree_root pages;\n    rwlock_t tree_lock;\n    unsigned long verify_interval_jiffies;\n    struct workqueue_struct *verify_wq;\n    atomic_t corruption_count;\n};\n\nstatic uint32_t compute_page_checksum(struct page *page)\n{\n    void *addr;\n    uint32_t cs;\n\n    addr = kmap_atomic(page);\n    cs = crc32(0, (const unsigned char *)addr, 4096); // Assuming PAGE_SIZE is 4096\n    kunmap_atomic(addr);\n\n    return cs;\n}\n\nstatic struct protected_page *protected_page_alloc(struct page *page,\n                                                    uint32_t disk_checksum)\n{\n    struct protected_page *pp;\n\n    pp = (struct protected_page *)malloc(sizeof(*pp));\n    if (!pp)\n        return NULL;\n\n    pp->page = page;\n    get_page(page);\n    pp->disk_checksum = disk_checksum;\n    spin_lock_init(&pp->lock);\n    pp->verified_jiffies = jiffies;\n    pp->dirty = false;\n\n    /* Compute initial memory checksum */\n    pp->memory_checksum = compute_page_checksum(page);\n\n    return pp;\n}\n\nstatic int protected_page_verify(struct protected_page *pp)\n{\n    uint32_t current_cs;\n    int ret = 0;\n\n    spin_lock(&pp->lock);\n\n    current_cs = compute_page_checksum(pp->page);\n    if (current_cs != pp->memory_checksum && !pp->dirty) {\n        /* Memory corruption detected! */\n        pr_err(\"Memory corruption detected on page\\n\");\n        ret = -EBADMSG; // Assuming EBADMSG is defined\n    }\n    pp->verified_jiffies = jiffies;\n\n    spin_unlock(&pp->lock);\n    return ret;\n}\n\nstatic void protected_page_modify(struct protected_page *pp,\n                                   size_t offset, const void *data, size_t len)\n{\n    void *addr;\n\n    spin_lock(&pp->lock);\n\n    addr = kmap_atomic(pp->page);\n    memcpy((char *)addr + offset, data, len);\n    kunmap_atomic(addr);\n\n    pp->memory_checksum = compute_page_checksum(pp->page);\n    pp->dirty = true;\n    pp->verified_jiffies = jiffies;\n\n    spin_unlock(&pp->lock);\n}\n\nstatic int protected_page_prepare_write(struct protected_page *pp,\n                                         uint32_t *new_disk_cs)\n{\n    int ret = 0;\n    \n    spin_lock(&pp->lock);\n    \n    /* Verify page hasn't been corrupted in memory */\n    uint32_t current_cs = compute_page_checksum(pp->page);\n    if (current_cs != pp->memory_checksum && !pp->dirty) {\n        /* Memory corruption detected! */\n        pr_err(\"Memory corruption detected on page\\n\");\n        ret = -EBADMSG; // Assuming EBADMSG is defined\n        spin_unlock(&pp->lock);\n        return ret;\n    }\n    \n    /* Compute new disk checksum for writing back to storage */\n    *new_disk_cs = compute_page_checksum(pp->page);\n    \n    /* Update state */\n    pp->disk_checksum = *new_disk_cs;\n    pp->dirty = false;\n    pp->verified_jiffies = jiffies;\n    \n    spin_unlock(&pp->lock);\n    \n    return ret;\n}"
+  },
+  "score": 0.75,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.75,
+    "memory_protection_covered": true,
+    "disk_integration_covered": true,
+    "performance_covered": false,
+    "error_handling_covered": true,
+    "memory_keywords_found": [
+      "memory",
+      "protect",
+      "checksum",
+      "verify"
+    ],
+    "disk_keywords_found": [
+      "disk",
+      "read",
+      "write",
+      "storage",
+      "disk_checksum",
+      "prepare"
+    ],
+    "performance_keywords_found": [],
+    "error_keywords_found": [
+      "corrupt",
+      "detect"
+    ]
+  },
+  "error": null,
+  "prompt_length": 4935,
+  "total_tokens": 2498
+}

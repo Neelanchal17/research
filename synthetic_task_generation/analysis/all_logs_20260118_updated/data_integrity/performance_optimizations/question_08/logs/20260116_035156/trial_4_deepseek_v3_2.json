@@ -1,0 +1,39 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-16T04:24:53.619742",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "data_integrity/performance_optimizations/question_08",
+  "input_tokens": 1217,
+  "output_tokens": 6924,
+  "total_tokens": 8141,
+  "prompt_length": 3978,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stddef.h>\n\n/* Assume kernel types for user-space simulation */\ntypedef uint8_t u8;\ntypedef uint32_t u32;\ntypedef size_t size_t;\n\n/* Mock FPU/SIMD management for user-space testing */\nstatic void kernel_fpu_begin(void) { /* Save FPU state in kernel */ }\nstatic void kernel_fpu_end(void) { /* Restore FPU state in kernel */ }\nstatic int may_use_simd(void) { return 1; }\nstatic int static_cpu_has(int feature) { return 1; }\n#define X86_FEATURE_AVX2 0\n\n/* Scalar version (baseline) */\nstatic u32 xor_checksum_scalar(const u8 *data, size_t len)\n{\n    u32 cs = 0;\n    size_t i;\n\n    for (i = 0; i + 4 <= len; i += 4) {\n        u32 word;\n        /* Use memcpy to avoid unaligned access issues */\n        __builtin_memcpy(&word, data + i, sizeof(word));\n        cs ^= word;\n    }\n    return cs;\n}\n\n/* AVX2 vectorized version */\nstatic u32 xor_checksum_avx2(const u8 *data, size_t len)\n{\n    u32 result = 0;\n\n    if (!may_use_simd()) {\n        return xor_checksum_scalar(data, len);\n    }\n\n    kernel_fpu_begin();\n\n    /* Inline assembly for AVX2 processing */\n    __asm__ volatile(\n        \"vpxor %%ymm0, %%ymm0, %%ymm0\\n\\t\"  /* Zero accumulator */\n        \"1:\\n\\t\"\n        \"cmp $32, %[len]\\n\\t\"\n        \"jb 2f\\n\\t\"\n        \"vmovdqu (%[data]), %%ymm1\\n\\t\"\n        \"vpxor %%ymm1, %%ymm0, %%ymm0\\n\\t\"\n        \"add $32, %[data]\\n\\t\"\n        \"sub $32, %[len]\\n\\t\"\n        \"jmp 1b\\n\\t\"\n        \"2:\\n\\t\"\n        /* Reduce 256-bit to 128-bit */\n        \"vextracti128 $1, %%ymm0, %%xmm1\\n\\t\"\n        \"vpxor %%xmm1, %%xmm0, %%xmm0\\n\\t\"\n        /* Reduce 128-bit to 64-bit */\n        \"vpshufd $0x4e, %%xmm0, %%xmm1\\n\\t\"\n        \"vpxor %%xmm1, %%xmm0, %%xmm0\\n\\t\"\n        /* Reduce 64-bit to 32-bit */\n        \"vpshufd $0x1, %%xmm0, %%xmm1\\n\\t\"\n        \"vpxor %%xmm1, %%xmm0, %%xmm0\\n\\t\"\n        \"vmovd %%xmm0, %[result]\\n\\t\"\n        : [result] \"=r\" (result), [data] \"+r\" (data), [len] \"+r\" (len)\n        : \n        : \"ymm0\", \"ymm1\", \"memory\"\n    );\n\n    /* Process remaining bytes with scalar */\n    if (len > 0) {\n        u32 tail = 0;\n        if (len >= 4) {\n            __builtin_memcpy(&tail, data, 4);\n            result ^= tail;\n            data += 4;\n            len -= 4;\n        }\n        /* Handle remaining 1-3 bytes */\n        while (len--) {\n            result ^= (*data << (8 * (len & 3)));\n            data++;\n        }\n    }\n\n    kernel_fpu_end();\n    return result;\n}\n\n/* Runtime selection based on CPU features */\nstatic u32 xor_checksum_fast(const u8 *data, size_t len)\n{\n    if (len < 128) { /* Use scalar for small blocks */\n        return xor_checksum_scalar(data, len);\n    }\n    if (static_cpu_has(X86_FEATURE_AVX2)) {\n        return xor_checksum_avx2(data, len);\n    }\n    return xor_checksum_scalar(data, len);\n}"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "simd_covered": true,
+    "reduction_covered": true,
+    "performance_covered": false,
+    "simd_keywords_found": [
+      "simd",
+      "avx",
+      "sse",
+      "vector",
+      "256",
+      "128"
+    ],
+    "reduction_keywords_found": [
+      "reduce",
+      "extract",
+      "accumulator",
+      "128"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

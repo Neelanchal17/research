@@ -1,0 +1,25 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-16T06:58:10.326666",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "flash_ssd/performance_optimizations/question_01",
+  "input_tokens": 764,
+  "output_tokens": 3599,
+  "total_tokens": 4363,
+  "prompt_length": 3111,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Helper function to calculate cost-benefit score */\nstatic inline uint64_t calculate_score(OptimizedGC *gc, int block_idx, uint64_t current_time) {\n    if (gc->valid_counts[block_idx] == 0) {\n        return UINT64_MAX; /* Empty blocks are perfect candidates */\n    }\n    \n    /* Cost-benefit algorithm based on: age / (valid_pages + 1) */\n    uint64_t age = current_time - gc->last_access_time[block_idx];\n    \n    /* Avoid division by zero and give higher score to older, less valid blocks */\n    return age / (gc->valid_counts[block_idx] + 1);\n}\n\nvoid gc_destroy(OptimizedGC *gc) {\n    if (!gc) return;\n    \n    if (gc->valid_counts) {\n        free(gc->valid_counts);\n        gc->valid_counts = NULL;\n    }\n    \n    if (gc->last_access_time) {\n        free(gc->last_access_time);\n        gc->last_access_time = NULL;\n    }\n    \n    gc->num_blocks = 0;\n    gc->pages_per_block = 0;\n    gc->host_writes = 0;\n    gc->flash_writes = 0;\n}\n\nint gc_get_waf(OptimizedGC *gc) {\n    if (!gc || gc->host_writes == 0) {\n        return 0;\n    }\n    \n    /* Return WAF * 100 using integer arithmetic */\n    return (int)((gc->flash_writes * 100) / gc->host_writes);\n}\n\nvoid gc_init(OptimizedGC *gc, int num_blocks, int pages_per_block) {\n    if (!gc || num_blocks <= 0 || pages_per_block <= 0) {\n        return;\n    }\n    \n    /* Allocate arrays using malloc (simulating kmalloc) */\n    gc->valid_counts = (int*)malloc(num_blocks * sizeof(int));\n    gc->last_access_time = (uint64_t*)malloc(num_blocks * sizeof(uint64_t));\n    \n    if (!gc->valid_counts || !gc->last_access_time) {\n        /* Cleanup on failure */\n        if (gc->valid_counts) free(gc->valid_counts);\n        if (gc->last_access_time) free(gc->last_access_time);\n        gc->valid_counts = NULL;\n        gc->last_access_time = NULL;\n        return;\n    }\n    \n    /* Initialize all blocks as empty with zero access time */\n    memset(gc->valid_counts, 0, num_blocks * sizeof(int));\n    memset(gc->last_access_time, 0, num_blocks * sizeof(uint64_t));\n    \n    gc->num_blocks = num_blocks;\n    gc->pages_per_block = pages_per_block;\n    gc->host_writes = 0;\n    gc->flash_writes = 0;\n}\n\nvoid gc_record_access(OptimizedGC *gc, int block_idx, uint64_t timestamp) {\n    if (!gc || block_idx < 0 || block_idx >= gc->num_blocks) {\n        return;\n    }\n    \n    /* Record the access time for this block */\n    gc->last_access_time[block_idx] = timestamp;\n    \n    /* Each access represents one host page write */\n    gc->host_writes++;\n}\n\nint gc_select_victim_costbenefit(OptimizedGC *gc, int current_time) {\n    if (!gc || gc->num_blocks <= 0) {\n        return -1;\n    }\n    \n    int best_block = -1;\n    uint64_t best_score = 0;\n    \n    /* Scan all blocks to find the best victim */\n    for (int i = 0; i < gc->num_blocks; i++) {\n        /* Skip blocks that are already empty */\n        if (gc->valid_counts[i] == gc->pages_per_block) {\n            continue;\n        }\n        \n        uint64_t score = calculate_score(gc, i, current_time);\n        \n        /* Select block with highest score (best cost-benefit) */\n        if (score > best_score || best_block == -1) {\n            best_score = score;\n            best_block = i;\n        }\n    }\n    \n    /* If no suitable block found (all are full), pick the first non-full block */\n    if (best_block == -1) {\n        for (int i = 0; i < gc->num_blocks; i++) {\n            if (gc->valid_counts[i] < gc->pages_per_block) {\n                best_block = i;\n                break;\n            }\n        }\n    }\n    \n    if (best_block >= 0) {\n        /* Update flash writes: we write all valid pages from victim block */\n        gc->flash_writes += gc->valid_counts[best_block];\n        \n        /* Also add the erase operation (counts as one page write) */\n        gc->flash_writes += 1;\n    }\n    \n    return best_block;\n}\n\nvoid gc_update_valid_count(OptimizedGC *gc, int block_idx, int new_valid_count) {\n    if (!gc || block_idx < 0 || block_idx >= gc->num_blocks || \n        new_valid_count < 0 || new_valid_count > gc->pages_per_block) {\n        return;\n    }\n    \n    gc->valid_counts[block_idx] = new_valid_count;\n}"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0,
+    "passed": 0,
+    "total": 2,
+    "compiled": true,
+    "output": "Test 1 (cost-benefit selection): FAIL (got 4, expected 6)\nTest 2 (WAF calculation): FAIL (got 180.00)\nScore: 0/2\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,211 @@
+# New Feature Development Question 12: File System Event Journal
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Medium
+**Topics:** File System API, Journaling, Event Logging
+**Language:** C
+
+**Task:**
+Implement a file system event journal that logs all operations for recovery
+and audit purposes.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+
+#define MAX_JOURNAL_ENTRIES 1024
+#define MAX_PATH 256
+
+typedef enum {
+    OP_CREATE,
+    OP_DELETE,
+    OP_MODIFY,
+    OP_RENAME,
+    OP_CHMOD,
+    OP_COMMIT,
+    OP_CHECKPOINT
+} journal_op_t;
+
+typedef struct {
+    uint64_t seq_num;       /* Sequence number */
+    time_t timestamp;
+    journal_op_t op;
+    int inode;
+    char path[MAX_PATH];
+    char new_path[MAX_PATH]; /* For rename */
+    uint32_t mode;          /* For chmod */
+    bool committed;
+} journal_entry_t;
+
+typedef struct {
+    journal_entry_t entries[MAX_JOURNAL_ENTRIES];
+    int count;
+    uint64_t next_seq;
+    uint64_t commit_seq;    /* Last committed sequence */
+    uint64_t checkpoint_seq; /* Last checkpoint sequence */
+} journal_t;
+
+/* Initialize journal */
+void journal_init(journal_t *j);
+
+/* Log operation. Returns sequence number */
+uint64_t journal_log(journal_t *j, journal_op_t op, int inode, const char *path);
+
+/* Log rename (needs two paths) */
+uint64_t journal_log_rename(journal_t *j, int inode, const char *old_path, const char *new_path);
+
+/* Commit all pending entries up to current */
+int journal_commit(journal_t *j);
+
+/* Create checkpoint (can discard entries before this) */
+int journal_checkpoint(journal_t *j);
+
+/* Get entries since last checkpoint for replay */
+int journal_get_replay_entries(journal_t *j, journal_entry_t *entries, int max_entries);
+
+/* Get uncommitted entry count */
+int journal_uncommitted_count(journal_t *j);
+
+/* Clear committed entries before checkpoint */
+int journal_prune(journal_t *j);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <time.h>
+
+#define MAX_JOURNAL_ENTRIES 1024
+#define MAX_PATH 256
+
+typedef enum {
+    OP_CREATE,
+    OP_DELETE,
+    OP_MODIFY,
+    OP_RENAME,
+    OP_CHMOD,
+    OP_COMMIT,
+    OP_CHECKPOINT
+} journal_op_t;
+
+typedef struct {
+    uint64_t seq_num;
+    time_t timestamp;
+    journal_op_t op;
+    int inode;
+    char path[MAX_PATH];
+    char new_path[MAX_PATH];
+    uint32_t mode;
+    bool committed;
+} journal_entry_t;
+
+typedef struct {
+    journal_entry_t entries[MAX_JOURNAL_ENTRIES];
+    int count;
+    uint64_t next_seq;
+    uint64_t commit_seq;
+    uint64_t checkpoint_seq;
+} journal_t;
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    journal_t j;
+    journal_entry_t replay[100];
+
+    /* Test 1: Log create operation */
+    journal_init(&j);
+    uint64_t seq1 = journal_log(&j, OP_CREATE, 100, "/home/user/file.txt");
+    if (seq1 == 1 && j.count == 1) {
+        printf("Test 1 (log create): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (log create): FAIL\n");
+    }
+
+    /* Test 2: Log multiple operations */
+    journal_log(&j, OP_MODIFY, 100, "/home/user/file.txt");
+    journal_log(&j, OP_DELETE, 101, "/tmp/temp.txt");
+    if (journal_uncommitted_count(&j) == 3) {
+        printf("Test 2 (multiple ops): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (multiple ops): FAIL\n");
+    }
+
+    /* Test 3: Commit operations */
+    int ret = journal_commit(&j);
+    if (ret == 0 && journal_uncommitted_count(&j) == 0) {
+        printf("Test 3 (commit): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (commit): FAIL\n");
+    }
+
+    /* Test 4: Log rename */
+    uint64_t seq = journal_log_rename(&j, 200, "/old/path", "/new/path");
+    if (seq > 0 && j.entries[j.count-1].op == OP_RENAME) {
+        printf("Test 4 (log rename): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (log rename): FAIL\n");
+    }
+
+    /* Test 5: Checkpoint */
+    journal_commit(&j);
+    ret = journal_checkpoint(&j);
+    journal_log(&j, OP_CREATE, 300, "/after/checkpoint");
+    int replay_count = journal_get_replay_entries(&j, replay, 100);
+    if (ret == 0 && replay_count >= 1) {
+        printf("Test 5 (checkpoint): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (checkpoint): FAIL (replay=%d)\n", replay_count);
+    }
+
+    /* Test 6: Prune old entries */
+    journal_commit(&j);
+    journal_checkpoint(&j);
+    int before = j.count;
+    ret = journal_prune(&j);
+    if (ret == 0 && j.count < before) {
+        printf("Test 6 (prune): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (prune): FAIL\n");
+    }
+
+    /* Test 7: Sequence numbers increase */
+    journal_init(&j);
+    uint64_t s1 = journal_log(&j, OP_CREATE, 1, "/a");
+    uint64_t s2 = journal_log(&j, OP_CREATE, 2, "/b");
+    uint64_t s3 = journal_log(&j, OP_CREATE, 3, "/c");
+    if (s1 < s2 && s2 < s3) {
+        printf("Test 7 (seq order): PASS\n");
+        passed++;
+    } else {
+        printf("Test 7 (seq order): FAIL\n");
+    }
+
+    printf("Score: %d/7\n", passed);
+    return passed == 7 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 7, "passed": result.passed, "total": 7}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 7 points
+- Pass threshold: 7/7 (100%)

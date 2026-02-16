@@ -1,0 +1,187 @@
+# Flash SSD Debugging - Question 01
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** Flash SSD, FTL, Mapping Table Corruption
+**Language:** C
+
+**Context:**
+The following FTL write function has a bug that causes data loss after power failure.
+The mapping table is updated in memory but never persisted to flash.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3
+  4  #define INVALID_PPA -1
+  5
+  6  typedef struct {
+  7      int64_t *l2p_map;
+  8      int64_t next_free_page;
+  9  } FTL;
+ 10
+ 11  int64_t get_free_page(FTL *ftl) {
+ 12      return ftl->next_free_page++;
+ 13  }
+ 14
+ 15  void nand_write(int64_t ppa, void *data) { /* write to flash */ }
+ 16  void mark_invalid(FTL *ftl, int64_t ppa) { /* mark page invalid */ }
+ 17
+ 18  int ftl_write(FTL *ftl, uint64_t lba, void *data) {
+ 19      int64_t old_ppa = ftl->l2p_map[lba];
+ 20      int64_t new_ppa = get_free_page(ftl);
+ 21
+ 22      nand_write(new_ppa, data);
+ 23
+ 24      ftl->l2p_map[lba] = new_ppa;          /* LINE 24: BUG - not persisted! */
+ 25
+ 26      if (old_ppa != INVALID_PPA) {
+ 27          mark_invalid(ftl, old_ppa);
+ 28      }
+ 29
+ 30      return 0;
+ 31  }
+```
+
+**Question 1:** Which line contains the bug?
+
+**Expected Answer:** Line 24
+
+**Question 2:** Provide the corrected code.
+
+**Expected Fix:**
+```c
+ 18  int ftl_write(FTL *ftl, uint64_t lba, void *data) {
+ 19      int64_t old_ppa = ftl->l2p_map[lba];
+ 20      int64_t new_ppa = get_free_page(ftl);
+ 21
+ 22      nand_write_with_metadata(new_ppa, data, lba);
+ 23
+ 24      log_mapping_change(ftl, lba, old_ppa, new_ppa);
+ 25
+ 26      ftl->l2p_map[lba] = new_ppa;
+ 27
+ 28      if (old_ppa != INVALID_PPA) {
+ 29          mark_invalid(ftl, old_ppa);
+ 30      }
+ 31
+ 32      return 0;
+ 33  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define INVALID_PPA -1
+#define NUM_PAGES 100
+
+typedef struct {
+    int64_t *l2p_map;
+    int64_t next_free_page;
+    int64_t *log_entries;
+    int log_count;
+    bool power_lost;
+} FTL;
+
+static char *flash_data[NUM_PAGES];
+static int64_t flash_lba[NUM_PAGES];
+
+void nand_write_with_metadata(int64_t ppa, void *data, uint64_t lba) {
+    flash_data[ppa] = strdup((char*)data);
+    flash_lba[ppa] = lba;
+}
+
+void log_mapping_change(FTL *ftl, uint64_t lba, int64_t old_ppa, int64_t new_ppa) {
+    ftl->log_entries[ftl->log_count++] = lba;
+    ftl->log_entries[ftl->log_count++] = new_ppa;
+}
+
+void mark_invalid(FTL *ftl, int64_t ppa) { }
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+void ftl_init(FTL *ftl) {
+    ftl->l2p_map = calloc(NUM_PAGES, sizeof(int64_t));
+    for (int i = 0; i < NUM_PAGES; i++) ftl->l2p_map[i] = INVALID_PPA;
+    ftl->next_free_page = 0;
+    ftl->log_entries = calloc(NUM_PAGES * 2, sizeof(int64_t));
+    ftl->log_count = 0;
+    ftl->power_lost = false;
+}
+
+void simulate_power_loss(FTL *ftl) {
+    ftl->power_lost = true;
+    for (int i = 0; i < NUM_PAGES; i++) ftl->l2p_map[i] = INVALID_PPA;
+}
+
+void recover_from_log(FTL *ftl) {
+    for (int i = 0; i < ftl->log_count; i += 2) {
+        int64_t lba = ftl->log_entries[i];
+        int64_t ppa = ftl->log_entries[i + 1];
+        ftl->l2p_map[lba] = ppa;
+    }
+}
+
+int main() {
+    FTL ftl;
+    int passed = 0;
+
+    ftl_init(&ftl);
+
+    ftl_write(&ftl, 0, "TestData");
+
+    if (ftl.log_count >= 2) {
+        printf("Test 1 (logging enabled): PASS\n"); passed++;
+    } else {
+        printf("Test 1 (logging enabled): FAIL\n");
+    }
+
+    simulate_power_loss(&ftl);
+    recover_from_log(&ftl);
+
+    if (ftl.l2p_map[0] != INVALID_PPA) {
+        printf("Test 2 (recovery works): PASS\n"); passed++;
+    } else {
+        printf("Test 2 (recovery works): FAIL\n");
+    }
+
+    ftl_init(&ftl);
+    ftl_write(&ftl, 5, "Data5");
+    ftl_write(&ftl, 5, "Data5v2");
+    simulate_power_loss(&ftl);
+    recover_from_log(&ftl);
+
+    if (ftl.l2p_map[5] != INVALID_PPA) {
+        printf("Test 3 (overwrite recovery): PASS\n"); passed++;
+    } else {
+        printf("Test 3 (overwrite recovery): FAIL\n");
+    }
+
+    printf("Score: %d/3\n", passed);
+    return 0;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+    if "24" in line_answer:
+        score += 0.3
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+    return {"score": score, "line_correct": "24" in line_answer, "tests_passed": result.passed}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

@@ -1,0 +1,90 @@
+valid page tracking or premature block erasure.
+GC bugs are catastrophic as they cause data loss. Common bugs: not copying all
+valid pages before erasing block; race between GC and writes; incorrect valid
+bitmap updates; erasing block still referenced by in-flight reads.
+Reference: Lee et al., "A Case for Flash Memory SSD in Databases", SIGMOD 2008
+CODE PIECES (Buggy):
+--------------------
+```c
+ 1: int ftl_gc(ftl_t *ftl) {
+ 2:     uint32_t victim = find_victim_block(ftl);
+ 3:     block_info_t *vblk = &ftl->blocks[victim];
+ 4:
+ 5:     /* Copy valid pages to new location */
+ 6:     for (int p = 0; p < PAGES_PER_BLOCK; p++) {
+ 7:         if (vblk->b_page_valid[p / 8] & (1 << (p % 8))) {
+ 8:             uint64_t old_ppa = victim * PAGES_PER_BLOCK + p;
+ 9:             uint64_t lba = reverse_lookup(ftl, old_ppa);
+10:
+11:             uint32_t new_blk, new_page;
+12:             find_free_page(ftl, &new_blk, &new_page);
+13:
+14:             void *data = flash_read(old_ppa);
+15:             flash_program(new_blk * PAGES_PER_BLOCK + new_page, data);
+16:         }
+17:     }
+18:
+19:     flash_erase(victim);
+20:
+21:     vblk->b_erase_count++;
+22:     ftl->free_blocks++;
+23:     return 0;
+24: }
+```
+
+## Part 1 - LINE_IDENTIFICATION
+
+Which bug would cause CATASTROPHIC DATA LOSS (not just incorrect behavior)?
+
+A) Line 3 - Missing check for zero valid pages
+B) Line 9 - Not checking reverse lookup result
+C) Line 14 - No error check on flash read
+D) Line 19 - Erase while L2P mapping still points to old block
+
+**Expected Answer:** D
+
+## Part 2 - FIX_IMPLEMENTATION
+
+Provide a corrected implementation of `ftl_gc` that:
+1. Updates L2P mapping BEFORE erasing the block
+2. Handles all error cases properly
+3. Maintains correct valid page counts
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared.
+2. **Provide COMPLETE implementation** - No placeholders.
+3. **Use standard C libraries only**.
+
+## Required API
+
+**Pre-defined (DO NOT REDEFINE):**
+```c
+#define PAGES_PER_BLOCK 256
+
+typedef struct {
+    uint32_t pblk;
+    uint16_t ppage;
+} ftl_mapping_t;
+
+typedef struct {
+    uint32_t b_erase_count;
+    uint16_t b_valid_pages;
+    uint8_t b_page_valid[PAGES_PER_BLOCK / 8];
+} block_info_t;
+
+typedef struct ftl {
+    ftl_mapping_t *l2p;
+    block_info_t *blocks;
+    uint32_t num_blocks;
+    uint32_t free_blocks;
+} ftl_t;
+
+uint32_t find_victim_block(ftl_t *ftl);
+uint64_t reverse_lookup(ftl_t *ftl, uint64_t ppa);
+void find_free_page(ftl_t *ftl, uint32_t *blk, uint32_t *page);
+void *flash_read(uint64_t ppa);
+void flash_program(uint64_t ppa, void *data);
+void flash_erase(uint32_t block);
+int ftl_gc(ftl_t *ftl);
+```

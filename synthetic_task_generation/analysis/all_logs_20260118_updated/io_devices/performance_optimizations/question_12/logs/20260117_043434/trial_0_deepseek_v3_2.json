@@ -1,0 +1,28 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-17T08:16:12.315861",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "io_devices/performance_optimizations/question_12",
+  "input_tokens": 1280,
+  "output_tokens": 4398,
+  "total_tokens": 5678,
+  "prompt_length": 5355,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n\n#define CAS(ptr, old, new) __atomic_compare_exchange_n((ptr), &(old), (new), false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)\n#define LOAD(ptr) __atomic_load_n((ptr), __ATOMIC_ACQUIRE)\n#define STORE(ptr, val) __atomic_store_n((ptr), (val), __ATOMIC_RELEASE)\n#define FETCH_ADD(ptr, val) __atomic_fetch_add((ptr), (val), __ATOMIC_ACQ_REL)\n\nvoid lfq_init(struct lockfree_queue *q, int n, struct completion_entry *buffer) {\n    q->size = n;\n    q->mask = n - 1;\n    q->buffer = buffer;\n    STORE(&q->head, 0);\n    STORE(&q->tail, 0);\n    STORE(&q->contention_count, 0);\n    STORE(&q->push_count, 0);\n    STORE(&q->pop_count, 0);\n}\n\nint lfq_push(struct lockfree_queue *q, struct completion_entry *entry) {\n    int head, tail, next_tail;\n    \n    while (1) {\n        tail = LOAD(&q->tail);\n        head = LOAD(&q->head);\n        if (tail - head >= q->size) {\n            return 0;\n        }\n        next_tail = tail + 1;\n        if (CAS(&q->tail, tail, next_tail)) {\n            q->buffer[tail & q->mask] = *entry;\n            FETCH_ADD(&q->push_count, 1);\n            return 1;\n        }\n        FETCH_ADD(&q->contention_count, 1);\n    }\n}\n\nint lfq_pop(struct lockfree_queue *q, struct completion_entry *e) {\n    int head, tail;\n    \n    head = LOAD(&q->head);\n    tail = LOAD(&q->tail);\n    if (head == tail) {\n        return 0;\n    }\n    *e = q->buffer[head & q->mask];\n    STORE(&q->head, head + 1);\n    FETCH_ADD(&q->pop_count, 1);\n    return 1;\n}\n\nint lfq_batch_pop(struct lockfree_queue *q, struct completion_entry *entries, int max_count) {\n    int head, tail, available, to_pop, new_head;\n    \n    head = LOAD(&q->head);\n    tail = LOAD(&q->tail);\n    available = tail - head;\n    if (available <= 0) {\n        return 0;\n    }\n    to_pop = available < max_count ? available : max_count;\n    for (int i = 0; i < to_pop; i++) {\n        entries[i] = q->buffer[(head + i) & q->mask];\n    }\n    new_head = head + to_pop;\n    STORE(&q->head, new_head);\n    FETCH_ADD(&q->pop_count, to_pop);\n    return to_pop;\n}\n\nint lfq_is_empty(struct lockfree_queue *q) {\n    int head = LOAD(&q->head);\n    int tail = LOAD(&q->tail);\n    return head == tail;\n}\n\nint lfq_get_contention_count(struct lockfree_queue *q) {\n    return (int)LOAD(&q->contention_count);\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "student_time": 0.036292,
+    "reference_time": 0.062662,
+    "time_ratio": 0.5791707893140978,
+    "compiled": true,
+    "output": "Test 1 (FIFO order): PASS\nTest 2 (full queue, pushed=16, popped=16): PASS\nTest 3 (batch pop 30): PASS\nTest 4 (is_empty): PASS\nTest 5 (contention tracking, count=0): PASS\nScore: 5/5\nPERF_TIME: 0.036292\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

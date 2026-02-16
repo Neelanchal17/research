@@ -1,0 +1,38 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T15:28:05.438796",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "file_system_api/performance_optimizations/question_12",
+  "input_tokens": 1372,
+  "output_tokens": 1900,
+  "total_tokens": 3272,
+  "prompt_length": 5453,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* The structs and type definitions are provided by the harness */\n\n/* Initialize the batcher to an empty state */\nvoid mb_init(struct metadata_batcher *mb)\n{\n    if (!mb)\n        return;\n    mb->count = 0;\n    mb->flush_count = 0;\n    mb->update_count = 0;\n    /* Clear the array for safety */\n    for (int i = 0; i < MAX_PENDING; ++i) {\n        mb->updates[i].path[0] = '\\0';\n        mb->updates[i].mtime = 0;\n        mb->updates[i].atime = 0;\n        mb->updates[i].mode = -1;\n        mb->updates[i].pending = false;\n    }\n}\n\n/* Helper: locate an existing entry for a given path; returns -1 if not found */\nstatic int find_entry(struct metadata_batcher *mb, const char *path)\n{\n    for (int i = 0; i < mb->count; ++i) {\n        if (strcmp(mb->updates[i].path, path) == 0)\n            return i;\n    }\n    return -1;\n}\n\n/* Queue a time update, coalescing with an existing entry */\nint mb_update_time(struct metadata_batcher *mb, const char *path, u64 mtime)\n{\n    if (!mb || !path)\n        return -EINVAL;\n\n    mb->update_count++;\n\n    int idx = find_entry(mb, path);\n    if (idx >= 0) {\n        /* Coalesce \u2013 overwrite the mtime with the newest value */\n        mb->updates[idx].mtime = mtime;\n        mb->updates[idx].pending = true;\n        return 0;\n    }\n\n    /* No existing entry \u2013 need a new slot */\n    if (mb->count >= MAX_PENDING) {\n        /* Batch is full \u2013 flush before adding */\n        mb_flush(mb);\n    }\n\n    /* Now there is guaranteed space */\n    idx = mb->count;\n    strncpy(mb->updates[idx].path, path, sizeof(mb->updates[idx].path) - 1);\n    mb->updates[idx].path[sizeof(mb->updates[idx].path) - 1] = '\\0';\n    mb->updates[idx].mtime = mtime;\n    mb->updates[idx].atime = 0;          /* unchanged */\n    mb->updates[idx].mode = -1;          /* unchanged */\n    mb->updates[idx].pending = true;\n    mb->count++;\n\n    return 0;\n}\n\n/* Queue a mode update, coalescing with an existing entry; auto\u2011flush if full */\nint mb_update_mode(struct metadata_batcher *mb, const char *path, s32 mode)\n{\n    if (!mb || !path)\n        return -EINVAL;\n\n    mb->update_count++;\n\n    int idx = find_entry(mb, path);\n    if (idx >= 0) {\n        mb->updates[idx].mode = mode;\n        mb->updates[idx].pending = true;\n        return 0;\n    }\n\n    if (mb->count >= MAX_PENDING) {\n        mb_flush(mb);\n    }\n\n    idx = mb->count;\n    strncpy(mb->updates[idx].path, path, sizeof(mb->updates[idx].path) - 1);\n    mb->updates[idx].path[sizeof(mb->updates[idx].path) - 1] = '\\0';\n    mb->updates[idx].mtime = 0;          /* unchanged */\n    mb->updates[idx].atime = 0;          /* unchanged */\n    mb->updates[idx].mode = mode;\n    mb->updates[idx].pending = true;\n    mb->count++;\n\n    return 0;\n}\n\n/* Flush all pending updates; return number of simulated syscalls */\nint mb_flush(struct metadata_batcher *mb)\n{\n    if (!mb)\n        return -EINVAL;\n\n    int syscalls = mb->count;   /* one syscall per distinct pending entry */\n    mb->flush_count++;\n\n    /* Reset the batcher \u2013 we do not need to keep the old data */\n    mb->count = 0;\n    for (int i = 0; i < MAX_PENDING; ++i) {\n        mb->updates[i].path[0] = '\\0';\n        mb->updates[i].mtime = 0;\n        mb->updates[i].atime = 0;\n        mb->updates[i].mode = -1;\n        mb->updates[i].pending = false;\n    }\n\n    return syscalls;\n}\n\n/* Return number of pending (unflushed) updates */\nu32 mb_get_pending(struct metadata_batcher *mb)\n{\n    if (!mb)\n        return 0;\n    return (u32)mb->count;\n}\n\n/* Return total number of flush operations performed */\nu32 mb_get_flush_count(struct metadata_batcher *mb)\n{\n    if (!mb)\n        return 0;\n    return (u32)mb->flush_count;\n}\n"
+  },
+  "score": 0.6499999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6499999999999999,
+    "compiled": true,
+    "tests_passed": 2,
+    "tests_total": 4,
+    "passed_tests": [
+      "batching",
+      "auto-flush"
+    ],
+    "failed_tests": [
+      "flush all",
+      "coalesce"
+    ],
+    "correctness_score": 0.5,
+    "performance_score": 1.0,
+    "student_time": 0.02375,
+    "reference_time": 0.0223,
+    "performance_ratio": 1.0650224215246638,
+    "output": "Test 1 (batching): PASS\nTest 2 (flush all): FAIL\nTest 3 (coalesce): FAIL (calls=0)\nTest 4 (auto-flush): PASS\nScore: 2/4\nPERF_TIME: 0.023750\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

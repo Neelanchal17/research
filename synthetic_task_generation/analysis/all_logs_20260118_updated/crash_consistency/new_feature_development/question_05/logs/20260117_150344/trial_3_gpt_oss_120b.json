@@ -1,0 +1,30 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T15:45:40.050856",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "crash_consistency/new_feature_development/question_05",
+  "input_tokens": 1424,
+  "output_tokens": 1698,
+  "total_tokens": 3122,
+  "prompt_length": 5397,
+  "llm_response": {
+    "code": "/* Write-Ahead Log implementation following jbd2 patterns */\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n\n/* Forward declarations are provided by the test harness */\n\nvoid wal_init(WriteAheadLog *wal)\n{\n    if (!wal)\n        return;\n    wal->entry_count = 0;\n    wal->next_lsn = 1;            /* start LSNs at 1 */\n    wal->truncate_lsn = 0;\n    wal->flush_lsn = 0;\n    wal->truncated_count = 0;\n    /* Initialise the persistent flag of all entries \u2013 defensive */\n    for (int i = 0; i < MAX_ENTRIES; ++i) {\n        wal->entries[i].persistent = false;\n        wal->entries[i].lsn = 0;\n        wal->entries[i].block_id = -1;\n    }\n}\n\nuint64_t wal_append(WriteAheadLog *wal, int block_id, const uint8_t *data)\n{\n    if (!wal || !data)\n        return 0;\n    if (wal->entry_count >= MAX_ENTRIES)\n        return 0;   /* log full */\n\n    WALEntry *e = &wal->entries[wal->entry_count];\n    e->lsn = wal->next_lsn;\n    e->block_id = block_id;\n    memcpy(e->data, data, BLOCK_SIZE);\n    e->persistent = false;   /* not yet flushed */\n\n    wal->entry_count++;\n    wal->next_lsn++;\n    return e->lsn;\n}\n\nbool wal_flush(WriteAheadLog *wal, uint64_t up_to_lsn)\n{\n    if (!wal)\n        return false;\n    if (up_to_lsn == 0)\n        return true;   /* nothing to do */\n\n    uint64_t max_flushed = wal->flush_lsn;\n    for (int i = 0; i < wal->entry_count; ++i) {\n        WALEntry *e = &wal->entries[i];\n        if (e->lsn > up_to_lsn)\n            break;   /* entries are ordered by LSN */\n        if (!e->persistent) {\n            /* In a real system we would write to stable storage here */\n            e->persistent = true;\n            max_flushed = e->lsn;\n        }\n    }\n    wal->flush_lsn = max_flushed;\n    return true;\n}\n\nvoid wal_mark_safe(WriteAheadLog *wal, uint64_t lsn)\n{\n    if (!wal)\n        return;\n    if (lsn > wal->truncate_lsn)\n        wal->truncate_lsn = lsn;\n}\n\nint wal_truncate(WriteAheadLog *wal)\n{\n    if (!wal)\n        return 0;\n    int removed = 0;\n    int i = 0;\n    while (i < wal->entry_count) {\n        WALEntry *e = &wal->entries[i];\n        if (e->lsn <= wal->truncate_lsn && e->persistent) {\n            /* entry can be discarded */\n            removed++;\n            i++;\n        } else {\n            break;   /* first non\u2011truncatable entry */\n        }\n    }\n    if (removed > 0) {\n        /* Shift remaining entries to the front */\n        memmove(wal->entries, wal->entries + removed,\n                sizeof(WALEntry) * (wal->entry_count - removed));\n        wal->entry_count -= removed;\n        wal->truncated_count += removed;\n    }\n    return removed;\n}\n\nbool wal_replay(WriteAheadLog *wal, uint64_t from_lsn, void (*callback)(int, const uint8_t*))\n{\n    if (!wal || !callback)\n        return false;\n    for (int i = 0; i < wal->entry_count; ++i) {\n        WALEntry *e = &wal->entries[i];\n        if (e->lsn < from_lsn)\n            continue;\n        /* In recovery we only care about entries that made it to stable storage */\n        if (!e->persistent)\n            continue;\n        callback(e->block_id, e->data);\n    }\n    return true;\n}\n\nvoid wal_get_stats(WriteAheadLog *wal, uint64_t *current_lsn, uint64_t *flush_lsn, int *active)\n{\n    if (!wal)\n        return;\n    if (current_lsn)\n        *current_lsn = wal->next_lsn;\n    if (flush_lsn)\n        *flush_lsn = wal->flush_lsn;\n    if (active)\n        *active = wal->entry_count;\n}\n"
+  },
+  "score": 0.5480769230769231,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5480769230769231,
+    "correctness_score": 0.46153846153846156,
+    "performance_score": 0.75,
+    "passed": 6,
+    "total": 13,
+    "compiled": true,
+    "student_time": 4.9e-05,
+    "reference_time": 3.1e-05,
+    "time_ratio": 1.5806451612903225,
+    "output": "Test 1: Initialize WAL... FAIL\nTest 2: Append entries... PASS\nTest 3: Flush updates flush_lsn... PASS\nTest 4: Truncate removes safe entries... FAIL\nTest 5: Replay from LSN... FAIL\nTest 6: Stats tracking... PASS\nTest 7: Multiple truncates reduce entry count... FAIL\nTest 8: Replay after truncation... FAIL\nTest 9: Flush marks entries persistent... PASS\nTest 10: Stress test - 200 appends with periodic truncation... PASS\nTest 11: Replay preserves order... FAIL\nTest 12: Truncation cycles with more appends... PASS\nTest 13: Partial flush and replay... FAIL\n\nScore: 6/13\nPERF_TIME: 0.000049\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

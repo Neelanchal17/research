@@ -1,0 +1,44 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-16T04:28:29.071314",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "data_integrity/basic_implementation/question_04",
+  "input_tokens": 1244,
+  "output_tokens": 4955,
+  "total_tokens": 6199,
+  "prompt_length": 4935,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdbool.h>\n#include <string.h>\n#include <stdlib.h>\n#include <errno.h>\n\n/* Simulated spinlock - in real kernel would be spinlock_t */\ntypedef int spinlock_t;\n#define spin_lock_init(lock) (*(lock) = 0)\n#define spin_lock(lock) (void)(lock)\n#define spin_unlock(lock) (void)(lock)\n\n/* Simulated page structure - simplified for testing */\nstruct page {\n    void *data;\n};\n\n/* Already defined structs from test harness */\nstruct protected_page {\n    struct page *page;\n    uint32_t disk_checksum;\n    uint32_t memory_checksum;\n    unsigned long verified_jiffies;\n    bool dirty;\n    spinlock_t lock;\n};\n\nstruct protected_page_cache {\n    void *pages;  /* radix_tree_root */\n    void *tree_lock;  /* rwlock_t */\n    unsigned long verify_interval_jiffies;\n    void *verify_wq;\n    int corruption_count;\n};\n\n/* Helper function to compute CRC32 - simplified implementation */\nstatic uint32_t crc32(uint32_t crc, const void *buf, size_t size) {\n    const uint8_t *p = (const uint8_t *)buf;\n    crc = crc ^ 0xFFFFFFFF;\n    while (size--) {\n        crc = crc ^ *p++;\n        for (int j = 0; j < 8; j++) {\n            uint32_t mask = -(crc & 1);\n            crc = (crc >> 1) ^ (0xEDB88320 & mask);\n        }\n    }\n    return crc ^ 0xFFFFFFFF;\n}\n\n/*\n * compute_page_checksum - Compute checksum of page contents\n * @page: page to checksum\n */\nstatic uint32_t compute_page_checksum(struct page *page) {\n    /* In real kernel: kmap_atomic(page), compute, kunmap_atomic */\n    if (!page || !page->data) return 0;\n    return crc32(0, page->data, 4096); /* PAGE_SIZE */\n}\n\n/*\n * protected_page_alloc - Allocate protected page wrapper\n * @page: underlying page\n * @disk_checksum: checksum from disk\n */\nstruct protected_page *protected_page_alloc(struct page *page, uint32_t disk_checksum) {\n    struct protected_page *pp;\n    \n    if (!page) return NULL;\n    \n    pp = malloc(sizeof(*pp));\n    if (!pp) return NULL;\n    \n    pp->page = page;\n    pp->disk_checksum = disk_checksum;\n    spin_lock_init(&pp->lock);\n    pp->verified_jiffies = 0;\n    pp->dirty = false;\n    \n    /* Compute initial memory checksum */\n    pp->memory_checksum = compute_page_checksum(page);\n    \n    return pp;\n}\n\n/*\n * protected_page_free - Free protected page wrapper\n * @pp: protected page to free\n */\nvoid protected_page_free(struct protected_page *pp) {\n    if (!pp) return;\n    \n    /* In kernel: put_page(pp->page) */\n    free(pp);\n}\n\n/*\n * protected_page_verify - Verify page hasn't been corrupted in memory\n * @pp: protected page\n *\n * Returns 0 if valid, -EBADMSG if corrupted\n */\nint protected_page_verify(struct protected_page *pp) {\n    uint32_t current_cs;\n    int ret = 0;\n    \n    if (!pp) return -EINVAL;\n    \n    spin_lock(&pp->lock);\n    \n    current_cs = compute_page_checksum(pp->page);\n    \n    if (current_cs != pp->memory_checksum && !pp->dirty) {\n        /* Memory corruption detected! */\n        ret = -EBADMSG;\n    }\n    \n    pp->verified_jiffies = 0; /* In kernel: jiffies */\n    \n    spin_unlock(&pp->lock);\n    return ret;\n}\n\n/*\n * protected_page_modify - Update page and refresh memory checksum\n * @pp: protected page\n * @offset: offset within page\n * @data: new data\n * @len: data length\n */\nvoid protected_page_modify(struct protected_page *pp, size_t offset, \n                           const void *data, size_t len) {\n    void *addr;\n    \n    if (!pp || !pp->page || !data || offset + len > 4096) return;\n    \n    spin_lock(&pp->lock);\n    \n    /* In kernel: addr = kmap_atomic(pp->page) */\n    addr = pp->page->data;\n    memcpy(addr + offset, data, len);\n    /* In kernel: kunmap_atomic(addr) */\n    \n    pp->memory_checksum = compute_page_checksum(pp->page);\n    pp->dirty = true;\n    pp->verified_jiffies = 0; /* In kernel: jiffies */\n    \n    spin_unlock(&pp->lock);\n}\n\n/*\n * protected_page_prepare_write - Verify and compute new disk checksum\n * @pp: protected page\n * @new_disk_cs: output for new disk checksum\n *\n * Returns 0 on success, -EBADMSG if memory corrupted\n */\nint protected_page_prepare_write(struct protected_page *pp, uint32_t *new_disk_cs) {\n    int ret;\n    uint32_t current_cs;\n    \n    if (!pp || !new_disk_cs) return -EINVAL;\n    \n    spin_lock(&pp->lock);\n    \n    /* Verify memory checksum first */\n    current_cs = compute_page_checksum(pp->page);\n    if (current_cs != pp->memory_checksum && !pp->dirty) {\n        spin_unlock(&pp->lock);\n        return -EBADMSG;\n    }\n    \n    /* Compute new disk checksum from current page contents */\n    *new_disk_cs = current_cs;\n    \n    /* Reset dirty flag since we're about to write to disk */\n    pp->dirty = false;\n    pp->disk_checksum = *new_disk_cs;\n    \n    spin_unlock(&pp->lock);\n    return 0;\n}\n\n/*\n * protected_page_mark_clean - Update disk checksum after successful write\n * @pp: protected page\n * @new_disk_cs: new disk checksum (from storage layer)\n */\nvoid protected_page_mark_clean(struct protected_page *pp, uint32_t new_disk_cs) {\n    if (!pp) return;\n    \n    spin_lock(&pp->lock);\n    \n    pp->disk_checksum = new_disk_cs;\n    pp->dirty = false;\n    pp->verified_jiffies = 0; /* In kernel: jiffies */\n    \n    spin_unlock(&pp->lock);\n}\n\n/*\n * protected_page_verify_with_disk - Verify both memory and disk checksums\n * @pp: protected page\n *\n * Returns 0 if valid, -EBADMSG if memory corrupted, -EIO if disk checksum mismatch\n */\nint protected_page_verify_with_disk(struct protected_page *pp) {\n    uint32_t current_cs;\n    int ret;\n    \n    ret = protected_page_verify(pp);\n    if (ret < 0) return ret;\n    \n    spin_lock(&pp->lock);\n    \n    current_cs = compute_page_checksum(pp->page);\n    \n    /* If page is clean, verify disk checksum matches */\n    if (!pp->dirty && current_cs != pp->disk_checksum) {\n        spin_unlock(&pp->lock);\n        return -EIO; /* Disk checksum mismatch */\n    }\n    \n    spin_unlock(&pp->lock);\n    return 0;\n}\n"
+  },
+  "score": 0.75,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.75,
+    "memory_protection_covered": true,
+    "disk_integration_covered": true,
+    "performance_covered": false,
+    "error_handling_covered": true,
+    "memory_keywords_found": [
+      "memory",
+      "protect",
+      "checksum",
+      "verify"
+    ],
+    "disk_keywords_found": [
+      "disk",
+      "read",
+      "write",
+      "storage",
+      "disk_checksum",
+      "prepare"
+    ],
+    "performance_keywords_found": [],
+    "error_keywords_found": [
+      "corrupt",
+      "detect"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

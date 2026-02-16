@@ -1,0 +1,25 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-16T11:48:27.520101",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "crash_consistency/basic_implementation/question_12",
+  "input_tokens": 871,
+  "output_tokens": 1612,
+  "total_tokens": 2483,
+  "prompt_length": 3413,
+  "llm_response": {
+    "code": "/* Crash Injector implementation */\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\n#include <errno.h>\n\n/* Assume the structs and enums are defined elsewhere as described */\n\nbool crash_injector_get_persisted(CrashInjector *ci, int block_id, uint8_t *out)\n{\n    if (!ci || !ci->storage)\n        return false;\n    if (block_id < 0 || block_id >= MAX_BLOCKS)\n        return false;\n    if (!ci->storage->valid[block_id])\n        return false;\n\n    memcpy(out, ci->storage->blocks[block_id], BLOCK_SIZE);\n    return true;\n}\n\nbool crash_injector_has_crashed(CrashInjector *ci)\n{\n    if (!ci)\n        return false;\n    return ci->crashed;\n}\n\nvoid crash_injector_init(CrashInjector *ci, MockStorage *storage)\n{\n    if (!ci)\n        return;\n    ci->storage = storage;\n    ci->crash_op = OP_WRITE;        /* default, can be changed later */\n    ci->crash_count = -1;           /* -1 means no crash */\n    ci->crashed = false;\n    memset(ci->op_counters, 0, sizeof(ci->op_counters));\n    memset(ci->pending, 0, sizeof(ci->pending));\n    memset(ci->has_pending, 0, sizeof(ci->has_pending));\n}\n\nvoid crash_injector_reset(CrashInjector *ci)\n{\n    if (!ci)\n        return;\n    ci->crashed = false;\n    ci->crash_op = OP_WRITE;\n    ci->crash_count = -1;\n    memset(ci->op_counters, 0, sizeof(ci->op_counters));\n    memset(ci->pending, 0, sizeof(ci->pending));\n    memset(ci->has_pending, 0, sizeof(ci->has_pending));\n}\n\nvoid crash_injector_set_crash_point(CrashInjector *ci, OpType op, int count)\n{\n    if (!ci)\n        return;\n    ci->crash_op = op;\n    ci->crash_count = count;\n}\n\nstatic bool _check_and_trigger_crash(CrashInjector *ci, OpType op)\n{\n    if (ci->crash_count < 0)\n        return false; /* crash disabled */\n\n    ci->op_counters[op]++;\n    if (op == ci->crash_op && ci->op_counters[op] == ci->crash_count) {\n        ci->crashed = true;\n        /* Discard any pending writes \u2013 they are assumed to be in volatile cache */\n        memset(ci->pending, 0, sizeof(ci->pending));\n        memset(ci->has_pending, 0, sizeof(ci->has_pending));\n        return true;\n    }\n    return false;\n}\n\nbool crash_injector_sync(CrashInjector *ci)\n{\n    if (!ci || ci->crashed)\n        return false;\n\n    /* First, check if a crash is supposed to happen on this SYNC */\n    if (_check_and_trigger_crash(ci, OP_SYNC))\n        return false; /* crash occurred before persisting */\n\n    /* Persist all pending writes */\n    for (int i = 0; i < MAX_BLOCKS; ++i) {\n        if (ci->has_pending[i]) {\n            if (ci->storage) {\n                memcpy(ci->storage->blocks[i], ci->pending[i], BLOCK_SIZE);\n                ci->storage->valid[i] = true;\n            }\n            ci->has_pending[i] = false;\n        }\n    }\n    return true;\n}\n\nbool crash_injector_write(CrashInjector *ci, int block_id, const uint8_t *data)\n{\n    if (!ci || !data || ci->crashed)\n        return false;\n    if (block_id < 0 || block_id >= MAX_BLOCKS)\n        return false;\n\n    /* Record the write in the pending buffer */\n    memcpy(ci->pending[block_id], data, BLOCK_SIZE);\n    ci->has_pending[block_id] = true;\n\n    /* Check for crash after this write */\n    if (_check_and_trigger_crash(ci, OP_WRITE))\n        return false; /* crash happened, write considered lost */\n\n    return true;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 4,
+    "total": 4,
+    "compiled": true,
+    "output": "Test 1: Crash after N writes... PASS\nTest 2: Check persisted... PASS\nTest 3: Reset... PASS\nTest 4: Crash on sync... PASS\n\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,23 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-12T14:02:32.525334",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "io_devices/performance_optimizations/question_05",
+  "input_tokens": 2028,
+  "output_tokens": 1083,
+  "llm_response": {
+    "code": "// Implementation of hybrid I/O strategy functions\n#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <sys/time.h>\n\n// Helper to get current time in microseconds\nstatic uint64_t get_time_us(void)\n{\n    struct timeval tv;\n    gettimeofday(&tv, NULL);\n    return (uint64_t)tv.tv_sec * 1000000ULL + (uint64_t)tv.tv_usec;\n}\n\nvoid hybrid_init(struct hybrid_strategy *s, int n, int n2)\n{\n    if (!s) return;\n    s->poll_threshold_us = n;\n    s->switch_threshold = n2;\n    s->total_completions = 0;\n    s->poll_completions = 0;\n    s->fast_completions = 0;\n    s->total_latency_us = 0;\n    s->total_poll_time_us = 0;\n    s->total_wait_time_us = 0;\n    s->prefer_polling = true; // start assuming polling is beneficial\n}\n\nvoid hybrid_start_io(struct hybrid_strategy *s)\n{\n    // No per\u2011operation state needed for this simple model\n    (void)s; // suppress unused warning\n}\n\nvoid hybrid_wait_completion(struct hybrid_strategy *s, void *dev_ptr)\n{\n    struct device *dev = (struct device *)dev_ptr;\n    if (!s || !dev) return;\n\n    uint64_t start = get_time_us();\n    uint64_t poll_time = 0;\n    bool used_poll = false;\n\n    // Decide initial mode based on current preference\n    if (s->prefer_polling) {\n        // busy\u2011poll until either device signals ready or poll threshold elapsed\n        while (1) {\n            if (*(dev->status_reg) == 0) break; // assume 0 means completed\n            poll_time++;\n            if (poll_time >= (uint64_t)s->poll_threshold_us) {\n                // switch to sleeping wait\n                break;\n            }\n        }\n        used_poll = true;\n    }\n\n    // If we exited polling because of timeout, fall back to sleep loop\n    if (used_poll && poll_time >= (uint64_t)s->poll_threshold_us) {\n        // simple busy\u2011wait with usleep to avoid hogging CPU completely\n        while (*(dev->status_reg) != 0) {\n            usleep(10); // 10\u202f\u00b5s granularity\n        }\n    } else if (!used_poll) {\n        // direct interrupt\u2011style wait (simulated with usleep loop)\n        while (*(dev->status_reg) != 0) {\n            usleep(10);\n        }\n    }\n\n    uint64_t end = get_time_us();\n    uint64_t waited = end - start;\n\n    // Update statistics\n    s->total_completions++;\n    s->total_wait_time_us += waited;\n    s->total_latency_us += dev->completion_time_us; // assumed known latency\n    if (used_poll) {\n        s->poll_completions++;\n        s->total_poll_time_us += poll_time;\n        if (dev->completion_time_us < s->poll_threshold_us) {\n            s->fast_completions++;\n        }\n    }\n\n    // Adjust preference: if many recent completions were fast, keep polling;\n    // otherwise switch after enough slow completions.\n    if (s->total_completions % s->switch_threshold == 0) {\n        // simple heuristic: if poll ratio > 0.5, keep polling, else disable\n        double ratio = (double)s->poll_completions / (double)s->total_completions;\n        s->prefer_polling = (ratio > 0.5);\n    }\n}\n\nint hybrid_get_poll_ratio(struct hybrid_strategy *s)\n{\n    if (!s || s->total_completions == 0) return 0;\n    return (int)((double)s->poll_completions / (double)s->total_completions * 100.0);\n}\n\nint hybrid_get_avg_latency(struct hybrid_strategy *s)\n{\n    if (!s || s->total_completions == 0) return 0;\n    return (int)(s->total_latency_us / s->total_completions);\n}\n\nint hybrid_get_cpu_efficiency(struct hybrid_strategy *s)\n{\n    if (!s || s->total_wait_time_us == 0) return 0;\n    double eff = 1.0 - ((double)s->total_poll_time_us / (double)s->total_wait_time_us);\n    return (int)(eff * 100.0);\n}\n"
+  },
+  "score": 0.6,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6,
+    "passed": 3,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1 (fast device poll ratio 100.00): PASS\nTest 2 (slow device poll ratio 100.00): FAIL (target: <=0.3)\nTest 3 (slow device latency 500.00 us): PASS\nTest 4 (slow device CPU efficiency 100.00): PASS\nTest 5 (mixed device poll ratio 100.00): FAIL (target: 0.3-0.7)\nScore: 3/5\n"
+  },
+  "error": null,
+  "prompt_length": 3867,
+  "total_tokens": 3111
+}

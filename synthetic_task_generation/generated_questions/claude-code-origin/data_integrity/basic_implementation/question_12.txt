@@ -1,0 +1,130 @@
+# Basic Implementation Question 12: Read-After-Write Verification
+**Type:** UNIT_TEST
+**Difficulty:** Medium
+**Topics:** Lost Writes, Verification
+**Language:** C
+
+**Task:**
+Implement read-after-write verification to detect lost writes.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+
+#define STATUS_OK          0
+#define STATUS_LOST_WRITE  1
+#define STATUS_FAILED      2
+
+struct storage {
+    bool (*write)(uint32_t block_id, const uint8_t *data, size_t len);
+    bool (*read)(uint32_t block_id, uint8_t *buffer, size_t *len);
+};
+
+struct raw_verifier {
+    struct storage *storage;
+    uint32_t writes;
+    uint32_t verified;
+    uint32_t lost;
+};
+
+/* Initialize verifier */
+void verifier_init(struct raw_verifier *v, struct storage *s);
+
+/* Write with verification */
+int verifier_verified_write(struct raw_verifier *v, uint32_t block_id,
+                            const uint8_t *data, size_t len);
+
+/* Get statistics */
+void verifier_get_stats(struct raw_verifier *v,
+                        uint32_t *writes, uint32_t *verified, uint32_t *lost);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define STATUS_OK          0
+#define STATUS_LOST_WRITE  1
+#define STATUS_FAILED      2
+
+static uint8_t storage_data[1024][64];
+static size_t storage_lens[1024];
+static uint32_t lost_write_block = 5;
+
+struct storage {
+    bool (*write)(uint32_t block_id, const uint8_t *data, size_t len);
+    bool (*read)(uint32_t block_id, uint8_t *buffer, size_t *len);
+};
+
+struct raw_verifier {
+    struct storage *storage;
+    uint32_t writes;
+    uint32_t verified;
+    uint32_t lost;
+};
+
+bool mock_write(uint32_t block_id, const uint8_t *data, size_t len) {
+    if (block_id != lost_write_block) {
+        memcpy(storage_data[block_id], data, len);
+        storage_lens[block_id] = len;
+    }
+    return true;  /* Reports success even for lost writes */
+}
+
+bool mock_read(uint32_t block_id, uint8_t *buffer, size_t *len) {
+    *len = storage_lens[block_id];
+    memcpy(buffer, storage_data[block_id], *len);
+    return true;
+}
+
+struct storage mock_storage = { mock_write, mock_read };
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct raw_verifier v;
+
+    verifier_init(&v, &mock_storage);
+
+    /* Test 1: Normal write succeeds */
+    uint8_t data1[] = "test data";
+    if (verifier_verified_write(&v, 1, data1, 9) == STATUS_OK) {
+        printf("Test 1 (normal write): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (normal write): FAIL\n");
+    }
+
+    /* Test 2: Lost write detected */
+    if (verifier_verified_write(&v, 5, data1, 9) == STATUS_LOST_WRITE) {
+        printf("Test 2 (lost write): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (lost write): FAIL\n");
+    }
+
+    /* Test 3: Stats reflect lost write */
+    uint32_t writes, verified, lost;
+    verifier_get_stats(&v, &writes, &verified, &lost);
+    if (lost >= 1) {
+        printf("Test 3 (stats): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (stats): FAIL\n");
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed == 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test case: 33%
+- Pass threshold: 3/3 (100%)

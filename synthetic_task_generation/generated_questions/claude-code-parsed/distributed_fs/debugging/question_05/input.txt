@@ -1,0 +1,110 @@
+# Multi-Resource Locking Issue
+
+## Background
+Distributed file systems often need to acquire multiple locks during operations. When renaming files across directories, both source and destination directories must be locked. Proper lock ordering is essential to prevent issues when multiple operations occur concurrently.
+
+## Problem Description
+The file server occasionally hangs completely. Analysis shows two threads are waiting for each other's locks during concurrent rename operations in opposite directions.
+
+## Context
+Two clients renaming files simultaneously causes one file to disappear entirely. Both operations appear to succeed.
+
+
+## Buggy Code
+```c
+ 1  #include <pthread.h>
+ 2  #include <stdint.h>
+ 3  #include <string.h>
+ 4  typedef struct {
+ 5      uint64_t inode;
+ 6      char name[256];
+ 7      pthread_mutex_t lock;
+ 8  } directory_t;
+ 9  typedef struct {
+10      directory_t *directories;
+11      int num_dirs;
+12  } fs_t;
+13  directory_t *find_directory(fs_t *fs, uint64_t inode) {
+14      for (int i = 0; i < fs->num_dirs; i++) {
+15          if (fs->directories[i].inode == inode) {
+16              return &fs->directories[i];
+17          }
+18      }
+19      return NULL;
+20  }
+21  int rename_file(fs_t *fs, uint64_t src_dir_inode, const char *src_name,
+22                  uint64_t dst_dir_inode, const char *dst_name) {
+23      directory_t *src_dir = find_directory(fs, src_dir_inode);
+24      directory_t *dst_dir = find_directory(fs, dst_dir_inode);
+25      if (!src_dir || !dst_dir) {
+26          return -1;
+27      }
+28      pthread_mutex_lock(&src_dir->lock);
+29      pthread_mutex_lock(&dst_dir->lock);
+30      pthread_mutex_unlock(&dst_dir->lock);
+31      pthread_mutex_unlock(&src_dir->lock);
+32      return 0;
+33  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Directory entry allocation race at line 23
+B) Inconsistent lock ordering at lines 21-33 - locks acquired in arbitrary order based on parameters, not consistent ordering
+C) Rename sequence number gap at line 25
+D) Atomic replace not implemented at line 30
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <pthread.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+typedef struct {
+    uint64_t inode;
+    char name[256];
+    pthread_mutex_t lock;
+} directory_t;
+
+typedef struct {
+    directory_t *directories;
+    int num_dirs;
+} fs_t;
+
+/* Helper function provided by test harness */
+directory_t *find_directory(fs_t *fs, uint64_t inode);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

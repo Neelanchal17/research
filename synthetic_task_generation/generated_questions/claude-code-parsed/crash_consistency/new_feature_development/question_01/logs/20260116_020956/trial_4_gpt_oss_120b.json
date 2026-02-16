@@ -1,0 +1,25 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-16T02:21:33.107969",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_020956",
+  "question_path": "crash_consistency/new_feature_development/question_01",
+  "input_tokens": 964,
+  "output_tokens": 1826,
+  "total_tokens": 2790,
+  "prompt_length": 3574,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stddef.h>\n#include <string.h>\n#include <stdint.h>\n\n/* Helper to compact journal entries by removing those that are not ACTIVE */\nstatic void compact_journal(JournaledFS *jfs)\n{\n    int dst = 0;\n    for (int src = 0; src < jfs->entry_count; ++src) {\n        TxnState st = jfs->entries[src].state;\n        if (st == TXN_ACTIVE) {\n            if (dst != src)\n                jfs->entries[dst] = jfs->entries[src];\n            ++dst;\n        }\n    }\n    jfs->entry_count = dst;\n}\n\nbool jfs_abort(JournaledFS *jfs, int txn_id)\n{\n    bool aborted = false;\n    for (int i = 0; i < jfs->entry_count; ++i) {\n        if (jfs->entries[i].txn_id == txn_id &&\n            jfs->entries[i].state == TXN_ACTIVE) {\n            /* Transaction was not applied; just mark aborted */\n            jfs->entries[i].state = TXN_ABORTED;\n            aborted = true;\n        }\n    }\n    if (aborted)\n        compact_journal(jfs);\n    return aborted;\n}\n\nint jfs_begin_txn(JournaledFS *jfs)\n{\n    int id = jfs->next_txn_id;\n    jfs->next_txn_id++;\n    return id;\n}\n\nbool jfs_commit(JournaledFS *jfs, int txn_id)\n{\n    bool found = false;\n    for (int i = 0; i < jfs->entry_count; ++i) {\n        if (jfs->entries[i].txn_id == txn_id &&\n            jfs->entries[i].state == TXN_ACTIVE) {\n            /* Apply the new data to disk */\n            memcpy(jfs->disk[jfs->entries[i].block_id],\n                   jfs->entries[i].new_data,\n                   BLOCK_SIZE);\n            jfs->entries[i].state = TXN_CHECKPOINTED;\n            found = true;\n        }\n    }\n    if (found)\n        compact_journal(jfs);\n    return found;\n}\n\nvoid jfs_init(JournaledFS *jfs)\n{\n    jfs->entry_count = 0;\n    jfs->next_lsn = 1;\n    jfs->next_txn_id = 1;\n    memset(jfs->disk, 0, sizeof(jfs->disk));\n    memset(jfs->entries, 0, sizeof(jfs->entries));\n}\n\nbool jfs_read_block(JournaledFS *jfs, int block_id, uint8_t *out)\n{\n    if (block_id < 0 || block_id >= MAX_BLOCKS)\n        return false;\n    memcpy(out, jfs->disk[block_id], BLOCK_SIZE);\n    return true;\n}\n\nint jfs_recover(JournaledFS *jfs)\n{\n    for (int i = 0; i < jfs->entry_count; ++i) {\n        JournalEntry *e = &jfs->entries[i];\n        if (e->state == TXN_COMMITTED) {\n            memcpy(jfs->disk[e->block_id], e->new_data, BLOCK_SIZE);\n            e->state = TXN_CHECKPOINTED;\n        } else if (e->state == TXN_ACTIVE) {\n            /* Incomplete transaction \u2013 roll back if any partial write existed */\n            memcpy(jfs->disk[e->block_id], e->old_data, BLOCK_SIZE);\n            e->state = TXN_ABORTED;\n        }\n    }\n    compact_journal(jfs);\n    return 0;\n}\n\nbool jfs_write(JournaledFS *jfs, int txn_id, int block_id, const uint8_t *data)\n{\n    if (block_id < 0 || block_id >= MAX_BLOCKS)\n        return false;\n    if (txn_id <= 0 || txn_id >= jfs->next_txn_id)\n        return false;\n    if (jfs->entry_count >= MAX_JOURNAL_ENTRIES)\n        return false;\n\n    JournalEntry *e = &jfs->entries[jfs->entry_count];\n    e->lsn = jfs->next_lsn++;\n    e->txn_id = txn_id;\n    e->block_id = block_id;\n    memcpy(e->old_data, jfs->disk[block_id], BLOCK_SIZE);\n    memcpy(e->new_data, data, BLOCK_SIZE);\n    e->state = TXN_ACTIVE;\n\n    jfs->entry_count++;\n    return true;\n}\n"
+  },
+  "score": 0.8888888888888888,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8888888888888888,
+    "passed": 8,
+    "total": 9,
+    "compiled": true,
+    "output": "Test 1: Initialize journaled filesystem... FAIL\nTest 2: Begin transaction... PASS\nTest 3: Write and commit transaction... PASS\nTest 4: Read after commit... PASS\nTest 5: Abort discards changes... PASS\nTest 6: Recovery replays committed... PASS\nTest 7: Boundary block IDs (first and last)... PASS\nTest 8: Multiple writes to same block in transaction... PASS\nTest 9: Concurrent transactions isolation... PASS\n\nScore: 8/9\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

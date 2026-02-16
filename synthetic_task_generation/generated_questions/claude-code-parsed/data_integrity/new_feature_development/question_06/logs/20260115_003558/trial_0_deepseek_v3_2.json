@@ -1,0 +1,25 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T00:45:39.414070",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_003558",
+  "question_path": "data_integrity/new_feature_development/question_06",
+  "input_tokens": 1024,
+  "output_tokens": 5862,
+  "total_tokens": 6886,
+  "prompt_length": 4015,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stddef.h>\n#include <stdbool.h>\n#include <string.h>\n#include <errno.h>\n\n/* Kernel compatibility types */\ntypedef uint8_t u8;\ntypedef uint16_t u16;\ntypedef uint32_t u32;\ntypedef uint64_t u64;\n\n#define BLOCK_HEADER_SIZE 12\n\n/* Helper functions for endian conversion */\nstatic inline u32 le32_to_cpu(u32 x) {\n#ifdef __BIG_ENDIAN__\n    return ((x & 0xff) << 24) | ((x & 0xff00) << 8) | \\\n           ((x & 0xff0000) >> 8) | ((x & 0xff000000) >> 24);\n#else\n    return x;\n#endif\n}\n\nstatic inline u32 cpu_to_le32(u32 x) {\n#ifdef __BIG_ENDIAN__\n    return ((x & 0xff) << 24) | ((x & 0xff00) << 8) | \\\n           ((x & 0xff0000) >> 8) | ((x & 0xff000000) >> 24);\n#else\n    return x;\n#endif\n}\n\n/* Simple checksum: sum of all 32-bit words in block */\nstatic u32 compute_checksum(const struct physical_block *block) {\n    const u32 *data = (const u32*)block->data;\n    u32 sum = 0;\n    \n    sum += cpu_to_le32(block->disk_id);\n    sum += cpu_to_le32(block->sector);\n    \n    /* Calculate sum of data words */\n    size_t words = (block->data_len + 3) / 4;\n    for (size_t i = 0; i < words; i++) {\n        u32 word = 0;\n        if (i * 4 < block->data_len) {\n            memcpy(&word, &data[i], \\\n                   (block->data_len - i * 4) >= 4 ? 4 : (block->data_len - i * 4));\n        }\n        sum += cpu_to_le32(word);\n    }\n    \n    return sum;\n}\n\nvoid physical_block_init(struct physical_block *block, int disk_id, int sector, \\\n                         uint8_t *data, int len) {\n    if (!block || !data || len < 0) {\n        return;\n    }\n    \n    block->disk_id = disk_id;\n    block->sector = sector;\n    \n    if (len > sizeof(block->data)) {\n        len = sizeof(block->data);\n    }\n    \n    memcpy(block->data, data, len);\n    block->data_len = len;\n    \n    /* Compute checksum */\n    block->checksum = cpu_to_le32(compute_checksum(block));\n}\n\nsize_t physical_block_serialize(const struct physical_block *block, uint8_t *buffer) {\n    if (!block || !buffer) {\n        return 0;\n    }\n    \n    /* Serialize header fields in little-endian */\n    u32 disk_id_le = cpu_to_le32(block->disk_id);\n    u32 sector_le = cpu_to_le32(block->sector);\n    u32 checksum_le = block->checksum; /* Already stored as LE */\n    \n    memcpy(buffer, &disk_id_le, 4);\n    memcpy(buffer + 4, &sector_le, 4);\n    memcpy(buffer + 8, &checksum_le, 4);\n    \n    /* Copy data */\n    size_t data_size = block->data_len;\n    if (data_size > sizeof(block->data)) {\n        data_size = sizeof(block->data);\n    }\n    memcpy(buffer + BLOCK_HEADER_SIZE, block->data, data_size);\n    \n    /* Total size is header + actual data length */\n    return BLOCK_HEADER_SIZE + data_size;\n}\n\nbool physical_block_deserialize(struct physical_block *block, const u8 *buffer, size_t len) {\n    if (!block || !buffer || len < BLOCK_HEADER_SIZE) {\n        return false;\n    }\n    \n    /* Deserialize header */\n    memcpy(&block->disk_id, buffer, 4);\n    memcpy(&block->sector, buffer + 4, 4);\n    memcpy(&block->checksum, buffer + 8, 4);\n    \n    /* Convert from little-endian */\n    block->disk_id = le32_to_cpu(block->disk_id);\n    block->sector = le32_to_cpu(block->sector);\n    /* checksum stays as stored LE for verification */\n    \n    /* Calculate available data space */\n    size_t available_data = len - BLOCK_HEADER_SIZE;\n    if (available_data > sizeof(block->data)) {\n        available_data = sizeof(block->data);\n    }\n    \n    memcpy(block->data, buffer + BLOCK_HEADER_SIZE, available_data);\n    block->data_len = available_data;\n    \n    return true;\n}\n\nbool physical_block_verify_location(const struct physical_block *block,\n                                    u32 expected_disk, u32 expected_sector) {\n    if (!block) {\n        return false;\n    }\n    \n    return (block->disk_id == expected_disk && block->sector == expected_sector);\n}\n\nbool physical_block_verify_checksum(const struct physical_block *block) {\n    if (!block) {\n        return false;\n    }\n    \n    u32 computed = compute_checksum(block);\n    u32 stored = le32_to_cpu(block->checksum);\n    \n    return computed == stored;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 4,
+    "total": 4,
+    "compiled": true,
+    "output": "Test 1 (serialize): PASS\nTest 2 (deserialize): PASS\nTest 3 (correct location): PASS\nTest 4 (misdirected write): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

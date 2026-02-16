@@ -1,0 +1,20 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-14T04:29:53.982358",
+  "model": "sglang-deepseek-v3.2",
+  "run_timestamp": "20260114_005633",
+  "question_path": "file_system_api/performance_optimizations/question_12",
+  "input_tokens": 785,
+  "output_tokens": 1251,
+  "llm_response": {
+    "code": "#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <unistd.h>\n#include <sys/stat.h>\n#include <time.h>\n#include <stdio.h>\n#include <fcntl.h>\n\n#ifndef u64\n#define u64 uint64_t\n#endif\n#ifndef s32\n#define s32 int32_t\n#endif\n#ifndef u32\n#define u32 uint32_t\n#endif\n\nvoid mb_init(struct metadata_batcher *mb) {\n    if (!mb) return;\n    mb->count = 0;\n    mb->flush_count = 0;\n    mb->update_count = 0;\n    for (int i = 0; i < MAX_PENDING; ++i) {\n        mb->updates[i].pending = false;\n        mb->updates[i].path[0] = '\\0';\n    }\n}\n\nstatic int find_or_create_slot(struct metadata_batcher *mb, const char *path, int *slot) {\n    if (!mb || !path || !slot) return -EINVAL;\n    for (int i = 0; i < mb->count; ++i) {\n        if (strcmp(mb->updates[i].path, path) == 0) {\n            *slot = i;\n            return 0;  /* found */\n        }\n    }\n    if (mb->count >= MAX_PENDING) {\n        /* full, trigger flush */\n        mb_flush(mb);\n        if (mb->count >= MAX_PENDING) return -ENOSPC;\n    }\n    *slot = mb->count;\n    strncpy(mb->updates[*slot].path, path, 255);\n    mb->updates[*slot].path[255] = '\\0';\n    mb->updates[*slot].pending = true;\n    mb->updates[*slot].mtime = 0;\n    mb->updates[*slot].atime = 0;\n    mb->updates[*slot].mode = -1;\n    mb->count++;\n    return 1;  /* created new */\n}\n\nint mb_update_time(struct metadata_batcher *mb, char *path, u64 time) {\n    if (!mb || !path) return -EINVAL;\n    int slot;\n    int ret = find_or_create_slot(mb, path, &slot);\n    if (ret < 0) return ret;\n    mb->updates[slot].mtime = time;\n    mb->update_count++;\n    return 0;\n}\n\nint mb_update_mode(struct metadata_batcher *mb, const char *path, s32 mode) {\n    if (!mb || !path) return -EINVAL;\n    if (mode < 0 && mode != -1) return -EINVAL;\n    int slot;\n    int ret = find_or_create_slot(mb, path, &slot);\n    if (ret < 0) return ret;\n    mb->updates[slot].mode = mode;\n    mb->update_count++;\n    return 0;\n}\n\nstatic int apply_update(struct metadata_update *up) {\n    if (!up || !up->pending) return 0;\n    int syscall_count = 0;\n    struct stat st;\n    if (stat(up->path, &st) != 0) return -1;\n    int fd = open(up->path, O_RDWR);\n    if (fd < 0) return -1;\n    /* mode update if needed */\n    if (up->mode != -1 && (st.st_mode & 07777) != (up->mode & 07777)) {\n        if (fchmod(fd, up->mode & 07777) == 0) syscall_count++;\n    }\n    /* time update if needed */\n    if (up->mtime != 0) {\n        struct timespec ts[2];\n        ts[0].tv_sec = st.st_atime;\n        ts[0].tv_nsec = 0;\n        ts[1].tv_sec = up->mtime;\n        ts[1].tv_nsec = 0;\n        if (futimens(fd, ts) == 0) syscall_count++;\n    }\n    close(fd);\n    return syscall_count;\n}\n\nint mb_flush(struct metadata_batcher *mb) {\n    if (!mb) return -EINVAL;\n    int total_syscalls = 0;\n    for (int i = 0; i < mb->count; ++i) {\n        if (mb->updates[i].pending) {\n            int n = apply_update(&mb->updates[i]);\n            if (n > 0) total_syscalls += n;\n            mb->updates[i].pending = false;\n        }\n    }\n    mb->count = 0;\n    mb->flush_count++;\n    return total_syscalls;\n}\n\nu32 mb_get_pending(struct metadata_batcher *mb) {\n    if (!mb) return 0;\n    return mb->count;\n}\n\nu32 mb_get_flush_count(struct metadata_batcher *mb) {\n    if (!mb) return 0;\n    return mb->flush_count;\n}\n"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0
+  },
+  "error": null,
+  "prompt_length": 3068,
+  "total_tokens": 2036
+}

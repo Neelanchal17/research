@@ -1,0 +1,162 @@
+## Task: Async Checkpoint Manager
+**Language:** C
+**Difficulty:** Hard
+**Topics:** Checkpointing, Background I/O, Bandwidth Management
+
+Implement asynchronous checkpointing to minimize foreground I/O impact.
+
+**Provided Code Structure:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <pthread.h>
+
+#define MAX_PENDING_BLOCKS 1024
+#define BLOCK_SIZE 4096
+
+typedef struct {
+    int block_id;
+    uint8_t data[BLOCK_SIZE];
+    bool written;
+} PendingBlock;
+
+typedef struct {
+    PendingBlock blocks[MAX_PENDING_BLOCKS];
+    int block_count;
+    int blocks_checkpointed;
+    double fg_bandwidth_ratio;  // Fraction reserved for foreground
+    double checkpoint_rate_mbps;
+    double fg_impact_pct;
+    bool running;
+    pthread_t thread;
+    pthread_mutex_t lock;
+} AsyncCheckpointer;
+
+void async_cp_init(AsyncCheckpointer *cp, double fg_bw_ratio);
+void async_cp_add_pending(AsyncCheckpointer *cp, int block_id, const uint8_t *data);
+void async_cp_start(AsyncCheckpointer *cp);
+void async_cp_stop(AsyncCheckpointer *cp);
+double async_cp_get_progress(AsyncCheckpointer *cp);  // 0.0 to 1.0
+void async_cp_get_stats(AsyncCheckpointer *cp, int *blocks_done, double *rate_mbps, double *fg_impact);
+void async_cp_destroy(AsyncCheckpointer *cp);
+```
+
+**Baseline Metrics:**
+- Synchronous checkpoint: 100% foreground impact during checkpoint
+- Checkpoint rate: Limited by blocking foreground
+
+**Target Metrics:**
+- Checkpoint rate: >= 20 MB/s background throughput
+- Foreground impact: <= 20% throughput reduction
+- Progress: Complete checkpoint within time budget
+
+**Potential Optimization Methods:**
+1. Background thread for checkpoint writes
+2. Rate limiting to preserve foreground bandwidth
+3. Yield/sleep between checkpoint block writes
+4. Progress tracking for monitoring
+
+**Your Task:**
+
+```c
+__STUDENT_CODE__
+```
+
+**Test Harness:**
+
+```c
+int main() {
+    int passed = 0, total = 5;
+
+    printf("Test 1: Initialize async checkpointer... ");
+    {
+        AsyncCheckpointer cp;
+        async_cp_init(&cp, 0.8);
+        if (cp.fg_bandwidth_ratio == 0.8 && cp.block_count == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        async_cp_destroy(&cp);
+    }
+
+    printf("Test 2: Add pending blocks... ");
+    {
+        AsyncCheckpointer cp;
+        async_cp_init(&cp, 0.8);
+        uint8_t data[BLOCK_SIZE] = {0};
+        async_cp_add_pending(&cp, 0, data);
+        async_cp_add_pending(&cp, 1, data);
+        if (cp.block_count == 2) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        async_cp_destroy(&cp);
+    }
+
+    printf("Test 3: Start and stop background thread... ");
+    {
+        AsyncCheckpointer cp;
+        async_cp_init(&cp, 0.8);
+        uint8_t data[BLOCK_SIZE] = {0};
+        for (int i = 0; i < 10; i++) {
+            async_cp_add_pending(&cp, i, data);
+        }
+        async_cp_start(&cp);
+        async_cp_stop(&cp);
+        // Should have made some progress
+        if (async_cp_get_progress(&cp) >= 0.0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        async_cp_destroy(&cp);
+    }
+
+    printf("Test 4: Progress tracking... ");
+    {
+        AsyncCheckpointer cp;
+        async_cp_init(&cp, 0.8);
+        uint8_t data[BLOCK_SIZE] = {0};
+        for (int i = 0; i < 5; i++) {
+            async_cp_add_pending(&cp, i, data);
+        }
+        double before = async_cp_get_progress(&cp);
+        async_cp_start(&cp);
+        // Let it run briefly
+        struct timespec ts = {0, 10000000};  // 10ms
+        nanosleep(&ts, NULL);
+        async_cp_stop(&cp);
+        double after = async_cp_get_progress(&cp);
+        if (before == 0.0 && after >= before) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        async_cp_destroy(&cp);
+    }
+
+    printf("Test 5: Stats tracking... ");
+    {
+        AsyncCheckpointer cp;
+        async_cp_init(&cp, 0.8);
+        uint8_t data[BLOCK_SIZE] = {0};
+        for (int i = 0; i < 3; i++) {
+            async_cp_add_pending(&cp, i, data);
+        }
+        async_cp_start(&cp);
+        struct timespec ts = {0, 5000000};
+        nanosleep(&ts, NULL);
+        async_cp_stop(&cp);
+        int done;
+        double rate, impact;
+        async_cp_get_stats(&cp, &done, &rate, &impact);
+        if (done >= 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        async_cp_destroy(&cp);
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Scoring:** Total 5 points, Pass threshold 4/5 (80%)

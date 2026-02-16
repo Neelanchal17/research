@@ -1,0 +1,152 @@
+# Performance Optimization Question 1: RAID-5 Write Optimization
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** RAID, RAID-5, Write Performance, Read-Modify-Write
+**Language:** C
+
+**Performance Metric:** Write amplification factor (disk writes per logical write)
+**Measurement Method:** Track total_disk_writes / logical_writes
+**Baseline:** 4.0 (naive full-stripe read-modify-write)
+**Target:** less than 2.5 using small-write optimization
+
+**Potential Optimization Methods:**
+- Read-Modify-Write (RMW) for small updates: read old data + old parity, XOR with new data
+- Reconstruct-Write for large updates: read remaining data, compute new parity
+- Coalescing writes to same stripe
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define NUM_DATA_DISKS 4
+#define BLOCK_SIZE 64
+
+struct raid5_stripe {
+    uint8_t data[NUM_DATA_DISKS][BLOCK_SIZE];
+    uint8_t parity[BLOCK_SIZE];
+};
+
+struct raid5_optimizer {
+    int total_disk_reads;
+    int total_disk_writes;
+    int logical_writes;
+};
+
+void optimizer_init(struct raid5_optimizer *opt);
+int write_stripe_optimized(struct raid5_optimizer *opt, struct raid5_stripe *stripe, int disk_num, uint8_t *new_data);
+double optimizer_get_write_amplification(struct raid5_optimizer *opt);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define NUM_DATA_DISKS 4
+#define BLOCK_SIZE 64
+
+struct raid5_stripe {
+    uint8_t data[NUM_DATA_DISKS][BLOCK_SIZE];
+    uint8_t parity[BLOCK_SIZE];
+};
+
+struct raid5_optimizer {
+    int total_disk_reads;
+    int total_disk_writes;
+    int logical_writes;
+};
+
+__STUDENT_CODE__
+
+void compute_expected_parity(struct raid5_stripe *stripe, uint8_t *expected) {
+    memset(expected, 0, BLOCK_SIZE);
+    for (int i = 0; i < NUM_DATA_DISKS; i++) {
+        for (int j = 0; j < BLOCK_SIZE; j++) {
+            expected[j] ^= stripe->data[i][j];
+        }
+    }
+}
+
+int main() {
+    struct raid5_optimizer opt;
+    struct raid5_stripe stripe;
+    int passed = 0;
+
+    for (int d = 0; d < NUM_DATA_DISKS; d++) {
+        for (int i = 0; i < BLOCK_SIZE; i++) {
+            stripe.data[d][i] = d * 16 + i;
+        }
+    }
+    compute_expected_parity(&stripe, stripe.parity);
+
+    optimizer_init(&opt);
+    uint8_t new_data[BLOCK_SIZE];
+    for (int i = 0; i < 100; i++) {
+        memset(new_data, i, BLOCK_SIZE);
+        write_stripe_optimized(&opt, &stripe, i % NUM_DATA_DISKS, new_data);
+    }
+
+    double wa = optimizer_get_write_amplification(&opt);
+    if (wa <= 2.5) {
+        printf("Test 1 (write amplification %.2f): PASS\n", wa);
+        passed++;
+    } else {
+        printf("Test 1 (write amplification %.2f): FAIL\n", wa);
+    }
+
+    uint8_t expected_parity[BLOCK_SIZE];
+    compute_expected_parity(&stripe, expected_parity);
+    if (memcmp(stripe.parity, expected_parity, BLOCK_SIZE) == 0) {
+        printf("Test 2 (parity correctness): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (parity correctness): FAIL\n");
+    }
+
+    if (opt.total_disk_reads < opt.logical_writes * (NUM_DATA_DISKS - 1)) {
+        printf("Test 3 (read reduction): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (read reduction): FAIL\n");
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed >= 2 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void optimizer_init(struct raid5_optimizer *opt) {
+    opt->total_disk_reads = 0;
+    opt->total_disk_writes = 0;
+    opt->logical_writes = 0;
+}
+
+int write_stripe_optimized(struct raid5_optimizer *opt,
+                           struct raid5_stripe *stripe,
+                           int disk_num, uint8_t *new_data) {
+    opt->logical_writes++;
+    opt->total_disk_reads += 2;
+    for (int i = 0; i < BLOCK_SIZE; i++) {
+        stripe->parity[i] ^= stripe->data[disk_num][i];
+        stripe->parity[i] ^= new_data[i];
+    }
+    memcpy(stripe->data[disk_num], new_data, BLOCK_SIZE);
+    opt->total_disk_writes += 2;
+    return 0;
+}
+
+double optimizer_get_write_amplification(struct raid5_optimizer *opt) {
+    if (opt->logical_writes == 0) return 0.0;
+    return (double)opt->total_disk_writes / opt->logical_writes;
+}
+```
+
+**Scoring:**
+- Each test: 33%
+- Pass threshold: 2/3 tests (67%)

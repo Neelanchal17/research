@@ -1,0 +1,41 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-14T12:07:42.689021",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "data_integrity/performance_optimizations/question_03",
+  "input_tokens": 893,
+  "output_tokens": 823,
+  "total_tokens": 1716,
+  "prompt_length": 3644,
+  "llm_response": {
+    "code": "/* Kernel-compatible checksum cache design */\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define CACHE_BITS 14  /* 16K entries */\n\nstruct checksum_cache_entry {\n    struct hlist_node node;\n    struct rcu_head rcu;\n    sector_t sector;\n    u32 checksum;\n    unsigned long verified_jiffies;\n};\n\nstruct checksum_cache {\n    struct hlist_head table[1 << CACHE_BITS];\n    spinlock_t lock;\n    atomic_t entries;\n    int max_entries;\n    unsigned long ttl_jiffies;  /* 60 seconds default */\n};\n\nstatic struct checksum_cache_entry *cache_lookup(\n    struct checksum_cache *cache, sector_t sector)\n{\n    struct checksum_cache_entry *entry;\n    u32 hash = hash_64(sector, CACHE_BITS);\n\n    rcu_read_lock();\n    hlist_for_each_entry_rcu(entry, &cache->table[hash], node) {\n        if (entry->sector == sector) {\n            if (time_before(jiffies, entry->verified_jiffies + cache->ttl_jiffies)) {\n                rcu_read_unlock();\n                return entry;  /* Cache hit */\n            }\n        }\n    }\n    rcu_read_unlock();\n    return NULL;  /* Cache miss */\n}\n\nstatic void cache_invalidate(struct checksum_cache *cache, sector_t sector)\n{\n    /* Called on write to invalidate stale entry */\n    struct checksum_cache_entry *entry;\n    u32 hash = hash_64(sector, CACHE_BITS);\n\n    spin_lock(&cache->lock);\n    hlist_for_each_entry_rcu(entry, &cache->table[hash], node) {\n        if (entry->sector == sector) {\n            hlist_del_rcu(&entry->node);\n            call_rcu(&entry->rcu, cache_entry_free_rcu);\n            atomic_dec(&cache->entries);\n            break;\n        }\n    }\n    spin_unlock(&cache->lock);\n}\n\nstatic void cache_add(struct checksum_cache *cache, sector_t sector, u32 checksum)\n{\n    struct checksum_cache_entry *entry = kmalloc(sizeof(*entry), GFP_KERNEL);\n    if (!entry) {\n        return;\n    }\n\n    entry->sector = sector;\n    entry->checksum = checksum;\n    entry->verified_jiffies = jiffies;\n\n    u32 hash = hash_64(sector, CACHE_BITS);\n\n    spin_lock(&cache->lock);\n    if (atomic_read(&cache->entries) >= cache->max_entries) {\n        /* Simple eviction: remove first entry in hash bucket */\n        struct hlist_head *head = &cache->table[hash];\n        if (!hlist_empty(head)) {\n            struct checksum_cache_entry *old_entry = hlist_entry(head->first, struct checksum_cache_entry, node);\n            hlist_del_rcu(&old_entry->node);\n            call_rcu(&old_entry->rcu, cache_entry_free_rcu);\n            atomic_dec(&cache->entries);\n        }\n    }\n\n    hlist_add_head_rcu(&entry->node, &cache->table[hash]);\n    atomic_inc(&cache->entries);\n    spin_unlock(&cache->lock);\n}\n\nstatic void cache_entry_free_rcu(struct rcu_head *rcu)\n{\n    struct checksum_cache_entry *entry = container_of(rcu, struct checksum_cache_entry, rcu);\n    kfree(entry);\n}"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "cache_design_covered": true,
+    "invalidation_covered": true,
+    "performance_covered": false,
+    "cache_keywords_found": [
+      "cache",
+      "ttl",
+      "max_entries",
+      "hit",
+      "miss",
+      "lookup",
+      "hash"
+    ],
+    "invalidation_keywords_found": [
+      "invalidat",
+      "write",
+      "stale",
+      "evict",
+      "remove"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

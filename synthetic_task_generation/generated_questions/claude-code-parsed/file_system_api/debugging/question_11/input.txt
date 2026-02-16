@@ -1,0 +1,114 @@
+# Debugging Question 11: Block Allocation Validation Issue (Linux VFS Compatible)
+
+## Background
+The Linux kernel uses bitmap-based block allocation in many filesystems. Ext4's block allocator in `fs/ext4/mballoc.c` uses `ext4_mb_mark_used()` to set bits. The kernel validates block numbers before accessing bitmaps to prevent buffer overflows. Block allocation must check bounds and verify the block isn't already allocated. The `test_and_set_bit()` atomic operation in `include/asm-generic/bitops.h` is the safe way to allocate. Reference counts must never exceed the maximum value.
+
+## Linux Source Files Reference
+- `fs/ext4/mballoc.c` - Block allocation (ext4_mb_mark_used)
+- `include/asm-generic/bitops.h` - test_and_set_bit, test_and_clear_bit
+- `fs/ext4/balloc.c` - Block bitmap operations
+- `lib/bitmap.c` - Bitmap manipulation functions
+
+## Context
+A recursive directory delete function sometimes fails to remove all files, leaving behind orphaned entries. Manual inspection shows the files should have been deleted.
+
+
+## Buggy Code
+
+```c
+ 1  #include <stdint.h>
+ 2  #include <stdbool.h>
+ 3  #include <string.h>
+ 4
+ 5  #define NUM_BLOCKS 1024
+ 6
+ 7  struct block_alloc {
+ 8      uint8_t bitmap[NUM_BLOCKS / 8];
+ 9      int free_count;
+10  };
+11
+12  void alloc_init(block_alloc_t *a) {
+13      memset(a->bitmap, 0, sizeof(a->bitmap));
+14      a->free_count = NUM_BLOCKS;
+15  }
+16
+17  int alloc_block(block_alloc_t *a) {
+18      for (int i = 0; i < NUM_BLOCKS; i++) {
+19          int byte = i / 8;
+20          int bit = i % 8;
+21          if ((a->bitmap[byte] & (1 << bit)) == 0) {
+22              a->bitmap[byte] |= (1 << bit);
+23              a->free_count--;
+24              return i;
+25          }
+26      }
+27      return -1;
+28  }
+29
+30  void free_block(block_alloc_t *a, int block) {
+31      int byte = block / 8;
+32      int bit = block % 8;
+33      a->bitmap[byte] &= ~(1 << bit);
+34      a->free_count++;
+35  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Stack overflow from deep recursion at line 18
+B) Missing bounds validation at lines 30-35 in free_block() - no check for valid block number
+C) Permission check too strict at line 21
+D) Symlink handling error at line 22
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define NUM_BLOCKS 1024
+
+typedef struct block_alloc {
+    uint8_t bitmap[NUM_BLOCKS / 8];
+    int free_count;
+} block_alloc_t;
+
+/**
+ * Initializes the block allocator with all blocks marked as free.
+ * @param a Pointer to the block allocator structure (must not be NULL)
+ */
+void alloc_init(block_alloc_t *a);
+
+/**
+ * Allocates a free block and marks it as used in the bitmap.
+ * @param a Pointer to the block allocator structure (must not be NULL)
+ * @return Block number (0 to NUM_BLOCKS-1) on success, -1 if no free blocks available
+ */
+int alloc_block(block_alloc_t *a);
+
+/**
+ * Frees a previously allocated block, marking it as available.
+ * @param a Pointer to the block allocator structure (must not be NULL)
+ * @param block Block number to free (must be >= 0 and < NUM_BLOCKS)
+ */
+void free_block(block_alloc_t *a, int block);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

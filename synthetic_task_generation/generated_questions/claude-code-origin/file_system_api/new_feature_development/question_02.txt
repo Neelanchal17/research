@@ -1,0 +1,193 @@
+# New Feature Development Question 2: Extended Attributes (xattr) Support
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Medium
+**Topics:** File System API, Extended Attributes, Metadata
+**Language:** C
+
+**Task:**
+Implement extended attribute support for files, allowing arbitrary key-value
+metadata storage.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_XATTR_NAME 256
+#define MAX_XATTR_VALUE 4096
+#define MAX_XATTRS 64
+#define MAX_FILES 100
+
+typedef struct {
+    char name[MAX_XATTR_NAME];
+    uint8_t value[MAX_XATTR_VALUE];
+    size_t value_len;
+    bool in_use;
+} xattr_entry_t;
+
+typedef struct {
+    int inode;
+    xattr_entry_t attrs[MAX_XATTRS];
+    int count;
+} file_xattrs_t;
+
+typedef struct {
+    file_xattrs_t files[MAX_FILES];
+    int file_count;
+} xattr_system_t;
+
+/* Initialize xattr system */
+void xattr_init(xattr_system_t *xs);
+
+/* Set extended attribute. Creates or updates.
+ * Returns 0 on success, -1 on error.
+ */
+int xattr_set(xattr_system_t *xs, int inode, const char *name,
+              const void *value, size_t size);
+
+/* Get extended attribute value.
+ * Returns size of value, -1 if not found.
+ */
+ssize_t xattr_get(xattr_system_t *xs, int inode, const char *name,
+                  void *value, size_t size);
+
+/* Remove extended attribute.
+ * Returns 0 on success, -1 if not found.
+ */
+int xattr_remove(xattr_system_t *xs, int inode, const char *name);
+
+/* List all attribute names for a file.
+ * Returns total length needed, fills buffer with null-separated names.
+ */
+ssize_t xattr_list(xattr_system_t *xs, int inode, char *list, size_t size);
+
+/* Get count of attributes on file */
+int xattr_count(xattr_system_t *xs, int inode);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+#define MAX_XATTR_NAME 256
+#define MAX_XATTR_VALUE 4096
+#define MAX_XATTRS 64
+#define MAX_FILES 100
+
+typedef struct {
+    char name[MAX_XATTR_NAME];
+    uint8_t value[MAX_XATTR_VALUE];
+    size_t value_len;
+    bool in_use;
+} xattr_entry_t;
+
+typedef struct {
+    int inode;
+    xattr_entry_t attrs[MAX_XATTRS];
+    int count;
+} file_xattrs_t;
+
+typedef struct {
+    file_xattrs_t files[MAX_FILES];
+    int file_count;
+} xattr_system_t;
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    xattr_system_t xs;
+    char buf[256];
+
+    /* Test 1: Set and get xattr */
+    xattr_init(&xs);
+    int ret = xattr_set(&xs, 100, "user.comment", "test value", 10);
+    ssize_t len = xattr_get(&xs, 100, "user.comment", buf, sizeof(buf));
+    if (ret == 0 && len == 10 && memcmp(buf, "test value", 10) == 0) {
+        printf("Test 1 (set/get xattr): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (set/get xattr): FAIL\n");
+    }
+
+    /* Test 2: Update existing xattr */
+    xattr_set(&xs, 100, "user.comment", "new value", 9);
+    len = xattr_get(&xs, 100, "user.comment", buf, sizeof(buf));
+    if (len == 9 && memcmp(buf, "new value", 9) == 0) {
+        printf("Test 2 (update xattr): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (update xattr): FAIL\n");
+    }
+
+    /* Test 3: Multiple xattrs */
+    xattr_set(&xs, 100, "user.author", "john", 4);
+    xattr_set(&xs, 100, "user.date", "2024-01-01", 10);
+    if (xattr_count(&xs, 100) == 3) {
+        printf("Test 3 (multiple xattrs): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (multiple xattrs): FAIL (count=%d)\n", xattr_count(&xs, 100));
+    }
+
+    /* Test 4: Remove xattr */
+    ret = xattr_remove(&xs, 100, "user.author");
+    len = xattr_get(&xs, 100, "user.author", buf, sizeof(buf));
+    if (ret == 0 && len == -1 && xattr_count(&xs, 100) == 2) {
+        printf("Test 4 (remove xattr): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (remove xattr): FAIL\n");
+    }
+
+    /* Test 5: List xattrs */
+    char list_buf[1024];
+    ssize_t list_len = xattr_list(&xs, 100, list_buf, sizeof(list_buf));
+    if (list_len > 0) {
+        printf("Test 5 (list xattrs): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (list xattrs): FAIL\n");
+    }
+
+    /* Test 6: Non-existent xattr */
+    len = xattr_get(&xs, 100, "user.nonexistent", buf, sizeof(buf));
+    if (len == -1) {
+        printf("Test 6 (non-existent): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (non-existent): FAIL\n");
+    }
+
+    /* Test 7: Different files */
+    xattr_set(&xs, 200, "user.type", "image", 5);
+    len = xattr_get(&xs, 200, "user.type", buf, sizeof(buf));
+    ssize_t other = xattr_get(&xs, 100, "user.type", buf, sizeof(buf));
+    if (len == 5 && other == -1) {
+        printf("Test 7 (different files): PASS\n");
+        passed++;
+    } else {
+        printf("Test 7 (different files): FAIL\n");
+    }
+
+    printf("Score: %d/7\n", passed);
+    return passed == 7 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 7, "passed": result.passed, "total": 7}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 7 points
+- Pass threshold: 7/7 (100%)

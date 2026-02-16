@@ -1,0 +1,35 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-17T05:54:04.085621",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260117_043434",
+  "question_path": "file_system_api/basic_implementation/question_09",
+  "input_tokens": 1057,
+  "output_tokens": 2165,
+  "total_tokens": 3222,
+  "prompt_length": 3945,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define S_IFMT   0170000\n#define S_IFREG  0100000\n#define S_IFDIR  0040000\n#define S_IFLNK  0120000\n\n#define S_IRWXU 00700\n#define S_IRUSR 00400\n#define S_IWUSR 00200\n#define S_IXUSR 00100\n\n#define S_IRWXG 00070\n#define S_IRGRP 00040\n#define S_IWGRP 00020\n#define S_IXGRP 00010\n\n#define S_IRWXO 00007\n#define S_IROTH 00004\n#define S_IWOTH 00002\n#define S_IXOTH 00001\n\nvoid mode_to_string(uint32_t mode, char *str) {\n    // Initialize the string\n    str[0] = '?';\n    str[1] = (mode & S_IRUSR) ? 'r' : '-';\n    str[2] = (mode & S_IWUSR) ? 'w' : '-';\n    str[3] = (mode & S_IXUSR) ? 'x' : '-';\n    str[4] = (mode & S_IRGRP) ? 'r' : '-';\n    str[5] = (mode & S_IWGRP) ? 'w' : '-';\n    str[6] = (mode & S_IXGRP) ? 'x' : '-';\n    str[7] = (mode & S_IROTH) ? 'r' : '-';\n    str[8] = (mode & S_IWOTH) ? 'w' : '-';\n    str[9] = (mode & S_IXOTH) ? 'x' : '-';\n    str[10] = '\\0';\n    \n    // Set file type\n    switch (mode & S_IFMT) {\n        case S_IFREG:  str[0] = '-'; break;\n        case S_IFDIR:  str[0] = 'd'; break;\n        case S_IFLNK:  str[0] = 'l'; break;\n        default:       str[0] = '?'; break;\n    }\n}\n\nint string_to_mode(const char *str) {\n    if (!str || strlen(str) != 10)\n        return -EINVAL;\n    \n    uint32_t mode = 0;\n    \n    // Parse file type\n    switch (str[0]) {\n        case '-': mode |= S_IFREG; break;\n        case 'd': mode |= S_IFDIR; break;\n        case 'l': mode |= S_IFLNK; break;\n        default:  return -EINVAL;\n    }\n    \n    // Parse owner permissions\n    if (str[1] == 'r') mode |= S_IRUSR;\n    else if (str[1] != '-') return -EINVAL;\n    \n    if (str[2] == 'w') mode |= S_IWUSR;\n    else if (str[2] != '-') return -EINVAL;\n    \n    if (str[3] == 'x') mode |= S_IXUSR;\n    else if (str[3] != '-') return -EINVAL;\n    \n    // Parse group permissions\n    if (str[4] == 'r') mode |= S_IRGRP;\n    else if (str[4] != '-') return -EINVAL;\n    \n    if (str[5] == 'w') mode |= S_IWGRP;\n    else if (str[5] != '-') return -EINVAL;\n    \n    if (str[6] == 'x') mode |= S_IXGRP;\n    else if (str[6] != '-') return -EINVAL;\n    \n    // Parse other permissions\n    if (str[7] == 'r') mode |= S_IROTH;\n    else if (str[7] != '-') return -EINVAL;\n    \n    if (str[8] == 'w') mode |= S_IWOTH;\n    else if (str[8] != '-') return -EINVAL;\n    \n    if (str[9] == 'x') mode |= S_IXOTH;\n    else if (str[9] != '-') return -EINVAL;\n    \n    return mode;\n}\n\nint octal_to_mode(const char *str) {\n    if (!str)\n        return -EINVAL;\n    \n    size_t len = strlen(str);\n    if (len < 3 || len > 4)\n        return -EINVAL;\n    \n    // Check for valid octal digits\n    for (size_t i = 0; i < len; i++) {\n        if (str[i] < '0' || str[i] > '7')\n            return -EINVAL;\n    }\n    \n    // Convert octal string to integer\n    char *endptr;\n    long val = strtol(str, &endptr, 8);\n    \n    // Check if entire string was converted\n    if (*endptr != '\\0')\n        return -EINVAL;\n    \n    // Check range\n    if (val < 0 || val > 0777)\n        return -EINVAL;\n    \n    return (int)val;\n}\n\nvoid mode_to_octal(uint32_t mode, char *str, size_t size) {\n    if (size < 1) return;\n    \n    // Extract only the permission bits (lower 9 bits)\n    uint32_t perm = mode & 0777;\n    \n    // Format as octal string\n    snprintf(str, size, \"%o\", perm);\n}\n\nuint32_t apply_chmod(uint32_t mode, const char *mod) {\n    if (!mod)\n        return mode;\n    \n    uint32_t new_mode = mode;\n    \n    // Parse the modification string\n    char who[4] = {0};  // u, g, o, a\n    char op;\n    char perm[4] = {0}; // r, w, x\n    \n    // Simple parser for format like \"u+x\", \"go-w\", \"a=r\"\n    int who_idx = 0;\n    int perm_idx = 0;\n    int state = 0; // 0: who, 1: op, 2: perm\n    \n    for (int i = 0; mod[i] != '\\0'; i++) {\n        char c = mod[i];\n        \n        if (state == 0) {\n            if (c == '+' || c == '-' || c == '=') {\n                op = c;\n                state = 2;\n                continue;\n            }\n            \n            if (who_idx < 3) {\n                who[who_idx++] = c;\n            }\n        } else if (state == 2) {\n            if (perm_idx < 3) {\n                perm[perm_idx++] = c;\n            }\n        }\n    }\n    \n    // Build mask based on who\n    uint32_t mask = 0;\n    for (int i = 0; i < who_idx; i++) {\n        switch (who[i]) {\n            case 'u': mask |= S_IRWXU; break;\n            case 'g': mask |= S_IRWXG; break;\n            case 'o': mask |= S_IRWXO; break;\n            case 'a': mask |= (S_IRWXU | S_IRWXG | S_IRWXO); break;\n        }\n    }\n    \n    // Build permission bits\n    uint32_t perm_bits = 0;\n    for (int i = 0; i < perm_idx; i++) {\n        switch (perm[i]) {\n            case 'r': \n                if (mask & S_IRWXU) perm_bits |= S_IRUSR;\n                if (mask & S_IRWXG) perm_bits |= S_IRGRP;\n                if (mask & S_IRWXO) perm_bits |= S_IROTH;\n                break;\n            case 'w': \n                if (mask & S_IRWXU) perm_bits |= S_IWUSR;\n                if (mask & S_IRWXG) perm_bits |= S_IWGRP;\n                if (mask & S_IRWXO) perm_bits |= S_IWOTH;\n                break;\n            case 'x': \n                if (mask & S_IRWXU) perm_bits |= S_IXUSR;\n                if (mask & S_IRWXG) perm_bits |= S_IXGRP;\n                if (mask & S_IRWXO) perm_bits |= S_IXOTH;\n                break;\n        }\n    }\n    \n    // Apply operation\n    switch (op) {\n        case '+':\n            new_mode |= perm_bits;\n            break;\n        case '-':\n            new_mode &= ~perm_bits;\n            break;\n        case '=':\n            // Clear bits for specified users, then set new permissions\n            new_mode &= ~mask;\n            new_mode |= perm_bits;\n            break;\n    }\n    \n    return new_mode;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "tests_passed": 7,
+    "tests_total": 7,
+    "passed_tests": [
+      "mode to string file",
+      "mode to string dir",
+      "string to mode",
+      "octal to mode",
+      "mode to octal",
+      "chmod u+x",
+      "chmod go-rwx"
+    ],
+    "failed_tests": [],
+    "output": "Test 1 (mode to string file): PASS\nTest 2 (mode to string dir): PASS\nTest 3 (string to mode): PASS\nTest 4 (octal to mode): PASS\nTest 5 (mode to octal): PASS\nTest 6 (chmod u+x): PASS\nTest 7 (chmod go-rwx): PASS\nScore: 7/7\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

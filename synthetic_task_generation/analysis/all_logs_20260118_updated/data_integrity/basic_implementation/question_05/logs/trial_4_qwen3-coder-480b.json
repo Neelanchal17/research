@@ -1,0 +1,49 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-15T01:35:25.270491",
+  "model": "qwen3-coder-480b",
+  "question_path": "data_integrity/basic_implementation/question_05",
+  "input_tokens": 1493,
+  "output_tokens": 2266,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Simulated kernel-compatible structures */\nstruct kobject {\n    char name[64];\n    struct kobject *parent;\n};\n\nstruct kobj_attribute {\n    char *name;\n    ssize_t (*show)(struct kobject *kobj, struct kobj_attribute *attr, char *buf);\n};\n\nstruct attribute {\n    char *name;\n};\n\nstruct attribute_group {\n    struct attribute **attrs;\n};\n\n/* Pre-declared structs from test harness */\nstruct integrity_stats {\n    int64_t total_blocks_verified;\n    int64_t corruptions_detected;\n    int64_t corruptions_repaired;\n    int64_t lses_detected;\n    unsigned long last_scrub_jiffies;\n    int scrub_progress_percent;\n    int health_score;  /* 0-100 */\n};\n\nstruct integrity_dashboard {\n    struct kobject kobj;\n    struct integrity_stats stats;\n    void *devices;  // Simulated list_head\n    int lock;       // Simulated spinlock_t\n};\n\n/* Helper functions for atomic operations */\nint64_t atomic64_read(int64_t *v) {\n    return *v;\n}\n\nvoid atomic64_set(int64_t *v, int64_t i) {\n    *v = i;\n}\n\n/* Time constants */\n#define HZ 1000\n#define jiffies (unsigned long)0\n\nbool time_before(unsigned long a, unsigned long b) {\n    return (a < b);\n}\n\nint max(int a, int b) {\n    return (a > b) ? a : b;\n}\n\nint min(int a, int b) {\n    return (a < b) ? a : b;\n}\n\n/* Sysfs attribute for health score */\nstatic ssize_t health_score_show(struct kobject *kobj,\n                                  struct kobj_attribute *attr,\n                                  char *buf)\n{\n    struct integrity_dashboard *dash =\n        (struct integrity_dashboard *)kobj;  // Simplified container_of\n    return sprintf(buf, \"%d\\n\", dash->stats.health_score);\n}\n\n/* Sysfs attribute for corruption count */\nstatic ssize_t corruptions_show(struct kobject *kobj,\n                                 struct kobj_attribute *attr,\n                                 char *buf)\n{\n    struct integrity_dashboard *dash =\n        (struct integrity_dashboard *)kobj;  // Simplified container_of\n    return sprintf(buf, \"%lld\\n\",\n                   atomic64_read(&dash->stats.corruptions_detected));\n}\n\n/* Sysfs attribute for overview */\nstatic ssize_t overview_show(struct kobject *kobj,\n                              struct kobj_attribute *attr,\n                              char *buf)\n{\n    struct integrity_dashboard *dash =\n        (struct integrity_dashboard *)kobj;  // Simplified container_of\n    int len = 0;\n\n    len += sprintf(buf + len, \"health_score: %d\\n\",\n                   dash->stats.health_score);\n    len += sprintf(buf + len, \"blocks_verified: %lld\\n\",\n                   atomic64_read(&dash->stats.total_blocks_verified));\n    len += sprintf(buf + len, \"corruptions_24h: %lld\\n\",\n                   atomic64_read(&dash->stats.corruptions_detected));\n    len += sprintf(buf + len, \"scrub_progress: %d%%\\n\",\n                   dash->stats.scrub_progress_percent);\n\n    return len;\n}\n\nstatic struct kobj_attribute health_attr = {\n    .name = \"health_score\",\n    .show = health_score_show\n};\n\nstatic struct kobj_attribute corruptions_attr = {\n    .name = \"corruptions\",\n    .show = corruptions_show\n};\n\nstatic struct kobj_attribute overview_attr = {\n    .name = \"overview\",\n    .show = overview_show\n};\n\nstatic struct attribute *dashboard_attrs[] = {\n    (struct attribute *)&health_attr,\n    (struct attribute *)&corruptions_attr,\n    (struct attribute *)&overview_attr,\n    NULL,\n};\n\nstatic struct attribute_group dashboard_attr_group = {\n    .attrs = dashboard_attrs,\n};\n\n/*\n * dashboard_calculate_health - Calculate health score\n * @dash: dashboard structure\n *\n * Health factors:\n * - Recent corruptions (0-30 points)\n * - Scrub currency (0-25 points)\n * - LSE rate (0-25 points)\n * - SMART status (0-20 points)\n */\nstatic void dashboard_calculate_health(struct integrity_dashboard *dash)\n{\n    int score = 0;\n    int64_t corruptions = atomic64_read(&dash->stats.corruptions_detected);\n    int64_t lses = atomic64_read(&dash->stats.lses_detected);\n\n    /* Recent corruptions factor */\n    score += max(0, 30 - (int)(corruptions / 10));\n\n    /* Scrub currency factor */\n    if (dash->stats.scrub_progress_percent == 100 ||\n        time_before(jiffies, dash->stats.last_scrub_jiffies + 7 * 24 * HZ * 3600))\n        score += 25;\n\n    /* LSE rate factor */\n    score += max(0, 25 - (int)(lses * 5));\n\n    /* Base healthy score */\n    score += 20;\n\n    dash->stats.health_score = min(score, 100);\n}\n\n/*\n * dashboard_init - Initialize integrity dashboard\n * @dash: dashboard structure\n * @parent: parent kobject\n */\nstatic int dashboard_init(struct integrity_dashboard *dash,\n                           struct kobject *parent)\n{\n    int ret = 0;\n\n    memset(&dash->stats, 0, sizeof(dash->stats));\n    dash->devices = NULL;  // Simulated INIT_LIST_HEAD\n    dash->lock = 0;        // Simulated spin_lock_init\n\n    // Simulated kobject_init_and_add\n    strcpy(dash->kobj.name, \"integrity_dashboard\");\n    dash->kobj.parent = parent;\n\n    // Simulated sysfs_create_group\n    if (dashboard_attr_group.attrs == NULL)\n        ret = -EINVAL;\n\n    if (ret) {\n        // Simulated kobject_put\n        memset(dash, 0, sizeof(*dash));\n        return ret;\n    }\n\n    return 0;\n}\n\n/*\n * dashboard_update_stats - Update dashboard statistics\n * @dash: dashboard structure\n * @blocks_verified: number of blocks verified\n * @corruptions: number of corruptions detected\n * @repaired: number of corruptions repaired\n * @lses: number of LSEs detected\n */\nstatic void dashboard_update_stats(struct integrity_dashboard *dash,\n                                   int64_t blocks_verified,\n                                   int64_t corruptions,\n                                   int64_t repaired,\n                                   int64_t lses)\n{\n    atomic64_set(&dash->stats.total_blocks_verified, blocks_verified);\n    atomic64_set(&dash->stats.corruptions_detected, corruptions);\n    atomic64_set(&dash->stats.corruptions_repaired, repaired);\n    atomic64_set(&dash->stats.lses_detected, lses);\n    dash->stats.last_scrub_jiffies = jiffies;\n    \n    dashboard_calculate_health(dash);\n}\n\n/*\n * dashboard_set_scrub_progress - Update scrub progress\n * @dash: dashboard structure\n * @percent: progress percentage\n */\nstatic void dashboard_set_scrub_progress(struct integrity_dashboard *dash,\n                                         int percent)\n{\n    dash->stats.scrub_progress_percent = percent;\n    dashboard_calculate_health(dash);\n}\n\n/*\n * dashboard_get_recommendation - Get actionable recommendation\n * @dash: dashboard structure\n * @buf: output buffer\n * @size: buffer size\n */\nstatic ssize_t dashboard_get_recommendation(struct integrity_dashboard *dash,\n                                            char *buf,\n                                            size_t size)\n{\n    int len = 0;\n    int64_t corruptions = atomic64_read(&dash->stats.corruptions_detected);\n    int64_t lses = atomic64_read(&dash->stats.lses_detected);\n    \n    if (dash->stats.health_score < 30) {\n        len += snprintf(buf + len, size - len,\n                        \"CRITICAL: Health score is very low. Immediate action required.\\n\");\n    }\n    \n    if (corruptions > 1000) {\n        len += snprintf(buf + len, size - len,\n                        \"WARNING: High corruption count detected. Consider running full scrub.\\n\");\n    }\n    \n    if (lses > 100) {\n        len += snprintf(buf + len, size - len,\n                        \"ALERT: Multiple LSEs detected. Drive replacement recommended.\\n\");\n    }\n    \n    if (dash->stats.scrub_progress_percent < 100) {\n        len += snprintf(buf + len, size - len,\n                        \"INFO: Scrub is in progress (%d%%).\\n\",\n                        dash->stats.scrub_progress_percent);\n    } else {\n        len += snprintf(buf + len, size - len,\n                        \"INFO: Last scrub completed successfully.\\n\");\n    }\n    \n    if (len == 0) {\n        len += snprintf(buf + len, size - len,\n                        \"OK: System integrity is healthy.\\n\");\n    }\n    \n    return len;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "metrics_covered": true,
+    "insight_covered": true,
+    "health_covered": true,
+    "alert_covered": true,
+    "metrics_keywords_found": [
+      "statistic",
+      "corruption",
+      "count",
+      "rate",
+      "overview",
+      "total",
+      "percentage",
+      "scrub"
+    ],
+    "insight_keywords_found": [
+      "recommend",
+      "action",
+      "alert",
+      "warning"
+    ],
+    "health_keywords_found": [
+      "health",
+      "score",
+      "status",
+      "factor",
+      "calculate"
+    ],
+    "alert_keywords_found": [
+      "alert"
+    ]
+  },
+  "error": null,
+  "prompt_length": 5902,
+  "total_tokens": 3759
+}

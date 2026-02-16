@@ -1,0 +1,233 @@
+# New Feature Development Question 3: Add Hot-Plug Device Support
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** I/O Devices, Hot-Plug, Device Management
+**Language:** C
+
+**Task:**
+Implement hot-plug support for dynamic device addition and removal. The manager
+should track active devices, match appropriate drivers, and support event callbacks.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+
+#define MAX_DEVICES 32
+#define MAX_CALLBACKS 8
+#define MAX_ID_LEN 32
+#define MAX_TYPE_LEN 32
+
+#define DEV_TYPE_BLOCK   0
+#define DEV_TYPE_CHAR    1
+#define DEV_TYPE_NETWORK 2
+#define DEV_TYPE_UNKNOWN 255
+
+#define EVENT_ADDED   0
+#define EVENT_REMOVED 1
+
+struct device_info {
+    char id[MAX_ID_LEN];
+    int type;
+    bool ready;
+};
+
+typedef void (*hotplug_callback_t)(const char *device_id, int event);
+
+struct hotplug_manager {
+    struct device_info devices[MAX_DEVICES];
+    int device_count;
+    hotplug_callback_t added_callbacks[MAX_CALLBACKS];
+    int added_callback_count;
+    hotplug_callback_t removed_callbacks[MAX_CALLBACKS];
+    int removed_callback_count;
+};
+
+/* Initialize hot-plug manager */
+void hotplug_init(struct hotplug_manager *mgr);
+
+/* Handle device insertion event.
+ * device_id: unique identifier for the device
+ * device_type: DEV_TYPE_BLOCK, DEV_TYPE_CHAR, etc.
+ * Returns true if successful (driver found and device initialized).
+ */
+bool hotplug_on_device_added(struct hotplug_manager *mgr,
+                             const char *device_id, int device_type);
+
+/* Handle device removal event.
+ * Returns true if device was found and removed.
+ */
+bool hotplug_on_device_removed(struct hotplug_manager *mgr,
+                               const char *device_id);
+
+/* Get list of active device IDs.
+ * ids: output array of device IDs
+ * max_ids: size of output array
+ * Returns number of active devices.
+ */
+int hotplug_get_active_devices(struct hotplug_manager *mgr,
+                               char ids[][MAX_ID_LEN], int max_ids);
+
+/* Check if device is initialized and ready for I/O */
+bool hotplug_is_device_ready(struct hotplug_manager *mgr,
+                             const char *device_id);
+
+/* Register callback for events (EVENT_ADDED or EVENT_REMOVED) */
+bool hotplug_register_callback(struct hotplug_manager *mgr,
+                               int event, hotplug_callback_t callback);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_DEVICES 32
+#define MAX_CALLBACKS 8
+#define MAX_ID_LEN 32
+#define MAX_TYPE_LEN 32
+
+#define DEV_TYPE_BLOCK   0
+#define DEV_TYPE_CHAR    1
+#define DEV_TYPE_NETWORK 2
+#define DEV_TYPE_UNKNOWN 255
+
+#define EVENT_ADDED   0
+#define EVENT_REMOVED 1
+
+struct device_info {
+    char id[MAX_ID_LEN];
+    int type;
+    bool ready;
+};
+
+typedef void (*hotplug_callback_t)(const char *device_id, int event);
+
+struct hotplug_manager {
+    struct device_info devices[MAX_DEVICES];
+    int device_count;
+    hotplug_callback_t added_callbacks[MAX_CALLBACKS];
+    int added_callback_count;
+    hotplug_callback_t removed_callbacks[MAX_CALLBACKS];
+    int removed_callback_count;
+};
+
+/* Test helper variables */
+static int callback_called_count = 0;
+static char last_callback_device[MAX_ID_LEN] = {0};
+static int last_callback_event = -1;
+
+void test_callback(const char *device_id, int event) {
+    callback_called_count++;
+    strncpy(last_callback_device, device_id, MAX_ID_LEN - 1);
+    last_callback_device[MAX_ID_LEN - 1] = '\0';
+    last_callback_event = event;
+}
+
+/* Helper to check if device is in active list */
+bool device_in_list(struct hotplug_manager *mgr, const char *device_id) {
+    char ids[MAX_DEVICES][MAX_ID_LEN];
+    int count = hotplug_get_active_devices(mgr, ids, MAX_DEVICES);
+    for (int i = 0; i < count; i++) {
+        if (strcmp(ids[i], device_id) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct hotplug_manager mgr;
+
+    /* Test 1: Device addition */
+    hotplug_init(&mgr);
+    bool result = hotplug_on_device_added(&mgr, "dev1", DEV_TYPE_BLOCK);
+    if (result && device_in_list(&mgr, "dev1")) {
+        printf("Test 1 (device addition): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (device addition): FAIL\n");
+    }
+
+    /* Test 2: Device removal */
+    hotplug_init(&mgr);
+    hotplug_on_device_added(&mgr, "dev1", DEV_TYPE_BLOCK);
+    result = hotplug_on_device_removed(&mgr, "dev1");
+    if (result && !device_in_list(&mgr, "dev1")) {
+        printf("Test 2 (device removal): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (device removal): FAIL\n");
+    }
+
+    /* Test 3: Callback notification */
+    hotplug_init(&mgr);
+    callback_called_count = 0;
+    hotplug_register_callback(&mgr, EVENT_ADDED, test_callback);
+    hotplug_on_device_added(&mgr, "dev1", DEV_TYPE_BLOCK);
+    if (callback_called_count > 0 && strcmp(last_callback_device, "dev1") == 0) {
+        printf("Test 3 (callback notification): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (callback notification): FAIL (count=%d)\n", callback_called_count);
+    }
+
+    /* Test 4: Device ready state */
+    hotplug_init(&mgr);
+    hotplug_on_device_added(&mgr, "dev3", DEV_TYPE_BLOCK);
+    if (hotplug_is_device_ready(&mgr, "dev3")) {
+        printf("Test 4 (device ready): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (device ready): FAIL\n");
+    }
+
+    /* Test 5: Unknown device type rejected */
+    hotplug_init(&mgr);
+    result = hotplug_on_device_added(&mgr, "dev4", DEV_TYPE_UNKNOWN);
+    if (!result && !device_in_list(&mgr, "dev4")) {
+        printf("Test 5 (unknown type rejected): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (unknown type rejected): FAIL\n");
+    }
+
+    /* Test 6: Multiple devices */
+    hotplug_init(&mgr);
+    hotplug_on_device_added(&mgr, "dev1", DEV_TYPE_BLOCK);
+    hotplug_on_device_added(&mgr, "dev2", DEV_TYPE_CHAR);
+    hotplug_on_device_added(&mgr, "dev3", DEV_TYPE_NETWORK);
+    char ids[MAX_DEVICES][MAX_ID_LEN];
+    int count = hotplug_get_active_devices(&mgr, ids, MAX_DEVICES);
+    if (count == 3) {
+        printf("Test 6 (multiple devices): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (multiple devices): FAIL (count=%d)\n", count);
+    }
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 6/6 (100%)

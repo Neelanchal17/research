@@ -1,0 +1,36 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-15T22:20:03.199922",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_215529",
+  "question_path": "data_integrity/performance_optimizations/question_02",
+  "input_tokens": 785,
+  "output_tokens": 4540,
+  "total_tokens": 5325,
+  "prompt_length": 3098,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\ntypedef unsigned long u32;\ntypedef long long time64_t;\ntypedef unsigned long jiffies_t;\n\nstruct btrfs_device;\nstruct btrfs_fs_info;\nstruct workqueue_struct;\nstruct list_head;\nstruct tm;\n\nstruct device_error_info {\n    struct btrfs_device *dev;\n    u32 error_count;\n    jiffies_t last_error_jiffies;\n};\n\nstruct parallel_scrub_ctx {\n    struct btrfs_fs_info *fs_info;\n    struct workqueue_struct *scrub_wq;\n    atomic_t active_workers;\n    int max_parallel;\n    struct list_head disk_list;\n    spinlock_t lock;\n    struct device_error_info device_errors[MAX_DEVICES];\n};\n\nstatic int get_current_parallelism(struct parallel_scrub_ctx *ctx)\n{\n    time64_t now = ktime_get_real_seconds();\n    struct tm tm;\n    time64_to_tm(now, 0, &tm);\n    \n    if (tm.tm_hour >= 8 && tm.tm_hour < 18) {\n        return ctx->max_parallel / 2;\n    }\n    return ctx->max_parallel;\n}\n\nstatic int compare_error_count(void *priv, const struct list_head *a, const struct list_head *b)\n{\n    struct device_error_info *dev_a = container_of(a, struct device_error_info, list);\n    struct device_error_info *dev_b = container_of(b, struct device_error_info, list);\n    \n    if (dev_b->error_count != dev_a->error_count) {\n        return dev_b->error_count - dev_a->error_count;\n    }\n    \n    if (dev_b->last_error_jiffies != dev_a->last_error_jiffies) {\n        return dev_b->last_error_jiffies - dev_a->last_error_jiffies;\n    }\n    return 0;\n}\n\nstatic void prioritize_disks(struct parallel_scrub_ctx *ctx)\n{\n    spin_lock(&ctx->lock);\n    list_sort(NULL, &ctx->disk_list, compare_error_count);\n    spin_unlock(&ctx->lock);\n}\n\nstatic void schedule_parallel_scrub(struct parallel_scrub_ctx *ctx)\n{\n    int max_parallel = get_current_parallelism(ctx);\n    int active = atomic_read(&ctx->active_workers);\n    struct list_head *pos, *tmp;\n    int scheduled = 0;\n    \n    if (active >= max_parallel) {\n        return;\n    }\n    \n    prioritize_disks(ctx);\n    \n    spin_lock(&ctx->lock);\n    list_for_each_safe(pos, tmp, &ctx->disk_list) {\n        struct device_error_info *device = container_of(pos, struct device_error_info, list);\n        \n        if (scheduled >= max_parallel - active) {\n            break;\n        }\n        \n        struct scrub_work *work = kmalloc(sizeof(struct scrub_work), GFP_KERNEL);\n        if (!work) {\n            break;\n        }\n        \n        INIT_WORK(&work->work, scrub_worker);\n        work->dev = device->dev;\n        work->ctx = ctx;\n        \n        list_del_init(pos);\n        atomic_inc(&ctx->active_workers);\n        \n        queue_work(ctx->scrub_wq, &work->work);\n        scheduled++;\n    }\n    spin_unlock(&ctx->lock);\n}\n\nstatic void scrub_worker(struct work_struct *work)\n{\n    struct scrub_work *scrub_work = container_of(work, struct scrub_work, work);\n    struct parallel_scrub_ctx *ctx = scrub_work->ctx;\n    \n    int ret = scrub_one_device(scrub_work->dev);\n    \n    spin_lock(&ctx->lock);\n    if (ret < 0) {\n        for (int i = 0; i < MAX_DEVICES; i++) {\n            if (ctx->device_errors[i].dev == scrub_work->dev) {\n                ctx->device_errors[i].error_count++;\n                ctx->device_errors[i].last_error_jiffies = jiffies;\n                break;\n            }\n        }\n    }\n    list_add_tail(&scrub_work->dev_entry, &ctx->disk_list);\n    spin_unlock(&ctx->lock);\n    \n    atomic_dec(&ctx->active_workers);\n    kfree(scrub_work);\n    \n    schedule_parallel_scrub(ctx);\n}\n\nstatic int init_parallel_scrub(struct btrfs_fs_info *fs_info, int max_parallel)\n{\n    struct parallel_scrub_ctx *ctx = kzalloc(sizeof(struct parallel_scrub_ctx), GFP_KERNEL);\n    if (!ctx) {\n        return -ENOMEM;\n    }\n    \n    ctx->fs_info = fs_info;\n    ctx->max_parallel = max_parallel;\n    atomic_set(&ctx->active_workers, 0);\n    spin_lock_init(&ctx->lock);\n    INIT_LIST_HEAD(&ctx->disk_list);\n    \n    ctx->scrub_wq = alloc_workqueue(\"btrfs-scrub\", WQ_UNBOUND | WQ_MEM_RECLAIM, max_parallel);\n    if (!ctx->scrub_wq) {\n        kfree(ctx);\n        return -ENOMEM;\n    }\n    \n    struct btrfs_device *device;\n    struct list_head *devices = &fs_info->fs_devices->devices;\n    int i = 0;\n    \n    spin_lock(&ctx->lock);\n    list_for_each_entry(device, devices, dev_list) {\n        if (i >= MAX_DEVICES) {\n            break;\n        }\n        ctx->device_errors[i].dev = device;\n        ctx->device_errors[i].error_count = 0;\n        ctx->device_errors[i].last_error_jiffies = 0;\n        list_add_tail(&ctx->device_errors[i].list, &ctx->disk_list);\n        i++;\n    }\n    spin_unlock(&ctx->lock);\n    \n    fs_info->scrub_ctx = ctx;\n    schedule_parallel_scrub(ctx);\n    \n    return 0;\n}\n\nstatic void cleanup_parallel_scrub(struct parallel_scrub_ctx *ctx)\n{\n    if (!ctx) {\n        return;\n    }\n    \n    flush_workqueue(ctx->scrub_wq);\n    destroy_workqueue(ctx->scrub_wq);\n    kfree(ctx);\n}"
+  },
+  "score": 0.85,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.85,
+    "parallelization_covered": true,
+    "throttling_covered": false,
+    "calculation_covered": true,
+    "parallelization_keywords_found": [
+      "parallel",
+      "max_parallel",
+      "worker"
+    ],
+    "throttling_keywords_found": [
+      "schedule"
+    ],
+    "calculation_keywords_found": [
+      "priorit",
+      "error"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

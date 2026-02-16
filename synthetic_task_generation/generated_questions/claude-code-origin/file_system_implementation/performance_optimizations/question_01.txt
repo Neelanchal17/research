@@ -1,0 +1,136 @@
+# Performance Optimization Question 1: Bitmap Allocation Optimization
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** File System Implementation, Block Allocation, Performance
+**Language:** C
+
+**Performance Metric:** Allocation operations per second
+**Measurement Method:** Time 10000 sequential allocations
+**Baseline:** 50,000 ops/sec with linear scan
+**Target:** >200,000 ops/sec with optimization
+
+**Potential Optimization Methods:**
+- Cache last allocated position for next-fit strategy
+- Use word-level operations instead of bit-by-bit
+- Maintain free count per word for quick skip
+- Use hardware popcount instructions
+
+**Task:**
+Optimize the block allocation function to achieve better throughput.
+
+**Unoptimized Code:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define TOTAL_BLOCKS 8192
+#define BITS_PER_BYTE 8
+
+struct block_allocator {
+    uint8_t bitmap[TOTAL_BLOCKS / BITS_PER_BYTE];
+    int free_count;
+};
+
+/* Baseline: Linear scan from beginning each time */
+int block_alloc_baseline(struct block_allocator* ba) {
+    for (int i = 0; i < TOTAL_BLOCKS; i++) {
+        int byte_idx = i / BITS_PER_BYTE;
+        int bit_idx = i % BITS_PER_BYTE;
+        if (!(ba->bitmap[byte_idx] & (1 << bit_idx))) {
+            ba->bitmap[byte_idx] |= (1 << bit_idx);
+            ba->free_count--;
+            return i;
+        }
+    }
+    return -1;
+}
+```
+
+**Required Implementation:**
+```c
+struct fast_allocator {
+    uint8_t bitmap[TOTAL_BLOCKS / BITS_PER_BYTE];
+    int free_count;
+    int last_alloc;  /* Hint for next allocation */
+    /* Add additional fields as needed */
+};
+
+void fast_alloc_init(struct fast_allocator* fa);
+int fast_block_alloc(struct fast_allocator* fa);
+void fast_block_free(struct fast_allocator* fa, int block_num);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <time.h>
+
+#define TOTAL_BLOCKS 8192
+#define BITS_PER_BYTE 8
+
+struct fast_allocator {
+    uint8_t bitmap[TOTAL_BLOCKS / BITS_PER_BYTE];
+    int free_count;
+    int last_alloc;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct fast_allocator fa;
+    int passed = 0;
+    
+    /* Test 1: Basic allocation correctness */
+    fast_alloc_init(&fa);
+    int b1 = fast_block_alloc(&fa);
+    int b2 = fast_block_alloc(&fa);
+    if (b1 >= 0 && b2 >= 0 && b1 != b2) { printf("Test 1 (correctness): PASS
+"); passed++; }
+    else { printf("Test 1 (correctness): FAIL
+"); }
+    
+    /* Test 2: Free and reallocate */
+    fast_block_free(&fa, b1);
+    int b3 = fast_block_alloc(&fa);
+    if (b3 == b1) { printf("Test 2 (realloc): PASS
+"); passed++; }
+    else { printf("Test 2 (realloc): FAIL
+"); }
+    
+    /* Test 3: Sequential allocation performance */
+    fast_alloc_init(&fa);
+    clock_t start = clock();
+    for (int i = 0; i < 5000; i++) {
+        fast_block_alloc(&fa);
+    }
+    clock_t end = clock();
+    double time_ms = (double)(end - start) * 1000.0 / CLOCKS_PER_SEC;
+    if (time_ms < 50) { printf("Test 3 (speed): PASS (%.2f ms)
+", time_ms); passed++; }
+    else { printf("Test 3 (speed): FAIL (%.2f ms)
+", time_ms); }
+    
+    /* Test 4: Mixed alloc/free pattern */
+    fast_alloc_init(&fa);
+    for (int i = 0; i < 1000; i++) {
+        int b = fast_block_alloc(&fa);
+        if (i % 2 == 0) fast_block_free(&fa, b);
+    }
+    if (fa.free_count == TOTAL_BLOCKS - 500) { printf("Test 4 (mixed): PASS
+"); passed++; }
+    else { printf("Test 4 (mixed): FAIL
+"); }
+    
+    printf("Score: %d/4
+", passed);
+    return passed >= 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Correctness tests: 50%
+- Performance tests: 50%
+- Pass threshold: 3/4 tests

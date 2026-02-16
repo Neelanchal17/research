@@ -1,0 +1,30 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T08:55:04.764826",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "crash_consistency/performance_optimizations/question_03",
+  "input_tokens": 1062,
+  "output_tokens": 4251,
+  "total_tokens": 5313,
+  "prompt_length": 4399,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Note: Structs and enums are already defined in test harness */\n\n#define BLOCK_SIZE 4096\n#define SECTORS_PER_BLOCK 8\n\n/* Helper functions (not in API but needed internally) */\nstatic double zone_type_to_bandwidth(ZoneType type) {\n    switch (type) {\n        case ZONE_OUTER: return 150.0;\n        case ZONE_MIDDLE: return 125.0;\n        case ZONE_INNER: return 100.0;\n        default: return 100.0;\n    }\n}\n\nstatic int find_zone_for_lba(JournalPlacement *jp, uint64_t lba) {\n    for (int i = 0; i < jp->zone_count; i++) {\n        if (lba >= jp->zones[i].start_lba && lba <= jp->zones[i].end_lba) {\n            return i;\n        }\n    }\n    return -1;\n}\n\nstatic uint64_t zone_center_lba(DiskZone *zone) {\n    return zone->start_lba + (zone->end_lba - zone->start_lba) / 2;\n}\n\nstatic double calculate_seek_ms(uint64_t lba1, uint64_t lba2) {\n    /* Simple linear model: 0ms at same LBA, 10ms at full disk distance (8TB) */\n    const uint64_t MAX_DISK_LBA = 8ULL * 1024 * 1024 * 1024 * 2 / 512; /* 8TB in 512B sectors */\n    double distance = (double)(lba1 > lba2 ? lba1 - lba2 : lba2 - lba1);\n    return (distance / MAX_DISK_LBA) * 10.0;\n}\n\n/* API Implementation */\n\nvoid jp_add_zone(JournalPlacement *jp, uint64_t start, uint64_t end, ZoneType type) {\n    if (!jp || jp->zone_count >= MAX_ZONES) {\n        return;\n    }\n    \n    jp->zones[jp->zone_count].start_lba = start;\n    jp->zones[jp->zone_count].end_lba = end;\n    jp->zones[jp->zone_count].type = type;\n    jp->zones[jp->zone_count].bandwidth_mbps = zone_type_to_bandwidth(type);\n    jp->zone_count++;\n}\n\ndouble jp_estimate_bandwidth(JournalPlacement *jp) {\n    if (!jp || jp->journal_start == 0) {\n        return 0.0;\n    }\n    \n    int zone_idx = find_zone_for_lba(jp, jp->journal_start);\n    if (zone_idx == -1) {\n        return 0.0;\n    }\n    \n    return jp->zones[zone_idx].bandwidth_mbps;\n}\n\ndouble jp_estimate_seek_distance(JournalPlacement *jp, uint64_t data_start, uint64_t data_end) {\n    if (!jp || jp->journal_start == 0 || data_start == 0 || data_end == 0) {\n        return 100.0; /* Very high penalty for invalid configuration */\n    }\n    \n    uint64_t journal_center = jp->journal_start + (jp->journal_end - jp->journal_start) / 2;\n    uint64_t data_center = data_start + (data_end - data_start) / 2;\n    \n    return calculate_seek_ms(journal_center, data_center);\n}\n\nvoid jp_init(JournalPlacement *jp, uint64_t journal_size_mb) {\n    if (!jp) {\n        return;\n    }\n    \n    memset(jp, 0, sizeof(JournalPlacement));\n    /* Convert MB to blocks (assuming 4KB blocks) */\n    jp->journal_size_blocks = (journal_size_mb * 1024 * 1024) / BLOCK_SIZE;\n    if (jp->journal_size_blocks == 0) {\n        jp->journal_size_blocks = 1;\n    }\n}\n\nvoid jp_select_location(JournalPlacement *jp) {\n    if (!jp || jp->zone_count == 0 || jp->journal_size_blocks == 0) {\n        return;\n    }\n    \n    /* Track best candidate */\n    int best_zone_idx = -1;\n    uint64_t best_start_lba = 0;\n    double best_score = -1.0;\n    \n    /* Simple scoring: prioritize outer zones with sufficient space */\n    for (int i = 0; i < jp->zone_count; i++) {\n        uint64_t zone_blocks = (jp->zones[i].end_lba - jp->zones[i].start_lba + 1) / SECTORS_PER_BLOCK;\n        \n        if (zone_blocks >= jp->journal_size_blocks) {\n            double score = 0.0;\n            \n            /* Base score from bandwidth */\n            score = jp->zones[i].bandwidth_mbps;\n            \n            /* Bonus for outer zones */\n            if (jp->zones[i].type == ZONE_OUTER) {\n                score *= 1.5;\n            } else if (jp->zones[i].type == ZONE_MIDDLE) {\n                score *= 1.2;\n            }\n            \n            /* Prefer zones starting at lower LBA (simpler allocation) */\n            score += 1.0 / (jp->zones[i].start_lba + 1);\n            \n            if (score > best_score) {\n                best_score = score;\n                best_zone_idx = i;\n                best_start_lba = jp->zones[i].start_lba;\n            }\n        }\n    }\n    \n    if (best_zone_idx != -1) {\n        jp->journal_start = best_start_lba;\n        jp->journal_end = best_start_lba + (jp->journal_size_blocks * SECTORS_PER_BLOCK) - 1;\n        \n        /* Ensure we don't exceed zone boundary */\n        if (jp->journal_end > jp->zones[best_zone_idx].end_lba) {\n            jp->journal_end = jp->zones[best_zone_idx].end_lba;\n            /* Recalculate start to fit */\n            jp->journal_start = jp->journal_end - (jp->journal_size_blocks * SECTORS_PER_BLOCK) + 1;\n            if (jp->journal_start < jp->zones[best_zone_idx].start_lba) {\n                jp->journal_start = jp->zones[best_zone_idx].start_lba;\n            }\n        }\n    }\n}\n"
+  },
+  "score": 0.42,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.42,
+    "correctness_score": 0.6,
+    "performance_score": 0.0,
+    "passed": 3,
+    "total": 5,
+    "compiled": true,
+    "student_time": 0.004825,
+    "reference_time": 3e-06,
+    "time_ratio": 1608.3333333333335,
+    "output": "Test 1: Initialize journal placement... PASS\nTest 2: Add disk zones... PASS\nTest 3: Select optimal location (outer zone)... PASS\nTest 4: Estimate bandwidth... FAIL\nTest 5: Estimate seek distance... FAIL\n\nScore: 3/5\nPERF_TIME: 0.004825\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

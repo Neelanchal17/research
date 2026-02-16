@@ -1,0 +1,125 @@
+# Task: Linux md RAID-5 Write Consistency Issue
+
+## Background
+The RAID-5 write hole is a classic crash consistency problem that occurs during partial stripe updates. When updating a data block, both the data and parity must be written, but these are separate disk operations. If a crash occurs after one write completes but before the other, the stripe becomes inconsistent - the parity no longer matches the data. After recovery, a subsequent disk failure would cause incorrect data reconstruction. The solution is to use a write-ahead log that records the intended writes before performing them.
+
+In the Linux kernel, the RAID-5 write hole is addressed through the journal feature in `drivers/md/raid5-cache.c`. The `r5l_write_stripe()` function logs writes before they are applied. The `r5c_handle_data_flush()` function ensures logged data is committed. Without journaling, the write hole remains a potential issue.
+
+**Language:** C (Linux Kernel Module Style)
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** RAID, Write Hole, Crash Consistency, Parity Inconsistency, Linux md
+
+**Linux Source Files to Reference:**
+- `drivers/md/raid5-cache.c` - RAID-5 journal implementation
+- `drivers/md/raid5.c` - Write handling and parity update
+- `drivers/md/md-bitmap.c` - Bitmap for tracking dirty regions
+
+## Context
+After changing stripe size on the RAID controller, existing data reads as garbage. New writes appear to work correctly.
+
+
+## Buggy Code
+
+```c
+ 1  #ifndef __KERNEL__
+ 2  #include <stdio.h>
+ 3  #include <stdlib.h>
+ 4  #include <string.h>
+ 5  #include <stdint.h>
+ 6  #include <stdbool.h>
+ 7
+ 8  typedef uint8_t  u8;
+ 9  typedef uint32_t u32;
+10  typedef uint64_t u64;
+11  typedef int32_t  s32;
+12
+13  #endif
+14
+15  #define BLOCK_SIZE 4096
+16  #define NUM_DISKS 5
+17
+18  struct raid5_array {
+19      u8 disks[NUM_DISKS][1000][BLOCK_SIZE];
+20      s32 parity_disk;
+21  };
+22
+23  s32 raid5_write(Raid5Array *array, s32 stripe, s32 disk,
+24                  u8 *new_data) {
+25      u8 old_data[BLOCK_SIZE];
+26      u8 old_parity[BLOCK_SIZE];
+27      memcpy(old_data, array->disks[disk][stripe], BLOCK_SIZE);
+28      memcpy(old_parity, array->disks[array->parity_disk][stripe], BLOCK_SIZE);
+29
+30      u8 new_parity[BLOCK_SIZE];
+31      for (s32 i = 0; i < BLOCK_SIZE; i++) {
+32          new_parity[i] = old_parity[i] ^ old_data[i] ^ new_data[i];
+33      }
+34      memcpy(array->disks[disk][stripe], new_data, BLOCK_SIZE);
+35
+36      memcpy(array->disks[array->parity_disk][stripe], new_parity, BLOCK_SIZE);
+37
+38      return 0;
+39  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Stripe cache invalidation missing at line 27
+B) No write-ahead logging at lines 34-36 - data and parity written without logging intent first, causing write hole vulnerability
+C) Block size compatibility check missing at line 15
+D) Address translation table corrupted at line 28
+
+## Part 2 - FIX_IMPLEMENTATION
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define BLOCK_SIZE 8
+#define NUM_DISKS 5
+
+struct raid5_array {
+    uint8_t disks[NUM_DISKS][100][BLOCK_SIZE];
+    int parity_disk;
+    struct {
+        int valid;
+        int stripe;
+        int disk;
+        uint8_t old_data[BLOCK_SIZE];
+        uint8_t new_data[BLOCK_SIZE];
+        uint8_t new_parity[BLOCK_SIZE];
+    };
+
+/* Function prototypes */
+
+/**
+ * raid5_write - Write data to a RAID-5 array with write-ahead logging.
+ * @param array Pointer to the raid5_array structure
+ * @param stripe Stripe number to write to
+ * @param disk Data disk number within the stripe (0 to NUM_DISKS-2, excluding parity)
+ * @param new_data Pointer to the new data to write (BLOCK_SIZE bytes)
+ * @return 0 on success
+ */
+int raid5_write(struct raid5_array *array, int stripe, int disk, uint8_t *new_data);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.

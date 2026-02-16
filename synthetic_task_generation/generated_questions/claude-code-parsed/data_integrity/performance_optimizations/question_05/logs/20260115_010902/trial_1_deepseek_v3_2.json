@@ -1,0 +1,39 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T01:20:51.262775",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "data_integrity/performance_optimizations/question_05",
+  "input_tokens": 898,
+  "output_tokens": 3653,
+  "total_tokens": 4551,
+  "prompt_length": 3615,
+  "llm_response": {
+    "code": "/*\n * Incremental CRC-32 update for dm-integrity\n * Based on property: CRC(A \u2295 B) = CRC(A) \u2295 CRC(B) for aligned data\n */\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdint.h>\n#include <stdbool.h>\n\ntypedef uint8_t u8;\ntypedef uint32_t u32;\n\n/* Provided by test harness */\nstruct incremental_crc_ctx {\n    u32 crc_table[256];\n    size_t block_size;\n};\n\n/* Helper: Standard CRC-32 computation (software fallback) */\nstatic u32 crc32(u32 crc, const u8 *data, size_t len) {\n    static bool table_init = false;\n    static u32 table[256];\n    \n    if (!table_init) {\n        for (u32 i = 0; i < 256; i++) {\n            u32 c = i;\n            for (int j = 0; j < 8; j++) {\n                if (c & 1) c = 0xEDB88320 ^ (c >> 1);\n                else c >>= 1;\n            }\n            table[i] = c;\n        }\n        table_init = true;\n    }\n    \n    crc = crc ^ 0xFFFFFFFF;\n    while (len--) {\n        crc = table[(crc ^ *data++) & 0xFF] ^ (crc >> 8);\n    }\n    return crc ^ 0xFFFFFFFF;\n}\n\n/* Incremental CRC update implementation */\nu32 incremental_crc_update(struct incremental_crc_ctx *ctx,\n                           u32 old_crc,\n                           const u8 *old_data, size_t old_len,\n                           const u8 *new_data, size_t new_len,\n                           size_t offset) {\n    /* Validate inputs */\n    if (!ctx || !old_data || !new_data || ctx->block_size == 0) {\n        return 0;  /* Error, fall back to full recompute */\n    }\n    \n    /* Ensure offset and lengths are within block boundaries */\n    if (offset >= ctx->block_size || \n        offset + old_len > ctx->block_size ||\n        offset + new_len > ctx->block_size) {\n        return 0;  /* Invalid, fall back */\n    }\n    \n    /* For large changes, fall back to full recompute (not incremental) */\n    size_t max_incremental = ctx->block_size / 4;  /* Heuristic: 25% of block */\n    if (old_len > max_incremental || new_len > max_incremental) {\n        return 0;\n    }\n    \n    /* Allocate zero-initialized temporary buffers */\n    u8 *old_buffer = calloc(1, ctx->block_size);\n    u8 *new_buffer = calloc(1, ctx->block_size);\n    if (!old_buffer || !new_buffer) {\n        free(old_buffer);\n        free(new_buffer);\n        return 0;  /* Fall back to full recompute */\n    }\n    \n    /* Place data at correct offsets in zero-padded buffers */\n    memcpy(old_buffer + offset, old_data, old_len);\n    memcpy(new_buffer + offset, new_data, new_len);\n    \n    /* Compute CRC of the delta buffers (full block size with zeros) */\n    u32 old_contrib = crc32(0, old_buffer, ctx->block_size);\n    u32 new_contrib = crc32(0, new_buffer, ctx->block_size);\n    \n    /* Apply delta: new = old \u2295 old_contrib \u2295 new_contrib */\n    u32 new_crc = old_crc ^ old_contrib ^ new_contrib;\n    \n    free(old_buffer);\n    free(new_buffer);\n    \n    return new_crc;\n}\n\n/* Alternative optimized version for word-aligned updates */\nu32 incremental_crc_update_aligned(struct incremental_crc_ctx *ctx,\n                                    u32 old_crc,\n                                    const u8 *old_data, size_t old_len,\n                                    const u8 *new_data, size_t new_len,\n                                    size_t offset) {\n    /* Check for 4-byte alignment */\n    if ((offset & 3) != 0 || (old_len & 3) != 0 || (new_len & 3) != 0) {\n        return 0;  /* Not aligned, use generic version */\n    }\n    \n    /* Direct XOR of CRC contributions for word-aligned data */\n    u32 old_contrib = crc32(0, old_data, old_len);\n    u32 new_contrib = crc32(0, new_data, new_len);\n    \n    /* Adjust for position using CRC shift property */\n    /* CRC(data shifted by n bytes) = shift_crc(CRC(data), n) */\n    u32 shift = offset * 8;  /* Convert bytes to bits */\n    \n    /* Shift CRC contributions to correct position */\n    for (size_t i = 0; i < shift; i++) {\n        if (old_contrib & 1) {\n            old_contrib = (old_contrib >> 1) ^ 0xEDB88320;\n        } else {\n            old_contrib >>= 1;\n        }\n        if (new_contrib & 1) {\n            new_contrib = (new_contrib >> 1) ^ 0xEDB88320;\n        } else {\n            new_contrib >>= 1;\n        }\n    }\n    \n    return old_crc ^ old_contrib ^ new_contrib;\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "algorithm_covered": true,
+    "performance_covered": false,
+    "edge_cases_covered": true,
+    "algorithm_keywords_found": [
+      "xor",
+      "incremental",
+      "delta",
+      "property",
+      "crc",
+      "padded",
+      "offset",
+      "position",
+      "update"
+    ],
+    "performance_keywords_found": [],
+    "edge_case_keywords_found": [
+      "alignment"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

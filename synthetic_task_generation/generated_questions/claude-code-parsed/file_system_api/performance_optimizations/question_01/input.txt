@@ -1,0 +1,136 @@
+# Performance Optimizations Question 1: Buffered Write Batching (Linux VFS Compatible)
+
+## Background
+The Linux kernel implements write buffering through the page cache, managed by `fs/buffer.c` and the address_space operations. User-space applications can implement similar buffering to reduce system call overhead. The kernel's `__generic_file_write_iter()` in `mm/filemap.c` handles buffered writes, while `fs/fs-writeback.c` manages when dirty pages are flushed to disk. The `writeback_control` structure controls write-back behavior, including timing and batch sizes. Understanding these kernel patterns helps design efficient user-space buffering strategies.
+
+## Linux Source Files Reference
+- `fs/buffer.c` - Buffer head management
+- `fs/fs-writeback.c` - Write-back control (wb_workfn, __writeback_single_inode)
+- `mm/filemap.c` - Page cache write operations (__generic_file_write_iter)
+- `include/linux/writeback.h` - writeback_control structure
+
+## Task
+Implement a buffered writer that batches small writes to reduce system call overhead, similar to how the kernel batches page cache writes.
+
+## Required Implementation
+
+You must implement the following functions using Linux kernel-compatible types:
+
+```c
+#include <linux/types.h>
+
+#define BUFFER_SIZE 4096
+#define FLUSH_TIMEOUT_MS 10
+
+/* Buffered writer - similar to kernel's write buffering */
+struct buffered_writer {
+    int fd;
+    char buffer[BUFFER_SIZE];
+    size_t buf_pos;
+    u32 write_count;            /* Number of actual write() syscalls */
+    struct timespec64 last_flush;
+};
+
+/**
+ * Initializes the buffered writer with the specified file descriptor.
+ * @param bw Pointer to the buffered writer structure to initialize (must not be NULL)
+ * @param fd File descriptor to write to
+ */
+void bw_init(struct buffered_writer *bw, int fd);
+
+/**
+ * Writes data to the internal buffer, flushing to disk when buffer is full.
+ * @param bw Pointer to the buffered writer (must not be NULL)
+ * @param data Pointer to the data to write (must not be NULL)
+ * @param size Number of bytes to write
+ */
+void bw_write(struct buffered_writer *bw, const char *data, size_t size);
+
+/**
+ * Flushes any buffered data to the underlying file descriptor.
+ * @param bw Pointer to the buffered writer (must not be NULL)
+ */
+void bw_flush(struct buffered_writer *bw);
+
+/**
+ * Checks if flush is needed based on timeout and flushes if necessary.
+ * @param bw Pointer to the buffered writer (must not be NULL)
+ */
+void bw_check_timeout(struct buffered_writer *bw);
+
+/**
+ * Returns the number of actual write() syscalls made.
+ * @param bw Pointer to the buffered writer (must not be NULL)
+ * @return Number of write syscalls performed
+ */
+u32 bw_get_write_count(struct buffered_writer *bw);
+```
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions. Do NOT redefine these in your code:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <time.h>
+#include <unistd.h>
+
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define BUFFER_SIZE 4096
+#define FLUSH_TIMEOUT_MS 10
+#define LOG_ENTRY_SIZE 128
+#define NUM_ENTRIES 10000
+
+struct buffered_writer {
+    int fd;
+    char buffer[BUFFER_SIZE];
+    size_t buf_pos;
+    int write_count;
+    struct timespec last_flush;
+};
+```
+
+## Performance Requirements
+
+Your implementation will be evaluated on both correctness (70%) and performance (30%):
+
+1. **Correctness tests** verify that buffering works correctly, all data is written, and syscalls are reduced.
+
+2. **Performance tests** use RELATIVE comparison against a reference implementation:
+   - **Throughput** (15%): Your implementation's execution time is compared to the reference implementation
+     - <= 1.5x reference time: full credit
+     - <= 2.0x reference time: 75% credit
+     - <= 3.0x reference time: 50% credit
+     - > 3.0x reference time: no credit
+   - **Syscall efficiency** (15%): The number of actual write syscalls compared to optimal
+     - <= 1.1x optimal: full credit
+     - <= 1.3x optimal: 75% credit
+     - <= 1.5x optimal: 50% credit
+     - > 1.5x optimal: no credit
+
+An efficient implementation should batch writes into full BUFFER_SIZE chunks before flushing to minimize syscall overhead.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

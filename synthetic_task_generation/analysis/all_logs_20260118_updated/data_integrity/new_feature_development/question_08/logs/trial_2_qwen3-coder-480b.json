@@ -1,0 +1,40 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T01:20:26.484765",
+  "model": "qwen3-coder-480b",
+  "question_path": "data_integrity/new_feature_development/question_08",
+  "input_tokens": 1432,
+  "output_tokens": 1600,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define HMAC_KEY_SIZE 32\n#define HMAC_TAG_SIZE 32\n\n/* Mock structures to simulate kernel environment */\ntypedef uint64_t sector_t;\n\ntypedef struct {\n    void *data[1];\n} key_payload;\n\ntypedef struct {\n    key_payload payload;\n    int (*validate)(void);\n} key_struct;\n\n/* Context structure */\ntypedef struct {\n    void *hmac_tfm;  /* Mocked transform */\n    uint8_t master_key[HMAC_KEY_SIZE];\n    key_struct *keyring_key;\n    int blocks_verified;\n    int tamper_attempts;\n} crypto_integrity_ctx;\n\n/* Mock functions to simulate kernel crypto APIs */\nstatic int crypto_shash_init(void *desc) { return 0; }\nstatic int crypto_shash_update(void *desc, const uint8_t *data, size_t len) { return 0; }\nstatic int crypto_shash_final(void *desc, uint8_t *out) { \n    /* Mock HMAC computation */\n    memset(out, 0xAB, HMAC_TAG_SIZE);\n    return 0;\n}\n\nstatic int key_validate(key_struct *key) {\n    return key->validate ? key->validate() : 0;\n}\n\nstatic void down_read(void) {}\nstatic void up_read(void) {}\n\nstatic int crypto_shash_setkey(void *tfm, const uint8_t *key, int len) {\n    return 0;\n}\n\nstatic void key_put(key_struct *key) {}\n\nstatic key_struct *request_key(const char *type, const char *description, void *nil) {\n    static key_struct key;\n    static uint8_t key_data[HMAC_KEY_SIZE];\n    \n    /* Mock key data */\n    memset(key_data, 0x55, HMAC_KEY_SIZE);\n    key.payload.data[0] = key_data;\n    key.validate = NULL;\n    \n    return &key;\n}\n\nstatic void *crypto_alloc_shash(const char *alg, int type, int mask) {\n    return malloc(1); /* Mock transform */\n}\n\nstatic void crypto_free_shash(void *tfm) {\n    free(tfm);\n}\n\nstatic int crypto_memneq(const uint8_t *a, const uint8_t *b, size_t len) {\n    return memcmp(a, b, len);\n}\n\n/*\n * crypto_integrity_init - Initialize cryptographic integrity\n * @ctx: context structure\n * @key_description: keyring key description\n */\nint crypto_integrity_init(crypto_integrity_ctx *ctx,\n                          const char *key_description)\n{\n    key_struct *key;\n    int ret;\n    void *tmp_tfm;\n\n    ctx->blocks_verified = 0;\n    ctx->tamper_attempts = 0;\n\n    /* Allocate HMAC transform */\n    tmp_tfm = crypto_alloc_shash(\"hmac(sha256)\", 0, 0);\n    if (!tmp_tfm)\n        return -ENOMEM;\n\n    /* Get key from kernel keyring */\n    key = request_key(\"logon\", key_description, NULL);\n    if (!key) {\n        crypto_free_shash(tmp_tfm);\n        return -ENOENT;\n    }\n\n    /* Extract key data */\n    ret = key_validate(key);\n    if (ret == 0) {\n        /* Copy key material */\n        down_read();\n        memcpy(ctx->master_key, key->payload.data[0], HMAC_KEY_SIZE);\n        up_read();\n    }\n\n    ctx->keyring_key = key;\n\n    /* Set key on transform */\n    ret = crypto_shash_setkey(tmp_tfm, ctx->master_key, HMAC_KEY_SIZE);\n    if (ret) {\n        key_put(key);\n        crypto_free_shash(tmp_tfm);\n        return ret;\n    }\n\n    ctx->hmac_tfm = tmp_tfm;\n    return 0;\n}\n\n/*\n * crypto_integrity_compute_hmac - Compute HMAC for block\n * @ctx: context structure\n * @sector: sector number (included in MAC)\n * @data: block data\n * @len: data length\n * @tag: output HMAC tag\n */\nint crypto_integrity_compute_hmac(crypto_integrity_ctx *ctx,\n                                  sector_t sector,\n                                  const void *data, size_t len,\n                                  uint8_t *tag)\n{\n    uint8_t sector_le[8];\n    int ret;\n    void *desc = NULL; /* Mock descriptor */\n\n    /* Convert sector to little-endian */\n    sector_le[0] = sector & 0xFF;\n    sector_le[1] = (sector >> 8) & 0xFF;\n    sector_le[2] = (sector >> 16) & 0xFF;\n    sector_le[3] = (sector >> 24) & 0xFF;\n    sector_le[4] = (sector >> 32) & 0xFF;\n    sector_le[5] = (sector >> 40) & 0xFF;\n    sector_le[6] = (sector >> 48) & 0xFF;\n    sector_le[7] = (sector >> 56) & 0xFF;\n\n    ret = crypto_shash_init(desc);\n    if (ret)\n        return ret;\n\n    /* Include sector number to prevent block swapping attacks */\n    ret = crypto_shash_update(desc, sector_le, sizeof(sector_le));\n    if (ret)\n        return ret;\n\n    ret = crypto_shash_update(desc, data, len);\n    if (ret)\n        return ret;\n\n    return crypto_shash_final(desc, tag);\n}\n\n/*\n * crypto_integrity_verify_hmac - Verify HMAC for block\n * @ctx: context structure\n * @sector: sector number\n * @data: block data\n * @len: data length\n * @stored_tag: stored HMAC tag\n *\n * Returns 0 if valid, -EBADMSG if tampered\n */\nint crypto_integrity_verify_hmac(crypto_integrity_ctx *ctx,\n                                 sector_t sector,\n                                 const void *data, size_t len,\n                                 const uint8_t *stored_tag)\n{\n    uint8_t computed_tag[HMAC_TAG_SIZE];\n    int ret;\n\n    ret = crypto_integrity_compute_hmac(ctx, sector, data, len, computed_tag);\n    if (ret)\n        return ret;\n\n    ctx->blocks_verified++;\n\n    /* Constant-time comparison */\n    if (crypto_memneq(computed_tag, stored_tag, HMAC_TAG_SIZE)) {\n        ctx->tamper_attempts++;\n        return -EBADMSG;\n    }\n\n    return 0;\n}"
+  },
+  "score": 0.8,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8,
+    "hmac_covered": true,
+    "key_derivation_covered": true,
+    "tamper_covered": true,
+    "performance_covered": false,
+    "hmac_keywords_found": [
+      "hmac",
+      "mac",
+      "sha256",
+      "compute_hmac",
+      "verify"
+    ],
+    "key_keywords_found": [
+      "key",
+      "master"
+    ],
+    "tamper_keywords_found": [
+      "tamper",
+      "log",
+      "integrity"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "prompt_length": 5525,
+  "total_tokens": 3032
+}

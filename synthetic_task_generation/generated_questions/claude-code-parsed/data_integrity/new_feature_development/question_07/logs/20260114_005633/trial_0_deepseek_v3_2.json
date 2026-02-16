@@ -1,0 +1,45 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-14T01:10:49.896237",
+  "model": "sglang-deepseek-v3.2",
+  "run_timestamp": "20260114_005633",
+  "question_path": "data_integrity/new_feature_development/question_07",
+  "input_tokens": 1295,
+  "output_tokens": 2087,
+  "llm_response": {
+    "code": "#include <stddef.h>\n#include <string.h>\n#include <stdlib.h>\n#include <limits.h>\n#include <errno.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <time.h>\n\n#define MAX_NEARBY_DISTANCE 64\n#define SECONDS_PER_DAY 86400\n#define JIFFIES_PER_SEC ((unsigned long)100)\n\nstruct sector_event {\n    struct sector_event *next;\n    unsigned long timestamp_jiffies;\n    int event_type;\n};\n\nstruct sector_stats {\n    uint64_t sector;\n    struct sector_event *events;\n    int event_count;\n    int risk_score;\n    struct sector_stats *left;\n    struct sector_stats *right;\n    int color;\n};\n\nstruct disk_stats {\n    uint64_t total_sectors;\n    uint64_t age_hours;\n    int smart_reallocated_count;\n    int smart_pending_count;\n    int recent_error_rate;\n};\n\nstruct corruption_predictor {\n    void *device;\n    struct sector_stats *sector_tree;\n    struct disk_stats disk;\n};\n\ntypedef struct sector_stats * rb_node_t;\ntypedef struct corruption_predictor predictor_t;\n\nstatic struct sector_stats * find_or_create_sector_stats(predictor_t *cp, uint64_t sector) {\n    struct sector_stats **node = &cp->sector_tree;\n    struct sector_stats *parent = NULL;\n    while (*node) {\n        parent = *node;\n        if (sector < parent->sector) {\n            node = &parent->left;\n        } else if (sector > parent->sector) {\n            node = &parent->right;\n        } else {\n            return parent;\n        }\n    }\n    struct sector_stats *new_node = calloc(1, sizeof(struct sector_stats));\n    if (!new_node) return NULL;\n    new_node->sector = sector;\n    new_node->events = NULL;\n    new_node->event_count = 0;\n    new_node->risk_score = 0;\n    new_node->left = new_node->right = NULL;\n    new_node->color = 1;\n    *node = new_node;\n    return new_node;\n}\n\nstatic int count_nearby_errors(predictor_t *cp, uint64_t sector) {\n    if (!cp || !cp->sector_tree) return 0;\n    int count = 0;\n    struct sector_stats *stack[256];\n    int top = 0;\n    stack[top++] = cp->sector_tree;\n    while (top > 0) {\n        struct sector_stats *node = stack[--top];\n        if (node) {\n            uint64_t diff = (sector > node->sector) ? (sector - node->sector) : (node->sector - sector);\n            if (diff <= MAX_NEARBY_DISTANCE && diff != 0) {\n                count += node->event_count;\n            }\n            if (node->left) stack[top++] = node->left;\n            if (node->right) stack[top++] = node->right;\n        }\n    }\n    return count;\n}\n\nstatic int min(int a, int b) { return (a < b) ? a : b; }\n\nstatic int calculate_risk_score(predictor_t *cp, struct sector_stats *ss) {\n    int score = 0;\n    if (!cp || !ss) return 0;\n    score += min(ss->event_count * 10, 40);\n    score += count_nearby_errors(cp, ss->sector) * 4;\n    if (cp->disk.smart_reallocated_count > 10) score += 10;\n    if (cp->disk.smart_pending_count > 5) score += 10;\n    if (cp->disk.recent_error_rate > 10) score += 20;\n    else if (cp->disk.recent_error_rate > 5) score += 10;\n    return min(score, 100);\n}\n\nvoid predictor_record_event(predictor_t *cp, uint64_t sector, int event_type) {\n    if (!cp) return;\n    struct sector_stats *ss = find_or_create_sector_stats(cp, sector);\n    if (!ss) return;\n    struct sector_event *event = malloc(sizeof(struct sector_event));\n    if (!event) return;\n    event->timestamp_jiffies = (unsigned long)time(NULL) * JIFFIES_PER_SEC;\n    event->event_type = event_type;\n    event->next = ss->events;\n    ss->events = event;\n    ss->event_count++;\n    ss->risk_score = calculate_risk_score(cp, ss);\n}\n\nint predictor_get_high_risk(predictor_t *cp, int threshold, uint64_t *sectors, int max_sectors) {\n    if (!cp || !sectors || max_sectors <= 0) return 0;\n    int count = 0;\n    struct sector_stats *stack[256];\n    int top = 0;\n    stack[top++] = cp->sector_tree;\n    while (top > 0 && count < max_sectors) {\n        struct sector_stats *node = stack[--top];\n        if (node) {\n            if (node->risk_score >= threshold) {\n                sectors[count++] = node->sector;\n            }\n            if (node->left) stack[top++] = node->left;\n            if (node->right) stack[top++] = node->right;\n        }\n    }\n    return count;\n}\n\nstruct migration_rec {\n    uint64_t sector;\n    int risk_score;\n    int age_days;\n};\n\n#define MAX_RECS 1024\nstatic struct migration_rec migration_buffer[MAX_RECS];\nstatic int migration_count = 0;\n\nstatic void traverse_and_collect(struct sector_stats *node) {\n    if (!node) return;\n    traverse_and_collect(node->left);\n    if (migration_count < MAX_RECS) {\n        migration_buffer[migration_count].sector = node->sector;\n        migration_buffer[migration_count].risk_score = node->risk_score;\n        unsigned long now_jiffies = (unsigned long)time(NULL) * JIFFIES_PER_SEC;\n        if (node->events) {\n            unsigned long oldest = node->events->timestamp_jiffies;\n            struct sector_event *ev = node->events;\n            while (ev) {\n                if (ev->timestamp_jiffies < oldest) oldest = ev->timestamp_jiffies;\n                ev = ev->next;\n            }\n            unsigned long age_seconds = (now_jiffies - oldest) / JIFFIES_PER_SEC;\n            migration_buffer[migration_count].age_days = (int)(age_seconds / SECONDS_PER_DAY);\n        } else {\n            migration_buffer[migration_count].age_days = 0;\n        }\n        migration_count++;\n    }\n    traverse_and_collect(node->right);\n}\n\nstatic int compare_recs(const void *a, const void *b) {\n    const struct migration_rec *ra = (const struct migration_rec *)a;\n    const struct migration_rec *rb = (const struct migration_rec *)b;\n    if (ra->risk_score != rb->risk_score) return rb->risk_score - ra->risk_score;\n    return ra->age_days - rb->age_days;\n}\n\nvoid predictor_recommend_migration(predictor_t *cp) {\n    if (!cp) return;\n    migration_count = 0;\n    traverse_and_collect(cp->sector_tree);\n    qsort(migration_buffer, migration_count, sizeof(struct migration_rec), compare_recs);\n    int high_risk = 0, med_risk = 0;\n    for (int i = 0; i < migration_count; ++i) {\n        if (migration_buffer[i].risk_score >= 80) high_risk++;\n        else if (migration_buffer[i].risk_score >= 50) med_risk++;\n    }\n    printf(\"Migration Recommendations:\\n\");\n    printf(\"Total sectors in predictor: %d\\n\", migration_count);\n    printf(\"High-risk (>=80): %d sectors\\n\", high_risk);\n    printf(\"Medium-risk (>=50): %d sectors\\n\", med_risk);\n    printf(\"Top 10 sectors to migrate:\\n\");\n    for (int i = 0; i < 10 && i < migration_count; ++i) {\n        printf(\"  Sector %llu: risk=%d%%, first error age=%d days\\n\",\n               (unsigned long long)migration_buffer[i].sector,\n               migration_buffer[i].risk_score,\n               migration_buffer[i].age_days);\n    }\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "feature_engineering_covered": true,
+    "prediction_covered": true,
+    "action_covered": true,
+    "false_positive_covered": true,
+    "feature_keywords_found": [
+      "error",
+      "sector",
+      "smart",
+      "age",
+      "nearby"
+    ],
+    "prediction_keywords_found": [
+      "predict",
+      "risk",
+      "score",
+      "threshold",
+      "calculate"
+    ],
+    "action_keywords_found": [
+      "migrat",
+      "recommend"
+    ],
+    "false_positive_keywords_found": [
+      "threshold"
+    ]
+  },
+  "error": null,
+  "prompt_length": 5118,
+  "total_tokens": 3382
+}

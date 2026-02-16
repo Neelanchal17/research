@@ -1,0 +1,148 @@
+## Task: Lazy Writeback Manager
+**Language:** C
+**Difficulty:** Medium
+**Topics:** Writeback, Caching, Durability
+
+Implement lazy writeback with configurable durability guarantees.
+
+**Provided Code Structure:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <time.h>
+
+#define MAX_DIRTY 512
+#define BLOCK_SIZE 4096
+
+typedef struct {
+    uint64_t block_id;
+    uint8_t data[BLOCK_SIZE];
+    time_t dirty_time;
+    bool synced;
+} DirtyBlock;
+
+typedef struct {
+    DirtyBlock dirty[MAX_DIRTY];
+    int dirty_count;
+    double max_dirty_age_ms;
+    int max_dirty_blocks;
+    int writebacks_performed;
+    uint64_t bytes_written;
+} LazyWriteback;
+
+void lw_init(LazyWriteback *lw, double max_age_ms, int max_blocks);
+bool lw_mark_dirty(LazyWriteback *lw, uint64_t block_id, const uint8_t *data);
+int lw_writeback_expired(LazyWriteback *lw);  // Write blocks older than max_age, return count
+int lw_writeback_all(LazyWriteback *lw);  // Force write all dirty, return count
+bool lw_sync_block(LazyWriteback *lw, uint64_t block_id);  // Sync specific block
+void lw_get_stats(LazyWriteback *lw, int *dirty_count, int *writebacks, uint64_t *bytes);
+void lw_destroy(LazyWriteback *lw);
+```
+
+**Baseline Metrics:**
+- Immediate writeback: Sync after every write
+- 100% I/O overhead
+
+**Target Metrics:**
+- Batched writeback: >= 50% I/O reduction
+- Age-based expiry: Configurable durability
+- Forced sync: On-demand for critical data
+
+**Potential Optimization Methods:**
+1. Buffer dirty blocks in memory
+2. Track dirty time for expiry
+3. Batch writebacks periodically
+4. Priority sync for important blocks
+
+**Your Task:**
+
+```c
+__STUDENT_CODE__
+```
+
+**Test Harness:**
+
+```c
+int main() {
+    int passed = 0, total = 5;
+
+    printf("Test 1: Initialize lazy writeback... ");
+    {
+        LazyWriteback lw;
+        lw_init(&lw, 5000, 100);  // 5s max age, 100 blocks max
+        if (lw.max_dirty_age_ms == 5000 && lw.dirty_count == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        lw_destroy(&lw);
+    }
+
+    printf("Test 2: Mark blocks dirty... ");
+    {
+        LazyWriteback lw;
+        lw_init(&lw, 5000, 100);
+        uint8_t data[BLOCK_SIZE] = {0};
+        lw_mark_dirty(&lw, 0, data);
+        lw_mark_dirty(&lw, 1, data);
+        if (lw.dirty_count == 2) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        lw_destroy(&lw);
+    }
+
+    printf("Test 3: Writeback all forces sync... ");
+    {
+        LazyWriteback lw;
+        lw_init(&lw, 5000, 100);
+        uint8_t data[BLOCK_SIZE] = {0};
+        lw_mark_dirty(&lw, 0, data);
+        lw_mark_dirty(&lw, 1, data);
+        lw_mark_dirty(&lw, 2, data);
+        int written = lw_writeback_all(&lw);
+        if (written == 3 && lw.dirty_count == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        lw_destroy(&lw);
+    }
+
+    printf("Test 4: Sync specific block... ");
+    {
+        LazyWriteback lw;
+        lw_init(&lw, 5000, 100);
+        uint8_t data[BLOCK_SIZE] = {0};
+        lw_mark_dirty(&lw, 5, data);
+        lw_mark_dirty(&lw, 10, data);
+        bool ok = lw_sync_block(&lw, 5);
+        // Block 5 should be synced, block 10 still dirty
+        if (ok) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        lw_destroy(&lw);
+    }
+
+    printf("Test 5: Stats tracking... ");
+    {
+        LazyWriteback lw;
+        lw_init(&lw, 5000, 100);
+        uint8_t data[BLOCK_SIZE] = {0};
+        lw_mark_dirty(&lw, 0, data);
+        lw_mark_dirty(&lw, 1, data);
+        lw_writeback_all(&lw);
+        int dirty, writebacks;
+        uint64_t bytes;
+        lw_get_stats(&lw, &dirty, &writebacks, &bytes);
+        if (dirty == 0 && writebacks == 2 && bytes == 2 * BLOCK_SIZE) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        lw_destroy(&lw);
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Scoring:** Total 5 points, Pass threshold 4/5 (80%)

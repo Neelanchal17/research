@@ -1,0 +1,165 @@
+# Add Negative Lookup Caching (Cache "File Not Found")
+
+## Background
+Applications often check if files exist before creating them, or try multiple paths to find configuration files. Without negative lookup caching, each failed lookup requires an RPC to the server, even for paths that don't exist.
+
+Negative caching stores "file not found" results so repeated lookups for non-existent files can be answered locally. This is especially important for applications that probe multiple locations.
+
+## Problem
+The baseline implementation contacts the server for every lookup, even repeated lookups for non-existent files. We need to optimize this by caching negative results.
+
+## Required Implementation
+
+Implement the following functions for a negative lookup cache manager:
+
+```c
+/**
+ * Initialize the lookup manager with server latency and cache timeouts.
+ * @param mgr Pointer to the lookup manager structure to initialize; must not be NULL
+ * @param server_latency_ms Server latency in milliseconds
+ * @param positive_cache_timeout Timeout in seconds for positive cache entries (file found)
+ * @param negative_cache_timeout Timeout in seconds for negative cache entries (file not found)
+ */
+void lookup_manager_init(lookup_manager_t *mgr, double server_latency_ms,
+                         double positive_cache_timeout, double negative_cache_timeout);
+
+/**
+ * Create a file on the server.
+ * @param mgr Pointer to the initialized lookup manager
+ * @param path File path to create
+ * @return File handle (positive integer) on success
+ */
+int create_file(lookup_manager_t *mgr, const char *path);
+
+/**
+ * Delete a file from the server.
+ * @param mgr Pointer to the initialized lookup manager
+ * @param path File path to delete
+ */
+void delete_file(lookup_manager_t *mgr, const char *path);
+
+/**
+ * Look up a file using cache for both positive and negative results.
+ * @param mgr Pointer to the initialized lookup manager
+ * @param path File path to look up
+ * @return File handle if found, -1 if not found
+ */
+int lookup(lookup_manager_t *mgr, const char *path);
+
+/**
+ * Check if a file exists.
+ * @param mgr Pointer to the initialized lookup manager
+ * @param path File path to check
+ * @return 1 if file exists, 0 if not
+ */
+int exists(lookup_manager_t *mgr, const char *path);
+
+/**
+ * Invalidate cache entry for a path.
+ * @param mgr Pointer to the initialized lookup manager
+ * @param path File path whose cache entry should be invalidated
+ */
+void invalidate(lookup_manager_t *mgr, const char *path);
+
+/**
+ * Get the total number of server LOOKUP RPC calls performed.
+ * @param mgr Pointer to the initialized lookup manager
+ * @return Total LOOKUP RPC count
+ */
+int get_lookup_count(lookup_manager_t *mgr);
+```
+
+## Requirements
+1. Cache "file not found" results with configurable timeout
+2. Return cached negative results without server contact
+3. Invalidate negative cache entries when files are created
+4. Use shorter timeout for negative results than positive results
+5. Reduce lookup RPCs by at least 75% for repeated lookups of non-existent files
+
+## Scoring
+
+Total 5 points, Pass threshold 3/5 (60%)
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+#include <unistd.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define MAX_FILES 256
+#define MAX_CACHE_ENTRIES 256
+#define MAX_PATH_LEN 256
+
+/* Cache entry for lookup results */
+typedef struct {
+    char path[MAX_PATH_LEN];
+    int file_handle;      /* -1 for negative cache (file not found) */
+    double expires_at;
+    bool is_negative;     /* true if this is a negative cache entry */
+    bool in_use;
+} cache_entry_t;
+
+/* Server file entry */
+typedef struct {
+    char path[MAX_PATH_LEN];
+    int file_handle;
+    bool in_use;
+} server_file_t;
+
+/* Lookup manager with caching */
+typedef struct {
+    double server_latency_ms;
+    double positive_cache_timeout;
+    double negative_cache_timeout;
+    int lookup_count;          /* Number of server lookups performed */
+    int next_fh;               /* Next file handle to assign */
+    server_file_t server_files[MAX_FILES];
+    cache_entry_t cache[MAX_CACHE_ENTRIES];
+} lookup_manager_t;
+
+/* Helper function to get current time as double */
+static inline double get_current_time(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+/* Apply server latency */
+static inline void apply_latency(double ms) {
+    usleep((useconds_t)(ms * 1000));
+}
+
+/**
+ * Provided API: Perform server lookup.
+ * This function incurs network latency and increments lookup_count.
+ * Searches the server_files array for a matching path.
+ * @param mgr Pointer to the lookup manager
+ * @param path File path to look up on the server
+ * @return File handle if found, -1 if not found
+ */
+static int server_lookup(lookup_manager_t *mgr, const char *path);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

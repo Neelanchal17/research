@@ -1,0 +1,254 @@
+# Basic Implementation Question 4: RAID-5 Rotating Parity Mapper
+**Type:** UNIT_TEST
+**Difficulty:** Medium
+**Topics:** RAID, RAID-5, Rotating Parity, Block Mapping
+**Language:** C
+
+**Problem Statement:**
+Implement a RAID-5 block mapper that handles rotating parity placement. In RAID-5, the parity block rotates across all disks to eliminate the parity disk bottleneck present in RAID-4. For a stripe S with N disks, the parity disk is (S % N), and data blocks are mapped accordingly.
+
+Implement functions to:
+1. Determine which disk holds the parity for a given stripe
+2. Map a logical block to physical disk and offset
+3. Get all disk locations needed to read or reconstruct a block
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+typedef struct {
+    int num_disks;
+    int blocks_per_disk;
+} RAID5Mapper;
+
+typedef struct {
+    int disk;
+    int offset;
+    bool is_parity;
+} PhysicalBlock;
+
+typedef struct {
+    PhysicalBlock data_block;
+    PhysicalBlock parity_block;
+    PhysicalBlock other_data[16];  /* Other data blocks in stripe */
+    int num_other_data;
+} StripeInfo;
+
+/* Initialize RAID-5 mapper */
+void raid5_init(RAID5Mapper *mapper, int num_disks, int blocks_per_disk);
+
+/* Get which disk holds parity for a given stripe */
+int raid5_get_parity_disk(RAID5Mapper *mapper, int stripe_num);
+
+/* Map logical block to physical location */
+int raid5_logical_to_physical(RAID5Mapper *mapper, int logical_block,
+                               PhysicalBlock *result);
+
+/* Get full stripe info for a logical block (for reconstruction) */
+int raid5_get_stripe_info(RAID5Mapper *mapper, int logical_block,
+                          StripeInfo *info);
+
+/* Return logical capacity (excludes parity blocks) */
+int raid5_get_capacity(RAID5Mapper *mapper);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+typedef struct {
+    int num_disks;
+    int blocks_per_disk;
+} RAID5Mapper;
+
+typedef struct {
+    int disk;
+    int offset;
+    bool is_parity;
+} PhysicalBlock;
+
+typedef struct {
+    PhysicalBlock data_block;
+    PhysicalBlock parity_block;
+    PhysicalBlock other_data[16];
+    int num_other_data;
+} StripeInfo;
+
+/* Student implementation */
+__STUDENT_CODE__
+
+int main() {
+    RAID5Mapper mapper;
+    PhysicalBlock block;
+    StripeInfo info;
+    int passed = 0;
+
+    /* Test 1: Parity rotation - 4 disks */
+    raid5_init(&mapper, 4, 100);
+    int expected_parity[] = {0, 1, 2, 3, 0, 1, 2, 3};
+    int parity_correct = 1;
+    for (int s = 0; s < 8; s++) {
+        if (raid5_get_parity_disk(&mapper, s) != expected_parity[s]) {
+            parity_correct = 0;
+            break;
+        }
+    }
+    if (parity_correct) {
+        printf("Test 1 (parity rotation): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (parity rotation): FAIL\n");
+    }
+
+    /* Test 2: Logical block 0 mapping (stripe 0, parity on disk 0) */
+    /* Data blocks on disks 1,2,3 - block 0 -> disk 1, offset 0 */
+    raid5_init(&mapper, 4, 100);
+    if (raid5_logical_to_physical(&mapper, 0, &block) == 0 &&
+        block.disk == 1 && block.offset == 0 && !block.is_parity) {
+        printf("Test 2 (block 0 mapping): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (block 0 mapping): FAIL (disk=%d, offset=%d)\n",
+               block.disk, block.offset);
+    }
+
+    /* Test 3: Block 3 should be on stripe 1 (parity on disk 1) */
+    /* Stripe 1: data on disks 0,2,3 - logical 3 is first of stripe 1 -> disk 0 */
+    if (raid5_logical_to_physical(&mapper, 3, &block) == 0 &&
+        block.disk == 0 && block.offset == 1) {
+        printf("Test 3 (block 3 mapping): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (block 3 mapping): FAIL (disk=%d, offset=%d)\n",
+               block.disk, block.offset);
+    }
+
+    /* Test 4: Capacity calculation */
+    raid5_init(&mapper, 5, 200);
+    /* 5 disks, 200 blocks each, 4 data blocks per stripe */
+    /* Total stripes = 200, capacity = 200 * 4 = 800 */
+    if (raid5_get_capacity(&mapper) == 800) {
+        printf("Test 4 (capacity): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (capacity): FAIL (got %d, expected 800)\n",
+               raid5_get_capacity(&mapper));
+    }
+
+    /* Test 5: Stripe info for reconstruction */
+    raid5_init(&mapper, 4, 100);
+    if (raid5_get_stripe_info(&mapper, 0, &info) == 0 &&
+        info.parity_block.disk == 0 &&
+        info.num_other_data == 2) {
+        printf("Test 5 (stripe info): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (stripe info): FAIL\n");
+    }
+
+    /* Test 6: Out of range returns error */
+    raid5_init(&mapper, 4, 100);
+    if (raid5_logical_to_physical(&mapper, 500, &block) == -1) {
+        printf("Test 6 (out of range): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (out of range): FAIL\n");
+    }
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void raid5_init(RAID5Mapper *mapper, int num_disks, int blocks_per_disk) {
+    mapper->num_disks = num_disks;
+    mapper->blocks_per_disk = blocks_per_disk;
+}
+
+int raid5_get_parity_disk(RAID5Mapper *mapper, int stripe_num) {
+    return stripe_num % mapper->num_disks;
+}
+
+int raid5_logical_to_physical(RAID5Mapper *mapper, int logical_block,
+                               PhysicalBlock *result) {
+    int data_disks = mapper->num_disks - 1;
+    int capacity = mapper->blocks_per_disk * data_disks;
+
+    if (logical_block < 0 || logical_block >= capacity) {
+        return -1;
+    }
+
+    int stripe = logical_block / data_disks;
+    int block_in_stripe = logical_block % data_disks;
+    int parity_disk = raid5_get_parity_disk(mapper, stripe);
+
+    /* Data disk: skip parity disk in ordering */
+    int data_disk = block_in_stripe;
+    if (data_disk >= parity_disk) {
+        data_disk++;
+    }
+
+    result->disk = data_disk;
+    result->offset = stripe;
+    result->is_parity = false;
+    return 0;
+}
+
+int raid5_get_stripe_info(RAID5Mapper *mapper, int logical_block,
+                          StripeInfo *info) {
+    PhysicalBlock data_block;
+    if (raid5_logical_to_physical(mapper, logical_block, &data_block) != 0) {
+        return -1;
+    }
+
+    int data_disks = mapper->num_disks - 1;
+    int stripe = logical_block / data_disks;
+    int parity_disk = raid5_get_parity_disk(mapper, stripe);
+
+    info->data_block = data_block;
+    info->parity_block.disk = parity_disk;
+    info->parity_block.offset = stripe;
+    info->parity_block.is_parity = true;
+
+    info->num_other_data = 0;
+    for (int d = 0; d < mapper->num_disks; d++) {
+        if (d != parity_disk && d != data_block.disk) {
+            info->other_data[info->num_other_data].disk = d;
+            info->other_data[info->num_other_data].offset = stripe;
+            info->other_data[info->num_other_data].is_parity = false;
+            info->num_other_data++;
+        }
+    }
+    return 0;
+}
+
+int raid5_get_capacity(RAID5Mapper *mapper) {
+    return (mapper->num_disks - 1) * mapper->blocks_per_disk;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 5/6 (83%)
+
+**Answer Derivation:**
+In RAID-5 with left-symmetric layout:
+- Parity disk for stripe S = S mod N
+- Data blocks skip the parity disk in their mapping
+- For logical block L: stripe = L / (N-1), position = L mod (N-1)
+- Physical disk = position + (position >= parity_disk ? 1 : 0)
+- Capacity = (N-1) * blocks_per_disk (one disk worth used for parity)

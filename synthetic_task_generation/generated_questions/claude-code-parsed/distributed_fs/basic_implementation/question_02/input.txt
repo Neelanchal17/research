@@ -1,0 +1,127 @@
+# NFS Attribute Cache Implementation
+
+## Background
+In NFS, clients frequently need to check if their cached files are still valid. The naive approach of sending GETATTR requests for every file access would flood the server with requests. To solve this, NFS clients use an attribute cache that stores file attributes (like modification time, size, permissions) along with a timeout value.
+
+When a client needs to validate a cached file, it first checks the attribute cache. If the cached attributes have not timed out, the client uses them to validate the file without contacting the server. If the attributes have expired, the client must fetch fresh attributes from the server.
+
+## Required Implementation
+
+Implement an NFS attribute cache with timeout-based validation:
+
+```c
+/**
+ * Initialize the attribute cache with a specified timeout value.
+ * @param cache Pointer to the cache structure to initialize; must not be NULL
+ * @param timeout_sec Timeout in seconds after which cached entries expire; must be > 0
+ */
+void attr_cache_init(attr_cache_t *cache, int timeout_sec);
+
+/**
+ * Store file attributes in the cache for a given file handle.
+ * @param cache Pointer to the initialized cache structure
+ * @param fh Pointer to the file handle identifying the file
+ * @param attrs Pointer to the attributes to store (size, mtime, mode)
+ * @param current_time Current time used to timestamp the cache entry
+ * @return 0 on success, -1 if cache is full and no invalid entries available
+ */
+int attr_cache_store(attr_cache_t *cache, nfs_fh_t *fh, file_attrs_t *attrs, time_t current_time);
+
+/**
+ * Look up cached attributes for a file handle.
+ * @param cache Pointer to the initialized cache structure
+ * @param fh Pointer to the file handle to look up
+ * @param attrs_out Output parameter that receives the cached attributes if found; must not be NULL
+ * @param current_time Current time used to check if entry has expired
+ * @return 0 if entry found and not expired, -1 if not found or expired (cache_time + timeout <= current_time)
+ */
+int attr_cache_lookup(attr_cache_t *cache, nfs_fh_t *fh, file_attrs_t *attrs_out, time_t current_time);
+
+/**
+ * Invalidate a specific cache entry for a file handle.
+ * @param cache Pointer to the initialized cache structure
+ * @param fh Pointer to the file handle whose cache entry should be invalidated
+ * @return 0 on success, -1 if entry not found
+ */
+int attr_cache_invalidate(attr_cache_t *cache, nfs_fh_t *fh);
+
+/**
+ * Check if a file has changed based on modification time comparison.
+ * @param cache Pointer to the initialized cache structure
+ * @param fh Pointer to the file handle to check
+ * @param server_mtime The server's current modification time for the file
+ * @param current_time Current time used to check cache validity
+ * @return true if file changed (mtime differs) or entry not found/expired, false if unchanged
+ */
+bool attr_cache_file_changed(attr_cache_t *cache, nfs_fh_t *fh, time_t server_mtime, time_t current_time);
+```
+
+## Requirements
+1. `attr_cache_init`: Initialize cache with given timeout, set all entries invalid, entry_count to 0
+2. `attr_cache_store`: Store attrs for fh, recording current_time as cache_time; reuse invalid entries first
+3. `attr_cache_lookup`: Return attrs if entry exists, is valid, and has not timed out (cache_time + timeout > current_time)
+4. `attr_cache_invalidate`: Mark the entry for the given fh as invalid
+5. `attr_cache_file_changed`: Return true if server_mtime differs from cached mtime (or entry not found/expired)
+
+## Scoring
+
+Total 6 points, Pass threshold 4/6 (67%)
+
+Provide your implementation of the five functions.
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define MAX_CACHE_ENTRIES 32
+
+typedef struct {
+    uint32_t volume_id;
+    uint32_t inode_num;
+    uint32_t generation;
+} nfs_fh_t;
+
+typedef struct {
+    uint64_t size;
+    time_t mtime;
+    uint32_t mode;
+} file_attrs_t;
+
+typedef struct {
+    nfs_fh_t fh;
+    file_attrs_t attrs;
+    time_t cache_time;
+    bool valid;
+} cache_entry_t;
+
+typedef struct {
+    cache_entry_t entries[MAX_CACHE_ENTRIES];
+    int timeout_sec;
+    int entry_count;
+} attr_cache_t;
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

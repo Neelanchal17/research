@@ -1,0 +1,36 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T22:19:58.397044",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_215529",
+  "question_path": "data_integrity/performance_optimizations/question_02",
+  "input_tokens": 785,
+  "output_tokens": 4476,
+  "total_tokens": 5261,
+  "prompt_length": 3098,
+  "llm_response": {
+    "code": "struct parallel_scrub_ctx {\n    struct btrfs_fs_info *fs_info;\n    struct workqueue_struct *scrub_wq;\n    atomic_t active_workers;\n    int max_parallel;\n    struct list_head disk_list;\n    spinlock_t lock;\n    struct {\n        struct btrfs_device *dev;\n        u32 error_count;\n        unsigned long last_error_jiffies;\n    } device_errors[MAX_DEVICES];\n};\n\nstatic int get_current_parallelism(struct parallel_scrub_ctx *ctx)\n{\n    time_t current_time;\n    struct tm *time_info;\n    int hour;\n\n    current_time = time(NULL);\n    time_info = localtime(&current_time);\n    hour = time_info->tm_hour;\n\n    if (hour >= 8 && hour < 18) {\n        return ctx->max_parallel / 2;\n    }\n    return ctx->max_parallel;\n}\n\nstruct disk_entry {\n    struct list_head list;\n    struct btrfs_device *dev;\n    u32 error_count;\n};\n\nstatic int compare_error_count(void *priv, const struct list_head *a, const struct list_head *b)\n{\n    struct disk_entry *entry_a = container_of(a, struct disk_entry, list);\n    struct disk_entry *entry_b = container_of(b, struct disk_entry, list);\n\n    if (entry_a->error_count > entry_b->error_count) {\n        return -1;\n    } else if (entry_a->error_count < entry_b->error_count) {\n        return 1;\n    }\n    return 0;\n}\n\nstatic void prioritize_disks(struct parallel_scrub_ctx *ctx)\n{\n    struct list_head sorted_list;\n    struct disk_entry *entry, *tmp;\n\n    INIT_LIST_HEAD(&sorted_list);\n\n    spin_lock(&ctx->lock);\n    list_for_each_entry_safe(entry, tmp, &ctx->disk_list, list) {\n        list_move_tail(&entry->list, &sorted_list);\n    }\n    list_sort(NULL, &sorted_list, compare_error_count);\n    list_splice(&sorted_list, &ctx->disk_list);\n    spin_unlock(&ctx->lock);\n}\n\nstatic void scrub_worker(struct work_struct *work)\n{\n    struct scrub_work *swork = container_of(work, struct scrub_work, work);\n    struct parallel_scrub_ctx *ctx = swork->ctx;\n    \n    btrfs_scrub_dev(swork->dev, swork->start, swork->end, &swork->progress);\n    \n    kfree(swork);\n    atomic_dec(&ctx->active_workers);\n}\n\nstatic int schedule_scrub_work(struct parallel_scrub_ctx *ctx, struct btrfs_device *dev)\n{\n    struct scrub_work *swork;\n    int parallelism;\n    \n    parallelism = get_current_parallelism(ctx);\n    if (atomic_read(&ctx->active_workers) >= parallelism) {\n        return -EBUSY;\n    }\n    \n    swork = kmalloc(sizeof(*swork), GFP_KERNEL);\n    if (!swork) {\n        return -ENOMEM;\n    }\n    \n    swork->ctx = ctx;\n    swork->dev = dev;\n    swork->start = 0;\n    swork->end = (u64)-1;\n    INIT_WORK(&swork->work, scrub_worker);\n    \n    atomic_inc(&ctx->active_workers);\n    queue_work(ctx->scrub_wq, &swork->work);\n    return 0;\n}\n\nstatic int parallel_scrub_start(struct parallel_scrub_ctx *ctx)\n{\n    struct disk_entry *entry;\n    int scheduled = 0;\n    \n    prioritize_disks(ctx);\n    \n    spin_lock(&ctx->lock);\n    list_for_each_entry(entry, &ctx->disk_list, list) {\n        if (schedule_scrub_work(ctx, entry->dev) == 0) {\n            scheduled++;\n        }\n    }\n    spin_unlock(&ctx->lock);\n    \n    return scheduled;\n}"
+  },
+  "score": 0.85,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.85,
+    "parallelization_covered": true,
+    "throttling_covered": false,
+    "calculation_covered": true,
+    "parallelization_keywords_found": [
+      "parallel",
+      "max_parallel",
+      "worker"
+    ],
+    "throttling_keywords_found": [
+      "schedule"
+    ],
+    "calculation_keywords_found": [
+      "priorit",
+      "error"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

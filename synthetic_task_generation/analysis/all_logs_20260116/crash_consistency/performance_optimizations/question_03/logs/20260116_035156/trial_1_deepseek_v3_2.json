@@ -1,0 +1,25 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-16T08:33:14.766768",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "crash_consistency/performance_optimizations/question_03",
+  "input_tokens": 798,
+  "output_tokens": 3739,
+  "total_tokens": 4537,
+  "prompt_length": 3185,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\nvoid jp_init(JournalPlacement *jp, uint64_t journal_size_mb) {\n    if (!jp) {\n        return;\n    }\n    memset(jp, 0, sizeof(JournalPlacement));\n    jp->journal_size_blocks = (journal_size_mb * 1024 * 1024) / 4096;\n}\n\nvoid jp_add_zone(JournalPlacement *jp, uint64_t start, uint64_t end, ZoneType type) {\n    if (!jp || jp->zone_count >= MAX_ZONES) {\n        return;\n    }\n    DiskZone *zone = &jp->zones[jp->zone_count];\n    zone->start_lba = start;\n    zone->end_lba = end;\n    zone->type = type;\n    \n    if (type == ZONE_OUTER) {\n        zone->bandwidth_mbps = 150.0;\n    } else if (type == ZONE_MIDDLE) {\n        zone->bandwidth_mbps = 125.0;\n    } else {\n        zone->bandwidth_mbps = 100.0;\n    }\n    \n    jp->zone_count++;\n}\n\ndouble jp_estimate_bandwidth(JournalPlacement *jp) {\n    if (!jp || jp->journal_start == 0) {\n        return 0.0;\n    }\n    for (int i = 0; i < jp->zone_count; i++) {\n        DiskZone *zone = &jp->zones[i];\n        if (jp->journal_start >= zone->start_lba && jp->journal_end <= zone->end_lba) {\n            return zone->bandwidth_mbps;\n        }\n    }\n    return 0.0;\n}\n\ndouble jp_estimate_seek_distance(JournalPlacement *jp, uint64_t data_start, uint64_t data_end) {\n    if (!jp || data_end < data_start) {\n        return -1.0;\n    }\n    uint64_t journal_mid = (jp->journal_start + jp->journal_end) / 2;\n    uint64_t data_mid = (data_start + data_end) / 2;\n    uint64_t distance = (journal_mid > data_mid) ? (journal_mid - data_mid) : (data_mid - journal_mid);\n    double seek_ms = (distance * 8.0) / (1024 * 1024);\n    return seek_ms;\n}\n\nvoid jp_select_location(JournalPlacement *jp) {\n    if (!jp || jp->zone_count == 0) {\n        return;\n    }\n    \n    int best_zone_idx = -1;\n    double best_score = -1.0;\n    \n    for (int i = 0; i < jp->zone_count; i++) {\n        DiskZone *zone = &jp->zones[i];\n        uint64_t zone_size = zone->end_lba - zone->start_lba + 1;\n        if (zone_size < jp->journal_size_blocks) {\n            continue;\n        }\n        \n        double bandwidth_score = zone->bandwidth_mbps / 150.0;\n        \n        uint64_t potential_start = zone->start_lba;\n        uint64_t potential_end = potential_start + jp->journal_size_blocks - 1;\n        \n        uint64_t journal_mid = (potential_start + potential_end) / 2;\n        double total_seek = 0.0;\n        int count = 0;\n        \n        for (int j = 0; j < jp->zone_count; j++) {\n            DiskZone *data_zone = &jp->zones[j];\n            uint64_t data_mid = (data_zone->start_lba + data_zone->end_lba) / 2;\n            uint64_t distance = (journal_mid > data_mid) ? (journal_mid - data_mid) : (data_mid - journal_mid);\n            total_seek += distance;\n            count++;\n        }\n        \n        double avg_seek = (count > 0) ? total_seek / count : 0.0;\n        double seek_score = (avg_seek > 0) ? (4.0 * 1024 * 1024) / (avg_seek * 8.0) : 1.0;\n        \n        double score = bandwidth_score * 0.6 + seek_score * 0.4;\n        \n        if (score > best_score) {\n            best_score = score;\n            best_zone_idx = i;\n        }\n    }\n    \n    if (best_zone_idx >= 0) {\n        DiskZone *best_zone = &jp->zones[best_zone_idx];\n        jp->journal_start = best_zone->start_lba;\n        jp->journal_end = jp->journal_start + jp->journal_size_blocks - 1;\n    }\n}"
+  },
+  "score": 0.6,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6,
+    "passed": 3,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Initialize journal placement... PASS\nTest 2: Add disk zones... PASS\nTest 3: Select optimal location (outer zone)... FAIL\nTest 4: Estimate bandwidth... FAIL\nTest 5: Estimate seek distance... PASS\n\nScore: 3/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

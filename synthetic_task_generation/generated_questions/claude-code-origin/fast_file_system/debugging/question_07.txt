@@ -1,0 +1,98 @@
+# Debugging Question 7: Superblock Checksum Calculation Error
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** Fast File System, Superblock, Checksum
+**Language:** C
+
+**Buggy Code:**
+```c
+struct ffs_superblock {
+    uint32_t magic;
+    uint32_t block_size;
+    uint32_t num_cg;
+    uint32_t blocks_per_cg;
+    uint32_t checksum;
+};
+
+uint32_t calculate_checksum(struct ffs_superblock *sb) {
+    uint32_t sum = 0;
+    uint32_t *ptr = (uint32_t *)sb;
+    // BUG ON LINE 12: Includes checksum field in calculation
+    int num_words = sizeof(struct ffs_superblock) / sizeof(uint32_t);  // Line 12
+
+    for (int i = 0; i < num_words; i++) {
+        sum ^= ptr[i];
+    }
+    return sum;
+}
+
+int verify_superblock(struct ffs_superblock *sb) {
+    uint32_t saved = sb->checksum;
+    uint32_t computed = calculate_checksum(sb);
+    return (saved == computed) ? 0 : -1;
+}
+```
+
+**Expected Answer:**
+- Bug Location: Line 12
+- Bug Type: Checksum calculation includes the checksum field itself
+- This causes verification to always fail after checksum is stored
+
+**Expected Fix:**
+```c
+// Line 12 should be:
+int num_words = (sizeof(struct ffs_superblock) - sizeof(uint32_t)) / sizeof(uint32_t);
+// Or alternatively, exclude the last word in the loop
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+struct ffs_superblock {
+    uint32_t magic;
+    uint32_t block_size;
+    uint32_t num_cg;
+    uint32_t blocks_per_cg;
+    uint32_t checksum;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct ffs_superblock sb;
+    int passed = 0;
+
+    sb.magic = 0x12345678;
+    sb.block_size = 4096;
+    sb.num_cg = 8;
+    sb.blocks_per_cg = 1024;
+    sb.checksum = 0;
+
+    /* Test 1: Calculate checksum */
+    sb.checksum = calculate_checksum(&sb);
+    if (sb.checksum != 0) {
+        printf("Test 1 (calc checksum): PASS\n"); passed++;
+    } else { printf("Test 1 (calc checksum): FAIL\n"); }
+
+    /* Test 2: Verify passes after setting checksum */
+    if (verify_superblock(&sb) == 0) {
+        printf("Test 2 (verify pass): PASS\n"); passed++;
+    } else { printf("Test 2 (verify pass): FAIL\n"); }
+
+    /* Test 3: Corruption detected */
+    sb.block_size = 8192;  /* Corrupt a field */
+    if (verify_superblock(&sb) != 0) {
+        printf("Test 3 (detect corrupt): PASS\n"); passed++;
+    } else { printf("Test 3 (detect corrupt): FAIL\n"); }
+
+    printf("Score: %d/3\n", passed);
+    return passed == 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 3 points

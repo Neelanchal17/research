@@ -1,0 +1,45 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-13T01:24:55.383430",
+  "model": "sglang-deepseek-v3.2",
+  "question_path": "data_integrity/new_feature_development/question_09",
+  "input_tokens": 1580,
+  "output_tokens": 1782,
+  "llm_response": {
+    "code": "/*\n * Complete implementation of application-aware integrity system\n */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/*\n * Note: Structs are pre-declared in test harness.\n * We only implement function bodies below.\n */\n\n/*\n * aai_init - Initialize application-aware integrity\n * @aai: context structure\n */\nvoid aai_init(struct app_aware_integrity *aai)\n{\n    INIT_LIST_HEAD(&aai->validators);\n    rwlock_init(&aai->lock);\n    atomic_set(&aai->unknown_format_count, 0);\n    aai->strict_mode = false;\n}\n\n/*\n * aai_register_validator - Register format-specific validator\n * @aai: context structure\n * @name: format name (e.g., \"jpeg\", \"sqlite\")\n * @detect: detection function\n * @validate_format: format validation function\n * @validate_semantic: semantic validation function (optional)\n */\nint aai_register_validator(struct app_aware_integrity *aai,\n                            const char *name,\n                            format_detect_fn detect,\n                            format_validate_fn validate_format,\n                            format_validate_fn validate_semantic)\n{\n    struct format_validator *fv;\n    size_t name_len;\n\n    if (!aai || !name || !detect || !validate_format)\n        return -EINVAL;\n\n    name_len = strlen(name);\n    if (name_len == 0 || name_len >= 32)\n        return -EINVAL;\n\n    fv = malloc(sizeof(*fv));\n    if (!fv)\n        return -ENOMEM;\n\n    memset(fv, 0, sizeof(*fv));\n    strncpy(fv->name, name, sizeof(fv->name) - 1);\n    fv->name[sizeof(fv->name) - 1] = '\\0';\n    fv->detect = detect;\n    fv->validate_format = validate_format;\n    fv->validate_semantic = validate_semantic;\n\n    write_lock(&aai->lock);\n    list_add_tail(&fv->list, &aai->validators);\n    write_unlock(&aai->lock);\n\n    return 0;\n}\n\n/*\n * aai_validate - Perform multi-level validation\n * @aai: context structure\n * @data: file data\n * @len: data length\n * @filename: optional filename for detection\n * @result: output validation result\n */\nint aai_validate(struct app_aware_integrity *aai,\n                  const void *data, size_t len,\n                  const char *filename,\n                  struct validation_result *result)\n{\n    struct format_validator *fv;\n    const char *detected = \"unknown\";\n    bool found = false;\n\n    if (!aai || !data || !result)\n        return -EINVAL;\n\n    memset(result, 0, sizeof(*result));\n    result->checksum_valid = true;\n    result->format_valid = false;\n    result->semantic_valid = false;\n    result->detected_format = \"unknown\";\n    result->error_code = 0;\n\n    if (len == 0) {\n        result->error_code = -EINVAL;\n        return 0;\n    }\n\n    read_lock(&aai->lock);\n    list_for_each_entry(fv, &aai->validators, list) {\n        if (fv->detect && fv->detect(data, len, filename)) {\n            detected = fv->name;\n            found = true;\n\n            if (fv->validate_format) {\n                int ret = fv->validate_format(data, len);\n                result->format_valid = (ret == 0);\n                if (ret != 0)\n                    result->error_code = ret;\n            }\n\n            if (fv->validate_semantic && result->format_valid) {\n                int ret = fv->validate_semantic(data, len);\n                result->semantic_valid = (ret == 0);\n                if (ret != 0 && result->error_code == 0)\n                    result->error_code = ret;\n            }\n            break;\n        }\n    }\n    read_unlock(&aai->lock);\n\n    result->detected_format = detected;\n\n    if (!found) {\n        atomic_inc(&aai->unknown_format_count);\n        if (aai->strict_mode) {\n            result->error_code = -EINVAL;\n        }\n    }\n\n    return 0;\n}\n\n/*\n * Example: JPEG validator implementation\n */\nbool jpeg_detect(const void *data, size_t len, const char *filename)\n{\n    const uint8_t *d = (const uint8_t *)data;\n    \n    if (len < 2 || !data)\n        return false;\n    \n    if (d[0] == 0xFF && d[1] == 0xD8)\n        return true;\n    \n    if (filename) {\n        const char *ext = strrchr(filename, '.');\n        if (ext && (strcasecmp(ext, \".jpg\") == 0 ||\n                    strcasecmp(ext, \".jpeg\") == 0 ||\n                    strcasecmp(ext, \".jfif\") == 0)) {\n            return true;\n        }\n    }\n    \n    return false;\n}\n\nint jpeg_validate_format(const void *data, size_t len)\n{\n    const uint8_t *d = (const uint8_t *)data;\n    \n    if (len < 4 || !data)\n        return -EINVAL;\n    \n    if (d[0] != 0xFF || d[1] != 0xD8)\n        return -EINVAL;\n    \n    if (d[len-2] != 0xFF || d[len-1] != 0xD9)\n        return -EINVAL;\n    \n    return 0;\n}\n\n/*\n * Helper functions (simulating kernel APIs with standard C)\n */\nvoid INIT_LIST_HEAD(struct list_head *head)\n{\n    head->next = head;\n    head->prev = head;\n}\n\nvoid list_add_tail(struct list_head *new, struct list_head *head)\n{\n    struct list_head *prev = head->prev;\n    new->next = head;\n    new->prev = prev;\n    prev->next = new;\n    head->prev = new;\n}\n\nvoid rwlock_init(rwlock_t *lock)\n{\n    lock->lock = 0;\n}\n\nvoid write_lock(rwlock_t *lock)\n{\n    lock->lock = 1;\n}\n\nvoid write_unlock(rwlock_t *lock)\n{\n    lock->lock = 0;\n}\n\nvoid read_lock(rwlock_t *lock)\n{\n    lock->lock = 1;\n}\n\nvoid read_unlock(rwlock_t *lock)\n{\n    lock->lock = 0;\n}\n\nvoid atomic_set(atomic_t *v, int i)\n{\n    v->counter = i;\n}\n\nvoid atomic_inc(atomic_t *v)\n{\n    v->counter++;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "validator_covered": true,
+    "multi_level_covered": true,
+    "format_covered": true,
+    "fallback_covered": true,
+    "validator_keywords_found": [
+      "validator",
+      "register",
+      "api"
+    ],
+    "multi_level_keywords_found": [
+      "level",
+      "checksum",
+      "format",
+      "semantic",
+      "validate",
+      "multi",
+      "structure"
+    ],
+    "format_keywords_found": [
+      "format",
+      "detect"
+    ],
+    "fallback_keywords_found": [
+      "unknown",
+      "standard"
+    ]
+  },
+  "error": null,
+  "prompt_length": 5900,
+  "total_tokens": 3362
+}

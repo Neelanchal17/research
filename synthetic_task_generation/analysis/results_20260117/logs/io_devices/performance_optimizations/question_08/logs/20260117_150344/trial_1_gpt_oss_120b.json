@@ -1,0 +1,28 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-17T15:39:58.211592",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "io_devices/performance_optimizations/question_08",
+  "input_tokens": 1270,
+  "output_tokens": 1678,
+  "total_tokens": 2948,
+  "prompt_length": 5283,
+  "llm_response": {
+    "code": "/*\n * Implementation of batched command submission API.\n * Assumes the structs are defined elsewhere as per the test harness.\n */\n\n#include <string.h>\n#include <stdint.h>\n\n/* Initialize the batched queue with limits.\n * n        -> max_batch (maximum commands per batch)\n * n2       -> max_delay_us (not used in this simplified implementation)\n */\nvoid batch_init(struct batched_queue *q, int n, int n2)\n{\n    if (!q)\n        return;\n    q->max_batch = (n > 0 && n <= MAX_BATCH_SIZE) ? n : MAX_BATCH_SIZE;\n    q->max_delay_us = n2;               /* retained for compatibility */\n    q->batch_count = 0;\n    q->next_cmd_id = 1;                 /* start command IDs from 1 */\n    q->completed_count = 0;\n    q->total_commands = 0;\n    q->total_submissions = 0;\n    q->total_batch_size = 0ULL;\n}\n\n/* Submit a command to the batch queue. The command data is copied (truncated to 64 bytes).\n * If the batch reaches the configured maximum size, it is automatically flushed.\n */\nvoid batch_submit_command(struct batched_queue *q, uint8_t *data, int n2)\n{\n    if (!q || !data || n2 <= 0)\n        return;\n\n    /* Assign an ID */\n    int cmd_id = q->next_cmd_id++;\n\n    /* Store the command in the batch buffer */\n    struct command *cmd = &q->batch[q->batch_count];\n    cmd->cmd_id = cmd_id;\n    size_t copy_len = (n2 > 64) ? 64 : (size_t)n2;\n    memcpy(cmd->data, data, copy_len);\n    if (copy_len < 64)\n        memset(cmd->data + copy_len, 0, 64 - copy_len);\n\n    q->batch_count++;\n\n    /* Auto\u2011flush if we hit the batch limit */\n    if (q->batch_count >= q->max_batch)\n        batch_flush(q);\n}\n\n/* Flush the accumulated batch to the (simulated) device.\n * Returns the number of commands that were flushed.\n */\nint batch_flush(struct batched_queue *q)\n{\n    if (!q || q->batch_count == 0)\n        return 0;\n\n    int flushed = q->batch_count;\n\n    /* Update statistics */\n    q->total_submissions++;\n    q->total_commands += flushed;\n    q->total_batch_size += (uint64_t)flushed;\n\n    /* Simulate completion: copy command IDs to the completed list. */\n    for (int i = 0; i < flushed; ++i) {\n        if (q->completed_count < MAX_COMMANDS) {\n            q->completed[q->completed_count++] = q->batch[i].cmd_id;\n        }\n    }\n\n    /* Reset the batch */\n    q->batch_count = 0;\n\n    return flushed;\n}\n\n/* Return a simple efficiency metric.\n * If no submissions have occurred yet, efficiency is reported as 0.\n * The metric is total_commands / total_submissions (integer division).\n */\nint batch_get_efficiency(struct batched_queue *q)\n{\n    if (!q || q->total_submissions == 0)\n        return 0;\n    return q->total_commands / q->total_submissions;\n}\n\n/* Return the total number of batch submissions performed. */\nint batch_get_submission_count(struct batched_queue *q)\n{\n    if (!q)\n        return 0;\n    return q->total_submissions;\n}\n\n/* Poll for completed command IDs.\n * Copies up to n2 IDs into the provided buffer and clears the internal completed list.\n * Returns the number of IDs copied.\n */\nint batch_poll_completions(struct batched_queue *q, int *completed_ids, int n2)\n{\n    if (!q || !completed_ids || n2 <= 0)\n        return 0;\n\n    int to_copy = (q->completed_count < n2) ? q->completed_count : n2;\n    for (int i = 0; i < to_copy; ++i) {\n        completed_ids[i] = q->completed[i];\n    }\n\n    /* Shift remaining IDs (if any) to the front */\n    if (to_copy < q->completed_count) {\n        memmove(q->completed,\n                q->completed + to_copy,\n                (q->completed_count - to_copy) * sizeof(int));\n    }\n    q->completed_count -= to_copy;\n\n    return to_copy;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "student_time": 0.004685,
+    "reference_time": 0.003998,
+    "time_ratio": 1.1718359179589795,
+    "compiled": true,
+    "output": "Test 1 (batch efficiency 25.00): PASS\nTest 2 (submissions 4): PASS\nTest 3 (single command flush): PASS\nTest 4 (completions 10): PASS\nTest 5 (auto-flush, 3 submissions): PASS\nScore: 5/5\nPERF_TIME: 0.004685\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

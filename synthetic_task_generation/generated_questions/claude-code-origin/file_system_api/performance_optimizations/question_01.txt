@@ -1,0 +1,192 @@
+# Performance Optimizations Question 1: Buffered Write Batching
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** File System API, Optimization, Buffering and Batch Operations
+**Language:** C
+
+**Performance Metric:** Write throughput (MB/s) and system call count per second
+**Measurement Method:** Measure time to write N log entries and count write() calls
+**Baseline:** 1.28 MB/s with 10,000 syscalls/sec (128 bytes per write)
+**Target:** >50 MB/s with <500 syscalls/sec
+
+**Potential Optimization Methods:**
+- Application-level write buffering with 4KB-64KB buffers
+- Periodic flush based on buffer fullness or time threshold
+- Batch multiple log entries before write()
+- Use writev() for scatter-gather I/O
+
+**Scenario:**
+A logging application writes individual log entries (average 128 bytes each) to a file. The current implementation calls write() for each log entry, resulting in 10,000 system calls per second.
+
+**Unoptimized Code:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <time.h>
+
+#define LOG_ENTRY_SIZE 128
+
+/* Baseline: One syscall per log entry */
+void log_entry_baseline(int fd, const char* msg, size_t len) {
+    write(fd, msg, len);  /* Called 10,000 times/second */
+}
+```
+
+**Required Implementation:**
+```c
+#define BUFFER_SIZE 4096
+#define FLUSH_TIMEOUT_MS 10
+
+struct buffered_writer {
+    int fd;
+    char buffer[BUFFER_SIZE];
+    size_t buf_pos;
+    int write_count;
+    struct timespec last_flush;
+};
+
+/* Initialize buffered writer */
+void bw_init(struct buffered_writer *bw, int fd);
+
+/* Write to buffer, flush if full */
+void bw_write(struct buffered_writer *bw, const char *data, size_t len);
+
+/* Flush buffer to file */
+void bw_flush(struct buffered_writer *bw);
+
+/* Check if flush needed based on timeout */
+void bw_check_timeout(struct buffered_writer *bw);
+
+/* Get number of write() syscalls made */
+int bw_get_write_count(struct buffered_writer *bw);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <time.h>
+#include <unistd.h>
+
+#define BUFFER_SIZE 4096
+#define FLUSH_TIMEOUT_MS 10
+#define LOG_ENTRY_SIZE 128
+#define NUM_ENTRIES 10000
+
+static int total_writes = 0;
+static size_t total_bytes = 0;
+
+ssize_t mock_write(int fd, const void *buf, size_t count) {
+    total_writes++;
+    total_bytes += count;
+    return count;
+}
+
+#define write mock_write
+
+struct buffered_writer {
+    int fd;
+    char buffer[BUFFER_SIZE];
+    size_t buf_pos;
+    int write_count;
+    struct timespec last_flush;
+};
+
+__STUDENT_CODE__
+
+#undef write
+
+int main() {
+    int passed = 0;
+    struct buffered_writer bw;
+    char log_msg[LOG_ENTRY_SIZE];
+    memset(log_msg, 'A', LOG_ENTRY_SIZE - 1);
+    log_msg[LOG_ENTRY_SIZE - 1] = '\n';
+
+    /* Test 1: Buffering reduces syscalls */
+    total_writes = 0;
+    total_bytes = 0;
+    bw_init(&bw, 1);
+    for (int i = 0; i < NUM_ENTRIES; i++) {
+        bw_write(&bw, log_msg, LOG_ENTRY_SIZE);
+    }
+    bw_flush(&bw);  /* Final flush */
+
+    /* Should have far fewer writes than entries */
+    int expected_max_writes = NUM_ENTRIES * LOG_ENTRY_SIZE / BUFFER_SIZE + 10;
+    if (total_writes <= expected_max_writes && total_writes > 0) {
+        printf("Test 1 (syscall reduction): PASS (writes=%d, expected<=%d)\n",
+               total_writes, expected_max_writes);
+        passed++;
+    } else {
+        printf("Test 1 (syscall reduction): FAIL (writes=%d)\n", total_writes);
+    }
+
+    /* Test 2: All data written */
+    if (total_bytes == NUM_ENTRIES * LOG_ENTRY_SIZE) {
+        printf("Test 2 (all data written): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (all data written): FAIL (bytes=%zu, expected=%d)\n",
+               total_bytes, NUM_ENTRIES * LOG_ENTRY_SIZE);
+    }
+
+    /* Test 3: Write count tracking */
+    if (bw_get_write_count(&bw) == total_writes) {
+        printf("Test 3 (write count): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (write count): FAIL\n");
+    }
+
+    /* Test 4: Small writes buffered */
+    total_writes = 0;
+    bw_init(&bw, 1);
+    for (int i = 0; i < 10; i++) {
+        bw_write(&bw, "test", 4);
+    }
+    if (total_writes == 0) {  /* All still in buffer */
+        printf("Test 4 (small writes buffered): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (small writes buffered): FAIL\n");
+    }
+
+    /* Test 5: Flush empties buffer */
+    bw_flush(&bw);
+    if (total_writes == 1 && bw.buf_pos == 0) {
+        printf("Test 5 (flush works): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (flush works): FAIL\n");
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed >= 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2")
+    if not result.success:
+        return {"score": 0, "error": "Compilation failed"}
+
+    return {
+        "score": result.passed / 5,
+        "passed": result.passed,
+        "total": 5,
+        "syscall_reduction": "32x" if result.passed >= 4 else "insufficient"
+    }
+```
+
+**Scoring:**
+- Each test: 20%
+- Pass threshold: 4/5 tests (80%)

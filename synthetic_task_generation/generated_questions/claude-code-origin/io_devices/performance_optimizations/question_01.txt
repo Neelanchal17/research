@@ -1,0 +1,202 @@
+# Performance Optimization Question 1: Adaptive Polling Strategy
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** I/O Devices, Polling, Adaptive Algorithms
+**Language:** C
+
+**Performance Metric:** CPU efficiency (ratio of successful polls to total polls)
+**Measurement Method:** Track poll_hits / total_polls over workload
+**Baseline:** 10% efficiency with fixed 10us polling on slow device
+**Target:** >60% efficiency on variable-speed devices
+
+**Potential Optimization Methods:**
+- Exponential backoff between polls
+- Adaptive interval based on recent device response times
+- Moving average of completion times
+- Hybrid polling with short initial burst then backoff
+
+**Task:**
+Implement an adaptive polling strategy that adjusts polling interval based on
+device behavior to minimize wasted CPU cycles.
+
+**Unoptimized Code:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define STATUS_BUSY  0
+#define STATUS_READY 1
+
+struct device {
+    volatile uint32_t *status_reg;
+};
+
+/* Baseline: Fixed interval polling - wastes CPU on slow devices */
+int poll_fixed(struct device *dev, int interval_us) {
+    int polls = 0;
+    while (*dev->status_reg == STATUS_BUSY) {
+        busy_wait_us(interval_us);  /* Fixed wait regardless of device speed */
+        polls++;
+    }
+    return polls;
+}
+```
+
+**Required Implementation:**
+```c
+struct adaptive_poller {
+    int min_interval_us;
+    int max_interval_us;
+    int current_interval_us;
+    int total_polls;
+    int successful_polls;  /* Polls where device was ready */
+};
+
+/* Initialize adaptive poller */
+void poller_init(struct adaptive_poller *p, int min_us, int max_us);
+
+/* Poll device once, adapt interval based on result.
+ * Returns true if device is ready, false if busy.
+ */
+bool poller_poll(struct adaptive_poller *p, struct device *dev);
+
+/* Wait for device to become ready using adaptive polling.
+ * Returns number of polls taken.
+ */
+int poller_wait_ready(struct adaptive_poller *p, struct device *dev);
+
+/* Get current polling efficiency (successful/total) */
+double poller_get_efficiency(struct adaptive_poller *p);
+
+/* Get current interval in microseconds */
+int poller_get_interval(struct adaptive_poller *p);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdlib.h>
+
+#define STATUS_BUSY  0
+#define STATUS_READY 1
+
+static int device_ready_after_us = 100;
+static int elapsed_us = 0;
+static uint32_t sim_status = STATUS_BUSY;
+
+struct device {
+    volatile uint32_t *status_reg;
+};
+
+void busy_wait_us(int us) {
+    elapsed_us += us;
+    if (elapsed_us >= device_ready_after_us) {
+        sim_status = STATUS_READY;
+    }
+}
+
+void reset_device(int ready_after_us) {
+    device_ready_after_us = ready_after_us;
+    elapsed_us = 0;
+    sim_status = STATUS_BUSY;
+}
+
+struct adaptive_poller {
+    int min_interval_us;
+    int max_interval_us;
+    int current_interval_us;
+    int total_polls;
+    int successful_polls;
+};
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    struct device dev = {&sim_status};
+    struct adaptive_poller p;
+    int passed = 0;
+
+    /* Test 1: Fast device - should have high efficiency */
+    poller_init(&p, 5, 200);
+    for (int i = 0; i < 100; i++) {
+        reset_device(10);  /* Device ready after 10us */
+        poller_wait_ready(&p, &dev);
+    }
+    double eff1 = poller_get_efficiency(&p);
+    if (eff1 >= 0.7) {
+        printf("Test 1 (fast device efficiency %.2f): PASS\n", eff1);
+        passed++;
+    } else {
+        printf("Test 1 (fast device efficiency %.2f): FAIL (target: >0.7)\n", eff1);
+    }
+
+    /* Test 2: Slow device - should adapt and still be efficient */
+    poller_init(&p, 5, 200);
+    for (int i = 0; i < 100; i++) {
+        reset_device(150);  /* Device ready after 150us */
+        poller_wait_ready(&p, &dev);
+    }
+    double eff2 = poller_get_efficiency(&p);
+    if (eff2 >= 0.5) {
+        printf("Test 2 (slow device efficiency %.2f): PASS\n", eff2);
+        passed++;
+    } else {
+        printf("Test 2 (slow device efficiency %.2f): FAIL (target: >0.5)\n", eff2);
+    }
+
+    /* Test 3: Interval adaptation - should increase for slow device */
+    poller_init(&p, 5, 200);
+    for (int i = 0; i < 50; i++) {
+        reset_device(100);
+        poller_wait_ready(&p, &dev);
+    }
+    int interval = poller_get_interval(&p);
+    if (interval >= 30 && interval <= 150) {
+        printf("Test 3 (interval adaptation %dus): PASS\n", interval);
+        passed++;
+    } else {
+        printf("Test 3 (interval adaptation %dus): FAIL (target: 30-150us)\n", interval);
+    }
+
+    /* Test 4: Variable workload */
+    poller_init(&p, 5, 200);
+    srand(42);
+    for (int i = 0; i < 100; i++) {
+        int ready_time = 10 + (rand() % 150);  /* 10-160us */
+        reset_device(ready_time);
+        poller_wait_ready(&p, &dev);
+    }
+    double eff4 = poller_get_efficiency(&p);
+    if (eff4 >= 0.4) {
+        printf("Test 4 (variable workload efficiency %.2f): PASS\n", eff4);
+        passed++;
+    } else {
+        printf("Test 4 (variable workload efficiency %.2f): FAIL (target: >0.4)\n", eff4);
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed >= 3 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2")
+    if not result.success:
+        return {"score": 0, "error": "Compilation failed"}
+
+    return {
+        "score": result.passed / 4,
+        "passed": result.passed,
+        "total": 4,
+        "efficiency_achieved": result.efficiency
+    }
+```
+
+**Scoring:**
+- Each test: 25%
+- Pass threshold: 3/4 tests (75%)

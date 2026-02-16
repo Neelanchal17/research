@@ -1,0 +1,43 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-14T12:12:03.939088",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "data_integrity/basic_implementation/question_06",
+  "input_tokens": 1360,
+  "output_tokens": 1324,
+  "total_tokens": 2684,
+  "prompt_length": 5751,
+  "llm_response": {
+    "code": "/* Kernel-compatible multi-version integrity design */\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define MAX_CHECKSUM_VERSIONS 10\n\nstruct checksum_version {\n    struct checksum_version *next;\n    struct checksum_version *prev;\n    u64 generation;\n    unsigned long timestamp_jiffies;\n    u32 checksum;\n    u8 data_hash[32];\n};\n\nstruct versioned_block {\n    struct versioned_block *rb_left;\n    struct versioned_block *rb_right;\n    u64 block_id;\n    struct checksum_version versions;\n    int version_count;\n    int lock;\n};\n\nstruct multi_version_integrity {\n    struct multi_version_integrity *rb_node;\n    struct btrfs_fs_info *fs_info;\n    struct versioned_block *blocks;\n    int max_versions;\n    void *version_cache;\n};\n\nstruct corruption_timeline {\n    u64 corrupted_since_gen;\n    unsigned long corrupted_since_jiffies;\n    u64 last_good_gen;\n    bool recoverable;\n};\n\nstatic int mvi_record_version(struct multi_version_integrity *mvi,\n                               u64 block_id, const void *data, size_t len,\n                               u64 generation)\n{\n    struct versioned_block *vb;\n    struct checksum_version *cv;\n    struct versioned_block **p = &mvi->blocks;\n    struct versioned_block *parent = NULL;\n    u32 cs = 0;\n    int i;\n\n    while (*p) {\n        parent = *p;\n        if (block_id < parent->block_id)\n            p = &(*p)->rb_left;\n        else if (block_id > parent->block_id)\n            p = &(*p)->rb_right;\n        else {\n            vb = parent;\n            goto found;\n        }\n    }\n\n    vb = (struct versioned_block *)malloc(sizeof(struct versioned_block));\n    if (!vb)\n        return -ENOMEM;\n\n    vb->block_id = block_id;\n    vb->version_count = 0;\n    vb->versions.next = &vb->versions;\n    vb->versions.prev = &vb->versions;\n    vb->rb_left = NULL;\n    vb->rb_right = NULL;\n\n    *p = vb;\n\nfound:\n    cv = (struct checksum_version *)malloc(sizeof(struct checksum_version));\n    if (!cv) {\n        if (vb->version_count == 0) {\n            free(vb);\n            *p = NULL;\n        }\n        return -ENOMEM;\n    }\n\n    cs = 0;\n    for (i = 0; i < len; i++) {\n        cs = (cs << 8) ^ (0xFFFFFFFF & (cs >> 24));\n        cs ^= ((const uint8_t *)data)[i];\n    }\n\n    cv->generation = generation;\n    cv->timestamp_jiffies = (unsigned long)time(NULL);\n    cv->checksum = cs;\n    memset(cv->data_hash, 0, 32);\n\n    cv->next = &vb->versions;\n    cv->prev = vb->versions.prev;\n    vb->versions.prev->next = cv;\n    vb->versions.prev = cv;\n    vb->version_count++;\n\n    if (vb->version_count > mvi->max_versions) {\n        struct checksum_version *old = vb->versions.next;\n        old->next->prev = &vb->versions;\n        vb->versions.next = old->next;\n        free(old);\n        vb->version_count--;\n    }\n\n    return 0;\n}\n\nstatic int mvi_find_corruption_point(struct multi_version_integrity *mvi,\n                                      u64 block_id,\n                                      const void *current_data, size_t len,\n                                      struct corruption_timeline *result)\n{\n    struct versioned_block *vb;\n    struct checksum_version *cv;\n    struct versioned_block **p = &mvi->blocks;\n    u32 current_cs = 0;\n    int i;\n\n    while (*p) {\n        if (block_id < (*p)->block_id)\n            p = &(*p)->rb_left;\n        else if (block_id > (*p)->block_id)\n            p = &(*p)->rb_right;\n        else {\n            vb = *p;\n            goto found;\n        }\n    }\n\n    result->recoverable = false;\n    return -ENOENT;\n\nfound:\n    current_cs = 0;\n    for (i = 0; i < len; i++) {\n        current_cs = (current_cs << 8) ^ (0xFFFFFFFF & (current_cs >> 24));\n        current_cs ^= ((const uint8_t *)current_data)[i];\n    }\n\n    cv = vb->versions.prev;\n    while (cv != &vb->versions) {\n        if (cv->checksum == current_cs) {\n            result->corrupted_since_gen = cv->generation;\n            result->corrupted_since_jiffies = cv->timestamp_jiffies;\n            result->recoverable = false;\n            return 0;\n        }\n        cv = cv->prev;\n    }\n\n    cv = vb->versions.prev;\n    if (cv != &vb->versions) {\n        result->corrupted_since_gen = cv->generation;\n        result->corrupted_since_jiffies = cv->timestamp_jiffies;\n        result->last_good_gen = cv->generation;\n        result->recoverable = true;\n    } else {\n        result->recoverable = false;\n    }\n\n    return 0;\n}"
+  },
+  "score": 0.8999999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8999999999999999,
+    "version_covered": true,
+    "timeline_covered": true,
+    "storage_covered": false,
+    "recovery_covered": true,
+    "version_keywords_found": [
+      "version",
+      "record",
+      "timestamp"
+    ],
+    "timeline_keywords_found": [
+      "corruption",
+      "timeline",
+      "point",
+      "find",
+      "since"
+    ],
+    "storage_keywords_found": [
+      "max"
+    ],
+    "recovery_keywords_found": [
+      "recover"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

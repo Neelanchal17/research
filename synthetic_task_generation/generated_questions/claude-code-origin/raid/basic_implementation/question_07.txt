@@ -1,0 +1,279 @@
+# Basic Implementation Question 7: RAID-10 Striped Mirrors
+**Type:** UNIT_TEST
+**Difficulty:** Medium
+**Topics:** RAID, RAID-10, RAID-1+0, Striping, Mirroring
+**Language:** C
+
+**Problem Statement:**
+Implement RAID-10 (RAID 1+0), which combines striping and mirroring. Data is first striped across mirror pairs, then each stripe unit is mirrored. This provides both high performance and fault tolerance - each mirror pair can lose one disk.
+
+For N disks (must be even), we have N/2 mirror pairs. Logical block B maps to:
+- Mirror pair: B % (N/2)
+- Offset within pair: B / (N/2)
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#define MAX_DISKS 8
+#define BLOCK_SIZE 64
+#define BLOCKS_PER_DISK 100
+
+typedef struct {
+    int num_disks;
+    int num_pairs;
+    uint8_t data[MAX_DISKS][BLOCKS_PER_DISK][BLOCK_SIZE];
+    bool disk_failed[MAX_DISKS];
+} RAID10Array;
+
+typedef struct {
+    int primary_disk;
+    int mirror_disk;
+    int offset;
+} RAID10Location;
+
+/* Initialize RAID-10 array */
+int raid10_init(RAID10Array *array, int num_disks);
+
+/* Map logical block to physical locations (primary and mirror) */
+int raid10_map(RAID10Array *array, int logical_block, RAID10Location *loc);
+
+/* Write data to both mirrors */
+int raid10_write(RAID10Array *array, int logical_block, uint8_t *data);
+
+/* Read data (prefer primary, use mirror if failed) */
+int raid10_read(RAID10Array *array, int logical_block, uint8_t *data);
+
+/* Mark a disk as failed */
+void raid10_fail_disk(RAID10Array *array, int disk_num);
+
+/* Get total capacity in blocks */
+int raid10_get_capacity(RAID10Array *array);
+
+/* Check if array can survive another failure */
+bool raid10_is_fault_tolerant(RAID10Array *array);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+
+#define MAX_DISKS 8
+#define BLOCK_SIZE 64
+#define BLOCKS_PER_DISK 100
+
+typedef struct {
+    int num_disks;
+    int num_pairs;
+    uint8_t data[MAX_DISKS][BLOCKS_PER_DISK][BLOCK_SIZE];
+    bool disk_failed[MAX_DISKS];
+} RAID10Array;
+
+typedef struct {
+    int primary_disk;
+    int mirror_disk;
+    int offset;
+} RAID10Location;
+
+/* Student implementation */
+__STUDENT_CODE__
+
+int main() {
+    RAID10Array array;
+    RAID10Location loc;
+    int passed = 0;
+
+    /* Test 1: Initialization and capacity */
+    if (raid10_init(&array, 6) == 0 && raid10_get_capacity(&array) == 300) {
+        printf("Test 1 (init and capacity): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (init and capacity): FAIL\n");
+    }
+
+    /* Test 2: Block mapping */
+    /* 6 disks = 3 pairs. Block 0 -> pair 0 (disks 0,1), Block 1 -> pair 1 (disks 2,3) */
+    raid10_map(&array, 0, &loc);
+    bool map_ok = (loc.primary_disk == 0 && loc.mirror_disk == 1 && loc.offset == 0);
+    raid10_map(&array, 1, &loc);
+    map_ok = map_ok && (loc.primary_disk == 2 && loc.mirror_disk == 3 && loc.offset == 0);
+    raid10_map(&array, 3, &loc);
+    map_ok = map_ok && (loc.primary_disk == 0 && loc.mirror_disk == 1 && loc.offset == 1);
+    if (map_ok) {
+        printf("Test 2 (block mapping): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (block mapping): FAIL\n");
+    }
+
+    /* Test 3: Write to both mirrors */
+    uint8_t test_data[BLOCK_SIZE];
+    memset(test_data, 0xAB, BLOCK_SIZE);
+    raid10_write(&array, 5, test_data);
+    raid10_map(&array, 5, &loc);
+    bool write_ok = (memcmp(array.data[loc.primary_disk][loc.offset], test_data, BLOCK_SIZE) == 0) &&
+                    (memcmp(array.data[loc.mirror_disk][loc.offset], test_data, BLOCK_SIZE) == 0);
+    if (write_ok) {
+        printf("Test 3 (mirrored write): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (mirrored write): FAIL\n");
+    }
+
+    /* Test 4: Read from primary */
+    uint8_t read_data[BLOCK_SIZE];
+    raid10_read(&array, 5, read_data);
+    if (memcmp(read_data, test_data, BLOCK_SIZE) == 0) {
+        printf("Test 4 (read from primary): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (read from primary): FAIL\n");
+    }
+
+    /* Test 5: Read from mirror after primary failure */
+    raid10_fail_disk(&array, loc.primary_disk);
+    memset(read_data, 0, BLOCK_SIZE);
+    raid10_read(&array, 5, read_data);
+    if (memcmp(read_data, test_data, BLOCK_SIZE) == 0) {
+        printf("Test 5 (read from mirror): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (read from mirror): FAIL\n");
+    }
+
+    /* Test 6: Fault tolerance check */
+    raid10_init(&array, 4);
+    if (raid10_is_fault_tolerant(&array)) {
+        raid10_fail_disk(&array, 0);
+        if (raid10_is_fault_tolerant(&array)) {
+            raid10_fail_disk(&array, 1);  /* Same pair - should lose tolerance */
+            if (!raid10_is_fault_tolerant(&array)) {
+                printf("Test 6 (fault tolerance check): PASS\n");
+                passed++;
+            } else {
+                printf("Test 6 (fault tolerance check): FAIL (should not be tolerant)\n");
+            }
+        } else {
+            printf("Test 6 (fault tolerance check): FAIL (should still be tolerant)\n");
+        }
+    } else {
+        printf("Test 6 (fault tolerance check): FAIL (initial not tolerant)\n");
+    }
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+int raid10_init(RAID10Array *array, int num_disks) {
+    if (num_disks < 2 || num_disks % 2 != 0 || num_disks > MAX_DISKS) {
+        return -1;
+    }
+    array->num_disks = num_disks;
+    array->num_pairs = num_disks / 2;
+    memset(array->disk_failed, 0, sizeof(array->disk_failed));
+    memset(array->data, 0, sizeof(array->data));
+    return 0;
+}
+
+int raid10_map(RAID10Array *array, int logical_block, RAID10Location *loc) {
+    int capacity = array->num_pairs * BLOCKS_PER_DISK;
+    if (logical_block < 0 || logical_block >= capacity) {
+        return -1;
+    }
+
+    int pair = logical_block % array->num_pairs;
+    int offset = logical_block / array->num_pairs;
+
+    loc->primary_disk = pair * 2;
+    loc->mirror_disk = pair * 2 + 1;
+    loc->offset = offset;
+    return 0;
+}
+
+int raid10_write(RAID10Array *array, int logical_block, uint8_t *data) {
+    RAID10Location loc;
+    if (raid10_map(array, logical_block, &loc) != 0) {
+        return -1;
+    }
+
+    int written = 0;
+    if (!array->disk_failed[loc.primary_disk]) {
+        memcpy(array->data[loc.primary_disk][loc.offset], data, BLOCK_SIZE);
+        written++;
+    }
+    if (!array->disk_failed[loc.mirror_disk]) {
+        memcpy(array->data[loc.mirror_disk][loc.offset], data, BLOCK_SIZE);
+        written++;
+    }
+
+    return written > 0 ? 0 : -1;
+}
+
+int raid10_read(RAID10Array *array, int logical_block, uint8_t *data) {
+    RAID10Location loc;
+    if (raid10_map(array, logical_block, &loc) != 0) {
+        return -1;
+    }
+
+    if (!array->disk_failed[loc.primary_disk]) {
+        memcpy(data, array->data[loc.primary_disk][loc.offset], BLOCK_SIZE);
+        return 0;
+    } else if (!array->disk_failed[loc.mirror_disk]) {
+        memcpy(data, array->data[loc.mirror_disk][loc.offset], BLOCK_SIZE);
+        return 0;
+    }
+
+    return -1;  /* Both disks in pair failed */
+}
+
+void raid10_fail_disk(RAID10Array *array, int disk_num) {
+    if (disk_num >= 0 && disk_num < array->num_disks) {
+        array->disk_failed[disk_num] = true;
+    }
+}
+
+int raid10_get_capacity(RAID10Array *array) {
+    return array->num_pairs * BLOCKS_PER_DISK;
+}
+
+bool raid10_is_fault_tolerant(RAID10Array *array) {
+    /* Check that no mirror pair has both disks failed */
+    for (int pair = 0; pair < array->num_pairs; pair++) {
+        int primary = pair * 2;
+        int mirror = pair * 2 + 1;
+        if (array->disk_failed[primary] && array->disk_failed[mirror]) {
+            return false;  /* Lost a pair */
+        }
+    }
+    return true;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 5/6 (83%)
+
+**Answer Derivation:**
+RAID-10 combines striping (RAID-0) with mirroring (RAID-1):
+- N disks form N/2 mirror pairs
+- Data is striped across pairs
+- Each pair can lose one disk without data loss
+- Capacity = (N/2) * blocks_per_disk (50% efficiency)
+- Can survive multiple failures if they're in different pairs

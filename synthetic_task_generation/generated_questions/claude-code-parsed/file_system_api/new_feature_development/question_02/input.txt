@@ -1,0 +1,148 @@
+# New Feature Development Question 2: Extended Attributes Support (Linux VFS Compatible)
+
+## Background
+Extended attributes (xattrs) allow attaching arbitrary metadata to files beyond standard POSIX attributes. Linux implements xattrs through the VFS layer in `fs/xattr.c`, with namespaces like `user.`, `system.`, `security.`, and `trusted.`. The `getxattr()`, `setxattr()`, `listxattr()`, and `removexattr()` syscalls provide the user interface. Each filesystem implements xattr handlers through `struct xattr_handler`. The kernel stores xattrs differently per filesystem - ext4 uses inline data or dedicated blocks, while XFS uses attribute forks.
+
+## Linux Source Files Reference
+- `fs/xattr.c` - VFS xattr implementation (vfs_getxattr, vfs_setxattr, vfs_removexattr)
+- `include/linux/xattr.h` - xattr constants and structures
+- `include/uapi/linux/xattr.h` - User-visible xattr definitions
+- `fs/ext4/xattr.c` - ext4 xattr implementation example
+
+## Task
+Implement extended attribute support for files, allowing arbitrary key-value metadata storage.
+
+## Required Implementation
+
+You must implement the following functions using Linux kernel-compatible types:
+
+```c
+/**
+ * Initializes the extended attribute system to an empty state.
+ * @param xs Pointer to the xattr system structure to initialize (must not be NULL)
+ */
+void xattr_init(xattr_system_t * xs);
+
+/**
+ * Sets or updates an extended attribute on a file.
+ * @param xs Pointer to the xattr system (must not be NULL)
+ * @param inode Inode number of the file
+ * @param name Attribute name (must not be NULL, max length MAX_XATTR_NAME-1)
+ * @param value Attribute value (must not be NULL)
+ * @param value_len Length of the value in bytes (max MAX_XATTR_VALUE)
+ * @return 0 on success, -1 if no space for new attribute
+ */
+int xattr_set(xattr_system_t *xs, int inode, const char *name, const char *value, size_t value_len);
+
+/**
+ * Retrieves the value of an extended attribute.
+ * @param xs Pointer to the xattr system (must not be NULL)
+ * @param inode Inode number of the file
+ * @param name Attribute name to retrieve (must not be NULL)
+ * @param buf Buffer to store the attribute value (must not be NULL if size > 0)
+ * @param size Size of the buffer in bytes
+ * @return Size of the value on success, -ENODATA if attribute not found
+ */
+ssize_t xattr_get(xattr_system_t *xs, int inode, const char *name, char *buf, size_t size);
+
+/**
+ * Removes an extended attribute from a file.
+ * @param xs Pointer to the xattr system (must not be NULL)
+ * @param inode Inode number of the file
+ * @param name Attribute name to remove (must not be NULL)
+ * @return 0 on success, -ENODATA if attribute not found
+ */
+int xattr_remove(xattr_system_t *xs, int inode, const char *name);
+
+/**
+ * Lists all extended attribute names for a file.
+ * @param xs Pointer to the xattr system (must not be NULL)
+ * @param inode Inode number of the file
+ * @param list_buf Buffer to store null-separated attribute names (can be NULL to query size)
+ * @param size Size of the list_buf buffer in bytes
+ * @return Total length of all attribute names including null separators
+ */
+ssize_t xattr_list(xattr_system_t *xs, int inode, char *list_buf, size_t size);
+
+/**
+ * Returns the number of extended attributes on a file.
+ * @param xs Pointer to the xattr system (must not be NULL)
+ * @param inode Inode number of the file
+ * @return Number of attributes attached to the file
+ */
+u32 xattr_count(xattr_system_t *xs, u32 inode);
+```
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions. Do NOT redefine these in your code:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define MAX_XATTR_NAME 256
+#define MAX_XATTR_VALUE 4096
+#define MAX_XATTRS 64
+#define MAX_FILES 100
+
+typedef struct {
+    char name[MAX_XATTR_NAME];
+    uint8_t value[MAX_XATTR_VALUE];
+    size_t value_len;
+    bool in_use;
+} xattr_entry_t;
+
+typedef struct {
+    int inode;
+    xattr_entry_t attrs[MAX_XATTRS];
+    int count;
+} file_xattrs_t;
+
+typedef struct {
+    file_xattrs_t files[MAX_FILES];
+    int file_count;
+} xattr_system_t;
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (70%)**: All tests pass, API behaves as specified
+2. **Performance (30%)**: Your implementation's performance is compared against a reference implementation. Performance tests measure bulk set operations (500 ops), get operations throughput (5000 ops), set/update cycles, and mixed operations (set/get/remove/list).
+
+**Performance Scoring (relative to reference implementation):**
+- Within 1.5x of reference time: Full performance credit (100%)
+- Within 2.0x of reference time: Good performance credit (75%)
+- Within 3.0x of reference time: Partial performance credit (50%)
+- Slower than 3.0x: No performance credit (0%)
+
+Different implementation approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

@@ -1,0 +1,21 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-14T03:53:00.061850",
+  "model": "sglang-deepseek-v3.2",
+  "run_timestamp": "20260114_005633",
+  "question_path": "file_system_api/debugging/question_03",
+  "input_tokens": 941,
+  "output_tokens": 965,
+  "llm_response": {
+    "answer": "The bug is in lines 28 and 37-38. Line 28: open_user_file() does not validate the filename before constructing the full path, allowing directory traversal. Lines 37-38: is_safe_path() only checks for literal '..' but misses other dangerous sequences like encoded forms (e.g., '%2e%2e', '..%2f'), symlinks, and absolute paths. A corrected implementation should validate the filename, prevent traversal, and ensure the resolved path stays within the base directory using realpath() or similar checks.",
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <limits.h>\n#include <unistd.h>\n#include <sys/stat.h>\n\n#ifndef __KERNEL__\ntypedef unsigned char       u8;\ntypedef unsigned short      u16;\ntypedef unsigned int        u32;\ntypedef unsigned long long  u64;\ntypedef signed char         s8;\ntypedef signed short        s16;\ntypedef signed int          s32;\ntypedef signed long long    s64;\n#endif\n\n#define MAX_PATH 256\n#define BASE_DIR \"/var/data\"\n\n/* Check if path contains dangerous sequences */\nbool is_safe_path(const char *path) {\n    if (path == NULL) return false;\n\n    /* Reject absolute paths */\n    if (path[0] == '/') return false;\n\n    /* Check for parent directory traversal */\n    const char *p = path;\n    while ((p = strstr(p, \"..\")) != NULL) {\n        /* Ensure it's a complete \"..\" component, not part of a larger string */\n        if ((p == path || p[-1] == '/') && (p[2] == '/' || p[2] == '\\0')) {\n            return false;\n        }\n        p += 2;\n    }\n\n    /* Reject any control characters or dangerous characters */\n    for (int i = 0; path[i]; i++) {\n        if (path[i] < 32 || path[i] == '\\\\' || path[i] == '~') {\n            return false;\n        }\n    }\n\n    return true;\n}\n\n/* Open file within base directory - SECURE */\nint open_user_file(const char *filename, char *full_path, u32 path_size) {\n    if (filename == NULL || full_path == NULL || path_size == 0) {\n        return -EINVAL;\n    }\n\n    /* Validate filename for path traversal */\n    if (!is_safe_path(filename)) {\n        return -EACCES;\n    }\n\n    /* Construct full path */\n    if (snprintf(full_path, path_size, \"%s/%s\", BASE_DIR, filename) >= path_size) {\n        return -ENAMETOOLONG;\n    }\n\n    /* Resolve symlinks and ensure path stays within BASE_DIR */\n    char resolved_path[PATH_MAX];\n    if (realpath(full_path, resolved_path) == NULL) {\n        return -errno;\n    }\n\n    /* Verify resolved path is within BASE_DIR */\n    char base_real[PATH_MAX];\n    if (realpath(BASE_DIR, base_real) == NULL) {\n        return -errno;\n    }\n\n    size_t base_len = strlen(base_real);\n    if (strncmp(resolved_path, base_real, base_len) != 0) {\n        return -EACCES; /* Path escaped base directory */\n    }\n\n    /* Ensure resolved path is exactly under base_dir, not a parent */\n    if (resolved_path[base_len] != '/' && resolved_path[base_len] != '\\0') {\n        return -EACCES;\n    }\n\n    /* Copy back the safe resolved path */\n    if (strlen(resolved_path) >= path_size) {\n        return -ENAMETOOLONG;\n    }\n    strcpy(full_path, resolved_path);\n\n    return 0;\n}"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0
+  },
+  "error": null,
+  "prompt_length": 3327,
+  "total_tokens": 1906
+}

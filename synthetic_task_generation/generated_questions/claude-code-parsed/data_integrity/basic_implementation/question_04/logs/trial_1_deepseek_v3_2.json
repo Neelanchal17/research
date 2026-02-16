@@ -1,0 +1,40 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-13T01:48:25.732050",
+  "model": "sglang-deepseek-v3.2",
+  "question_path": "data_integrity/basic_implementation/question_04",
+  "input_tokens": 1326,
+  "output_tokens": 1259,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <time.h>\n\n#define PAGE_SIZE 4096\n#define GFP_KERNEL 0\n#define EBADMSG 74\n#define EINVAL 22\n#define ERANGE 34\n#define jiffies (unsigned long)(time(NULL) * 1000)\n#define pr_err(fmt, ...) fprintf(stderr, fmt, ##__VA_ARGS__)\n\ntypedef unsigned long pgoff_t;\ntypedef unsigned int gfp_t;\n\nstruct page {\n    void *data;\n};\n\nstruct radix_tree_root {\n    void *root;\n};\n\nstruct workqueue_struct {\n    void *data;\n};\n\nstruct protected_page {\n    struct page *page;\n    u32 disk_checksum;\n    u32 memory_checksum;\n    unsigned long verified_jiffies;\n    bool dirty;\n    void *lock;\n};\n\nstruct protected_page_cache {\n    struct radix_tree_root pages;\n    void *tree_lock;\n    unsigned long verify_interval_jiffies;\n    struct workqueue_struct *verify_wq;\n    int corruption_count;\n};\n\nstatic u32 crc32(u32 crc, const void *buf, size_t size) {\n    static u32 table[256];\n    static bool table_init = false;\n    if (!table_init) {\n        for (u32 i = 0; i < 256; i++) {\n            u32 c = i;\n            for (int j = 0; j < 8; j++) {\n                c = (c & 1) ? 0xEDB88320 ^ (c >> 1) : (c >> 1);\n            }\n            table[i] = c;\n        }\n        table_init = true;\n    }\n    const unsigned char *p = (const unsigned char *)buf;\n    crc = crc ^ 0xFFFFFFFF;\n    while (size--) {\n        crc = table[(crc ^ *p++) & 0xFF] ^ (crc >> 8);\n    }\n    return crc ^ 0xFFFFFFFF;\n}\n\nstatic void *kmalloc(size_t size, gfp_t flags) {\n    (void)flags;\n    return malloc(size);\n}\n\nstatic void kfree(void *ptr) {\n    free(ptr);\n}\n\nstatic void get_page(struct page *page) {\n    (void)page;\n}\n\nstatic void *kmap_atomic(struct page *page) {\n    return page->data;\n}\n\nstatic void kunmap_atomic(void *addr) {\n    (void)addr;\n}\n\nstatic u32 compute_page_checksum(struct page *page) {\n    void *addr = kmap_atomic(page);\n    u32 cs = crc32(0, addr, PAGE_SIZE);\n    kunmap_atomic(addr);\n    return cs;\n}\n\nstatic struct protected_page *protected_page_alloc(struct page *page,\n                                                    u32 disk_checksum) {\n    if (!page) {\n        return NULL;\n    }\n    struct protected_page *pp = kmalloc(sizeof(*pp), GFP_KERNEL);\n    if (!pp) {\n        return NULL;\n    }\n    pp->page = page;\n    get_page(page);\n    pp->disk_checksum = disk_checksum;\n    pp->lock = NULL;\n    pp->verified_jiffies = jiffies;\n    pp->dirty = false;\n    pp->memory_checksum = compute_page_checksum(page);\n    return pp;\n}\n\nstatic int protected_page_verify(struct protected_page *pp) {\n    if (!pp) {\n        return -EINVAL;\n    }\n    u32 current_cs = compute_page_checksum(pp->page);\n    int ret = 0;\n    if (current_cs != pp->memory_checksum && !pp->dirty) {\n        pr_err(\"Memory corruption detected on page\\n\");\n        ret = -EBADMSG;\n    }\n    pp->verified_jiffies = jiffies;\n    return ret;\n}\n\nstatic void protected_page_modify(struct protected_page *pp,\n                                   size_t offset, const void *data, size_t len) {\n    if (!pp || !data || offset + len > PAGE_SIZE) {\n        return;\n    }\n    void *addr = kmap_atomic(pp->page);\n    memcpy((char *)addr + offset, data, len);\n    kunmap_atomic(addr);\n    pp->memory_checksum = compute_page_checksum(pp->page);\n    pp->dirty = true;\n    pp->verified_jiffies = jiffies;\n}\n\nstatic int protected_page_prepare_write(struct protected_page *pp,\n                                         u32 *new_disk_cs) {\n    if (!pp || !new_disk_cs) {\n        return -EINVAL;\n    }\n    int ret = protected_page_verify(pp);\n    if (ret < 0) {\n        return ret;\n    }\n    *new_disk_cs = compute_page_checksum(pp->page);\n    return 0;\n}"
+  },
+  "score": 0.75,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.75,
+    "memory_protection_covered": true,
+    "disk_integration_covered": true,
+    "performance_covered": false,
+    "error_handling_covered": true,
+    "memory_keywords_found": [
+      "memory",
+      "protect",
+      "checksum",
+      "verify"
+    ],
+    "disk_keywords_found": [
+      "disk",
+      "write",
+      "disk_checksum",
+      "prepare"
+    ],
+    "performance_keywords_found": [],
+    "error_keywords_found": [
+      "corrupt",
+      "detect"
+    ]
+  },
+  "error": null,
+  "prompt_length": 4935,
+  "total_tokens": 2585
+}

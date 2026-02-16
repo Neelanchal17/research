@@ -1,0 +1,54 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-14T01:07:24.203204",
+  "model": "sglang-deepseek-v3.2",
+  "run_timestamp": "20260114_005633",
+  "question_path": "data_integrity/new_feature_development/question_04",
+  "input_tokens": 1440,
+  "output_tokens": 3051,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <time.h>\n#include <sys/time.h>\n#include <sys/types.h>\n#include <sys/stat.h>\n#include <unistd.h>\n#include <fcntl.h>\n\n/* Simulation environment: avoid kernel headers */\n\n/* Redefine atomic operations for user-space simulation */\ntypedef int atomic_t;\nstatic inline int atomic_read(const atomic_t *v) { return *v; }\nstatic inline void atomic_set(atomic_t *v, int i) { *v = i; }\nstatic inline void atomic_inc(atomic_t *v) { (*v)++; }\nstatic inline long atomic64_read(const long *v) { return *v; }\nstatic inline void atomic64_set(long *v, long i) { *v = i; }\nstatic inline void atomic64_inc(long *v) { (*v)++; }\n\n/* Simulate kernel types */\ntypedef unsigned long sector_t;\ntypedef unsigned long jiffies_t;\ntypedef uint64_t u64;\ntypedef uint32_t u32;\ntypedef uint8_t u8;\ntypedef unsigned long long cycles_t;\n\n/* Simulate spinlock */\ntypedef int spinlock_t;\nstatic inline void spin_lock(spinlock_t *lock) { (void)lock; }\nstatic inline void spin_unlock(spinlock_t *lock) { (void)lock; }\nstatic inline void spin_lock_init(spinlock_t *lock) { (void)lock; }\n\n/* Simulate memory allocation */\n#define GFP_ATOMIC 0\nstatic inline void *kmalloc(size_t size, int flags) { return malloc(size); }\nstatic inline void kfree(void *ptr) { free(ptr); }\n\n/* Simulate list operations */\nstruct list_head {\n    struct list_head *next, *prev;\n};\n#define LIST_HEAD_INIT(name) { &(name), &(name) }\n#define LIST_HEAD(name) \\\n    struct list_head name = LIST_HEAD_INIT(name)\n#define INIT_LIST_HEAD(ptr) do { \\\n    (ptr)->next = (ptr); (ptr)->prev = (ptr); \\\n} while (0)\n\nstatic inline void __list_add(struct list_head *new,\n                               struct list_head *prev,\n                               struct list_head *next) {\n    next->prev = new;\n    new->next = next;\n    new->prev = prev;\n    prev->next = new;\n}\n\nstatic inline void list_add_tail(struct list_head *new, struct list_head *head) {\n    __list_add(new, head->prev, head);\n}\n\n/* Simulate bit operations */\nstatic inline int hweight8(uint8_t w) {\n    w = (w & 0x55) + ((w >> 1) & 0x55);\n    w = (w & 0x33) + ((w >> 2) & 0x33);\n    w = (w & 0x0F) + ((w >> 4) & 0x0F);\n    return w;\n}\n\n/* Simulation: get jiffies as time in seconds */\nstatic jiffies_t get_jiffies(void) {\n    struct timeval tv;\n    gettimeofday(&tv, NULL);\n    return tv.tv_sec;\n}\n\n/* Helper: check if buffer is all zeros */\nstatic bool is_all_zeros(const u8 *buf, size_t len) {\n    for (size_t i = 0; i < len; i++)\n        if (buf[i] != 0)\n            return false;\n    return true;\n}\n\n/* Helper: check for partial write signature (first half matches, second half not) */\nstatic bool has_partial_write_signature(const u8 *expected, const u8 *actual, size_t len) {\n    size_t half = len / 2;\n    return (memcmp(expected, actual, half) == 0) && (memcmp(expected + half, actual + half, len - half) != 0);\n}\n\n/* Helper: heuristic for misdirected write (data looks valid but belongs elsewhere) */\nstatic bool is_valid_but_wrong_sector(const u8 *expected, const u8 *actual, size_t len) {\n    /* Simulate: check if actual data looks like structured data (non-random) */\n    int random_bytes = 0;\n    for (size_t i = 0; i < len; i++) {\n        if (actual[i] == 0xFF || actual[i] == 0x00 || actual[i] == 0xAA || actual[i] == 0x55)\n            random_bytes++;\n    }\n    /* If >80% are common filler patterns, likely not misdirected write */\n    if (random_bytes * 100 > 80 * (int)len)\n        return false;\n    /* If actual data is not all zeros and not a partial write, and differs significantly, might be misdirected */\n    if (is_all_zeros(actual, len))\n        return false;\n    if (has_partial_write_signature(expected, actual, len))\n        return false;\n    /* Check if actual data contains known magic numbers or checksums */\n    for (size_t i = 0; i + 4 <= len; i++) {\n        if (actual[i] == 0xDE && actual[i+1] == 0xAD && actual[i+2] == 0xBE && actual[i+3] == 0xEF)\n            return true; /* Magic number found */\n    }\n    return false;\n}\n\n/* Enum definitions */\nenum corruption_pattern {\n    PATTERN_UNKNOWN,\n    PATTERN_SINGLE_BIT_FLIP,\n    PATTERN_MULTI_BIT_FLIP,\n    PATTERN_ZEROED_BLOCK,\n    PATTERN_MISDIRECTED_WRITE,\n    PATTERN_TORN_WRITE,\n    PATTERN_RANDOM,\n};\n\nenum likely_cause {\n    CAUSE_UNKNOWN,\n    CAUSE_COSMIC_RAY,\n    CAUSE_MEMORY_ERROR,\n    CAUSE_LOST_WRITE,\n    CAUSE_CONTROLLER_BUG,\n    CAUSE_POWER_FAILURE,\n    CAUSE_FIRMWARE_BUG,\n};\n\nstruct corruption_event {\n    struct list_head list;\n    sector_t sector;\n    unsigned long timestamp_jiffies;\n    enum corruption_pattern pattern;\n    enum likely_cause cause;\n    u32 bit_diff_count;\n    u8 expected_sample[64];\n    u8 actual_sample[64];\n};\n\nstruct corruption_forensics {\n    struct list_head events;\n    spinlock_t lock;\n    atomic_t event_count;\n    atomic_t by_pattern[8];\n    char device_name[32];\n    u64 device_wwid;\n};\n\nstatic void forensics_init(struct corruption_forensics *cf, const char *device_name) {\n    INIT_LIST_HEAD(&cf->events);\n    spin_lock_init(&cf->lock);\n    atomic_set(&cf->event_count, 0);\n    for (int i = 0; i < 8; i++)\n        atomic_set(&cf->by_pattern + i, 0);\n    strncpy(cf->device_name, device_name, sizeof(cf->device_name) - 1);\n    cf->device_name[sizeof(cf->device_name) - 1] = '\\0';\n    cf->device_wwid = 0;\n}\n\nstatic struct corruption_event *forensics_analyze(\n    struct corruption_forensics *cf,\n    sector_t sector,\n    const u8 *expected, const u8 *actual, size_t len) {\n    struct corruption_event *event;\n    size_t i;\n    int bit_diff = 0;\n\n    if (len == 0)\n        return NULL;\n    event = kmalloc(sizeof(*event), GFP_ATOMIC);\n    if (!event)\n        return NULL;\n\n    event->sector = sector;\n    event->timestamp_jiffies = get_jiffies();\n\n    for (i = 0; i < len; i++) {\n        u8 xor = expected[i] ^ actual[i];\n        bit_diff += hweight8(xor);\n    }\n    event->bit_diff_count = bit_diff;\n\n    if (bit_diff == 0) {\n        kfree(event);\n        return NULL;\n    } else if (bit_diff == 1) {\n        event->pattern = PATTERN_SINGLE_BIT_FLIP;\n        event->cause = CAUSE_COSMIC_RAY;\n    } else if (bit_diff <= 3) {\n        event->pattern = PATTERN_MULTI_BIT_FLIP;\n        event->cause = CAUSE_MEMORY_ERROR;\n    } else if (is_all_zeros(actual, len)) {\n        event->pattern = PATTERN_ZEROED_BLOCK;\n        event->cause = CAUSE_LOST_WRITE;\n    } else if (is_valid_but_wrong_sector(expected, actual, len)) {\n        event->pattern = PATTERN_MISDIRECTED_WRITE;\n        event->cause = CAUSE_CONTROLLER_BUG;\n    } else if (has_partial_write_signature(expected, actual, len)) {\n        event->pattern = PATTERN_TORN_WRITE;\n        event->cause = CAUSE_POWER_FAILURE;\n    } else {\n        event->pattern = PATTERN_RANDOM;\n        event->cause = CAUSE_FIRMWARE_BUG;\n    }\n\n    size_t copy_len = len < 64 ? len : 64;\n    memcpy(event->expected_sample, expected, copy_len);\n    memcpy(event->actual_sample, actual, copy_len);\n    if (copy_len < 64)\n        memset(event->expected_sample + copy_len, 0, 64 - copy_len);\n        memset(event->actual_sample + copy_len, 0, 64 - copy_len);\n\n    spin_lock(&cf->lock);\n    list_add_tail(&event->list, &cf->events);\n    atomic_inc(&cf->event_count);\n    atomic_inc(&cf->by_pattern[event->pattern]);\n    spin_unlock(&cf->lock);\n\n    printf(\"dm-integrity: corruption at sector %llu, pattern=%d, cause=%d\\n\", (unsigned long long)sector, event->pattern, event->cause);\n    return event;\n}\n\n/* Additional function: generate diagnostic report */\nstatic void forensics_report(struct corruption_forensics *cf) {\n    struct corruption_event *event;\n    int total = atomic_read(&cf->event_count);\n    printf(\"=== Corruption Forensics Report for %s ===\\n\", cf->device_name);\n    printf(\"Total corruption events: %d\\n\", total);\n    printf(\"Breakdown by pattern:\\n\");\n    const char *pattern_names[] = {\n        \"UNKNOWN\", \"SINGLE_BIT_FLIP\", \"MULTI_BIT_FLIP\", \"ZEROED_BLOCK\",\n        \"MISDIRECTED_WRITE\", \"TORN_WRITE\", \"RANDOM\"\n    };\n    for (int i = 0; i <= PATTERN_RANDOM; i++) {\n        int count = atomic_read(&cf->by_pattern[i]);\n        if (count > 0)\n            printf(\"  %s: %d\\n\", pattern_names[i], count);\n    }\n    printf(\"Recent events (max 10):\\n\");\n    int count = 0;\n    spin_lock(&cf->lock);\n    list_for_each_entry(event, &cf->events, list) {\n        if (count++ >= 10) break;\n        struct tm *tm_info = localtime((time_t*)&event->timestamp_jiffies);\n        char time_buf[26];\n        strftime(time_buf, sizeof(time_buf), \"%Y-%m-%d %H:%M:%S\", tm_info);\n        printf(\"  Sector %llu at %s: pattern=%s, cause=%d, bit_diff=%u\\n\",\n               (unsigned long long)event->sector, time_buf,\n               pattern_names[event->pattern], event->cause, event->bit_diff_count);\n    }\n    spin_unlock(&cf->lock);\n}\n\n/* Simulate correlation with hardware events (dummy) */\nstatic void correlate_hardware_events(struct corruption_forensics *cf) {\n    /* In real kernel, would read hardware error counters from sysfs or PCIe */\n    printf(\"Correlating with hardware events for %s...\\n\", cf->device_name);\n    /* Example: check for memory errors, PCIe errors, temperature */\n}\n"
+  },
+  "score": 0.9,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.9,
+    "pattern_covered": true,
+    "root_cause_covered": true,
+    "correlation_covered": true,
+    "reporting_covered": false,
+    "pattern_keywords_found": [
+      "pattern",
+      "zero",
+      "misdirect",
+      "torn",
+      "partial",
+      "xor",
+      "analyze"
+    ],
+    "root_cause_keywords_found": [
+      "cause",
+      "cosmic",
+      "memory",
+      "controller",
+      "power",
+      "bug",
+      "failure",
+      "error",
+      "hardware"
+    ],
+    "correlation_keywords_found": [
+      "correlat",
+      "hardware",
+      "event",
+      "time",
+      "sector"
+    ],
+    "reporting_keywords_found": [
+      "report"
+    ]
+  },
+  "error": null,
+  "prompt_length": 5450,
+  "total_tokens": 4491
+}

@@ -1,0 +1,131 @@
+# Cache Revalidation Issue
+
+## Background
+NFS clients cache file attributes and data locally for performance. The attribute cache has a timeout after which attributes must be revalidated with the server. The client must ensure it does not return outdated data when the cache has expired.
+
+## Problem Description
+Users report seeing outdated file contents even after other clients have modified the file. The problem is intermittent and seems to occur when files are accessed right around the cache timeout boundary.
+
+## Context
+Files modified on the server don't update on the client until the client remounts. The cache appears stuck even though cache timeout has passed.
+
+
+## Buggy Code
+```c
+ 1  #include <time.h>
+ 2  #include <stdint.h>
+ 3  #include <stdbool.h>
+ 4  #define ATTR_CACHE_TIMEOUT 30
+ 5  typedef struct {
+ 6      uint64_t mtime;
+ 7      uint64_t size;
+ 8      time_t cache_time;
+ 9  } cached_attrs_t;
+10  typedef struct {
+11      char *data;
+12      size_t size;
+13      uint64_t data_mtime;
+14  } cached_data_t;
+15  typedef struct {
+16      cached_attrs_t attrs;
+17      cached_data_t data;
+18      bool attrs_valid;
+19      bool data_valid;
+20  } nfs_cache_entry_t;
+21  uint64_t get_server_mtime(int fh);
+22  bool is_attr_cache_valid(nfs_cache_entry_t *entry) {
+23      if (!entry->attrs_valid) return false;
+24      time_t now = time(NULL);
+25      return (now - entry->attrs.cache_time) < ATTR_CACHE_TIMEOUT;
+26  }
+27  int read_cached_data(nfs_cache_entry_t *entry, char *buf, size_t count, int fh) {
+28      if (!entry->data_valid) {
+29          return -1;
+30      }
+31      if (is_attr_cache_valid(entry)) {
+32          size_t to_copy = count < entry->data.size ? count : entry->data.size;
+33          memcpy(buf, entry->data.data, to_copy);
+34          return to_copy;
+35      }
+36      uint64_t server_mtime = get_server_mtime(fh);
+37      entry->attrs.mtime = server_mtime;
+38      entry->attrs.cache_time = time(NULL);
+39      size_t to_copy = count < entry->data.size ? count : entry->data.size;
+40      memcpy(buf, entry->data.data, to_copy);
+41      return to_copy;
+42  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Cache timeout calculation overflow at line 25
+B) Missing data invalidation at lines 27-42 - returns cached data without checking if server mtime indicates data changed
+C) Callback channel broken at line 24
+D) Attribute cache isolated from data cache at line 31
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define ATTR_CACHE_TIMEOUT 30  // seconds
+
+typedef struct {
+    uint64_t mtime;
+    uint64_t size;
+    time_t cache_time;
+} cached_attrs_t;
+
+typedef struct {
+    char *data;
+    size_t size;
+    uint64_t data_mtime;  // mtime when data was cached
+} cached_data_t;
+
+typedef struct {
+    cached_attrs_t attrs;
+    cached_data_t data;
+    bool attrs_valid;
+    bool data_valid;
+} nfs_cache_entry_t;
+
+/* Helper functions provided by test harness */
+uint64_t get_server_mtime(int fh);
+void set_server_mtime(uint64_t mtime);
+bool is_attr_cache_valid(nfs_cache_entry_t *entry);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

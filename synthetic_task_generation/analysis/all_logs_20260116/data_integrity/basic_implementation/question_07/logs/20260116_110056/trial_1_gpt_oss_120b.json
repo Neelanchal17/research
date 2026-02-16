@@ -1,0 +1,47 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-16T11:06:46.347448",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "data_integrity/basic_implementation/question_07",
+  "input_tokens": 1649,
+  "output_tokens": 2832,
+  "total_tokens": 4481,
+  "prompt_length": 6426,
+  "llm_response": {
+    "code": "/*\n * Distributed Integrity Coordinator \u2013 reference implementation using only\n * standard C library facilities.  All kernel\u2011specific types (spinlock_t,\n * completion, workqueue, atomic64_t, etc.) are assumed to be defined by the\n * test harness.  The implementation avoids any kernel headers and provides\n * complete function bodies for the consensus workflow.\n */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <stdatomic.h>\n\n/* Forward declarations supplied by the harness.  The harness provides\n * concrete implementations for these helpers; we only need to call them.\n */\nextern int submit_checksum_request(void *di, void *req, int node_id);\nextern int get_checksum(int node_id, uint64_t object_id,\n                         uint32_t *checksum, bool *valid);\nextern int read_from_node(void *di, int node_id, uint64_t object_id,\n                          void *buf, size_t len);\nextern void queue_repair_work(void *di, void *req, uint32_t majority_cs);\n\n/* The structures are defined in the harness; we only use them.\n * The definitions below are only for the compiler when the harness does\n * not provide them.  They are guarded so that they are not re\u2011defined.\n */\n#ifndef __DI_STRUCTS_DEFINED\n#define __DI_STRUCTS_DEFINED\nstruct replica_response {\n    int node_id;\n    uint32_t checksum;\n    bool valid;\n    /* kernel completion \u2013 opaque to us */\n    struct completion { int dummy; } done;\n};\n\nstruct consensus_request {\n    uint64_t object_id;\n    struct replica_response responses[5];\n    int num_replicas;\n    int responses_received;\n    /* kernel spinlock \u2013 opaque */\n    struct spinlock { int dummy; } lock;\n    struct completion all_done;\n};\n\nstruct distributed_integrity {\n    void *client;                 /* opaque pointer to Ceph client */\n    int num_nodes;\n    int quorum_size;\n    struct workqueue_struct *consensus_wq; /* opaque */\n    atomic_long consensus_failures;          /* use atomic_long */\n};\n#endif /* __DI_STRUCTS_DEFINED */\n\n/* Helper macros \u2013 replicate kernel behaviour */\n#define QUORUM_SIZE(n) ((n) / 2 + 1)\n\n/* --------------------------------------------------------------------\n * di_init \u2013 initialise the distributed integrity context.\n * -------------------------------------------------------------------- */\nstatic int di_init(struct distributed_integrity *di,\n                    void *client, int num_nodes)\n{\n    if (!di || !client || num_nodes <= 0)\n        return -EINVAL;\n\n    di->client = client;\n    di->num_nodes = num_nodes;\n    di->quorum_size = QUORUM_SIZE(num_nodes);\n    atomic_long_store(&di->consensus_failures, 0L);\n\n    /* In user\u2011space we cannot allocate a real kernel workqueue \u2013 the\n     * harness will treat a NULL pointer as \u201cno workqueue needed\u201d. */\n    di->consensus_wq = NULL;\n    return 0;\n}\n\n/* --------------------------------------------------------------------\n * di_gather_checksums \u2013 synchronously collect checksums from all\n * replicas.  The real kernel version would be fully asynchronous; for the\n * purpose of this exercise a simple sequential loop is sufficient.\n * -------------------------------------------------------------------- */\nstatic int di_gather_checksums(struct distributed_integrity *di,\n                                struct consensus_request *req)\n{\n    int i, ret;\n    uint32_t cs;\n    bool ok;\n\n    if (!di || !req)\n        return -EINVAL;\n\n    /* Initialise request bookkeeping */\n    req->responses_received = 0;\n    for (i = 0; i < req->num_replicas; ++i) {\n        req->responses[i].node_id = i;\n        req->responses[i].valid = false;\n        req->responses[i].checksum = 0;\n    }\n\n    for (i = 0; i < req->num_replicas; ++i) {\n        ret = get_checksum(i, req->object_id, &cs, &ok);\n        if (ret == 0) {\n            req->responses[i].checksum = cs;\n            req->responses[i].valid = ok;\n            req->responses_received++;\n        }\n        /* In a real implementation we would signal completion structs;\n         * here we simply continue.\n         */\n    }\n\n    return (req->responses_received >= di->quorum_size) ? 0 : -ETIMEDOUT;\n}\n\n/* --------------------------------------------------------------------\n * di_find_consensus \u2013 determine the majority checksum among the gathered\n * responses.  Returns the count of replicas that agree on the majority\n * checksum and stores the checksum in *majority_cs.\n * -------------------------------------------------------------------- */\nstatic int di_find_consensus(struct consensus_request *req, uint32_t *majority_cs)\n{\n    uint32_t checksums[5];   /* MAX_REPLICAS is defined as 5 */\n    int counts[5] = {0};\n    int unique = 0;\n    int i, j;\n    int best_count = 0;\n    int best_idx = 0;\n\n    if (!req || !majority_cs)\n        return -EINVAL;\n\n    for (i = 0; i < req->num_replicas; ++i) {\n        if (!req->responses[i].valid)\n            continue;\n\n        for (j = 0; j < unique; ++j) {\n            if (checksums[j] == req->responses[i].checksum) {\n                counts[j]++;\n                break;\n            }\n        }\n        if (j == unique) {\n            /* New checksum value */\n            checksums[unique] = req->responses[i].checksum;\n            counts[unique] = 1;\n            unique++;\n        }\n    }\n\n    for (i = 0; i < unique; ++i) {\n        if (counts[i] > best_count) {\n            best_count = counts[i];\n            best_idx = i;\n        }\n    }\n\n    if (unique == 0) {\n        *majority_cs = 0;\n        return 0;   /* no valid responses */\n    }\n\n    *majority_cs = checksums[best_idx];\n    return best_count;\n}\n\n/* --------------------------------------------------------------------\n * di_read_with_consensus \u2013 high\u2011level read operation that validates data\n * integrity via consensus and repairs divergent replicas in the background.\n * -------------------------------------------------------------------- */\nstatic int di_read_with_consensus(struct distributed_integrity *di,\n                                   uint64_t object_id, void *buffer,\n                                   size_t len)\n{\n    struct consensus_request *req;\n    uint32_t majority_cs;\n    int consensus_count;\n    int i, ret;\n\n    if (!di || !buffer || len == 0)\n        return -EINVAL;\n\n    req = calloc(1, sizeof(*req));\n    if (!req)\n        return -ENOMEM;\n\n    req->object_id = object_id;\n    req->num_replicas = di->num_nodes;\n\n    ret = di_gather_checksums(di, req);\n    if (ret) {\n        free(req);\n        return ret;\n    }\n\n    consensus_count = di_find_consensus(req, &majority_cs);\n    if (consensus_count < di->quorum_size) {\n        atomic_long_fetch_add(&di->consensus_failures, 1L);\n        fprintf(stderr, \"di: consensus failure for object %llu\\n\", (unsigned long long)object_id);\n        free(req);\n        return -EIO;\n    }\n\n    /* Pull data from any replica that matches the majority checksum */\n    for (i = 0; i < req->num_replicas; ++i) {\n        if (req->responses[i].valid && req->responses[i].checksum == majority_cs) {\n            ret = read_from_node(di, i, object_id, buffer, len);\n            if (ret == 0)\n                break;  /* success */\n        }\n    }\n\n    if (consensus_count < req->num_replicas) {\n        /* At least one replica disagrees \u2013 schedule a repair. */\n        queue_repair_work(di, req, majority_cs);\n    }\n\n    free(req);\n    return ret;\n}\n"
+  },
+  "score": 0.8699999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8699999999999999,
+    "consensus_covered": true,
+    "conflict_covered": false,
+    "byzantine_covered": true,
+    "repair_covered": true,
+    "consensus_keywords_found": [
+      "consensus",
+      "quorum",
+      "majority",
+      "agree",
+      "replicas",
+      "nodes",
+      "distributed",
+      "gather",
+      "collect"
+    ],
+    "conflict_keywords_found": [
+      "disagree"
+    ],
+    "byzantine_keywords_found": [
+      "signed"
+    ],
+    "repair_keywords_found": [
+      "repair",
+      "sync",
+      "replicate"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

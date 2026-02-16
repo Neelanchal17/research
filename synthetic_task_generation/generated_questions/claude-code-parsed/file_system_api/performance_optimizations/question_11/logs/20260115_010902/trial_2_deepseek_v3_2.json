@@ -1,0 +1,21 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T12:37:27.534239",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "file_system_api/performance_optimizations/question_11",
+  "input_tokens": 746,
+  "output_tokens": 4264,
+  "total_tokens": 5010,
+  "prompt_length": 2948,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n#include <errno.h>\n\n#define MAX_REGIONS 16\n#define REGION_SIZE (64 * 1024)\n\nstruct mapped_region {\n    u_int64_t file_offset;\n    void *addr;\n    size_t size;\n    bool valid;\n    u_int32_t access_count;\n};\n\nstruct mmap_manager {\n    int fd;\n    u_int64_t file_size;\n    struct mapped_region regions[MAX_REGIONS];\n    u_int32_t region_count;\n    u_int32_t map_calls;\n    u_int32_t unmap_calls;\n    u_int32_t hits;\n};\n\nstatic void region_unmap(struct mmap_manager *mm, int idx) {\n    if (mm->regions[idx].valid) {\n        free(mm->regions[idx].addr);\n        mm->regions[idx].valid = false;\n        mm->unmap_calls++;\n    }\n}\n\nstatic int lru_find_victim(struct mmap_manager *mm) {\n    int victim = -1;\n    u_int32_t min_access = UINT32_MAX;\n    for (int i = 0; i < MAX_REGIONS; i++) {\n        if (mm->regions[i].valid && mm->regions[i].access_count < min_access) {\n            min_access = mm->regions[i].access_count;\n            victim = i;\n        }\n    }\n    return victim;\n}\n\nvoid mm_init(struct mmap_manager *mm, int fd, u_int64_t file_size) {\n    mm->fd = fd;\n    mm->file_size = file_size;\n    mm->region_count = 0;\n    mm->map_calls = 0;\n    mm->unmap_calls = 0;\n    mm->hits = 0;\n    for (int i = 0; i < MAX_REGIONS; i++) {\n        mm->regions[i].valid = false;\n        mm->regions[i].addr = NULL;\n    }\n}\n\nvoid* mm_access(struct mmap_manager *mm, u_int64_t offset) {\n    u_int64_t region_offset = offset & ~(REGION_SIZE - 1);\n    if (region_offset >= mm->file_size) {\n        errno = ERANGE;\n        return NULL;\n    }\n    size_t region_size = REGION_SIZE;\n    if (region_offset + region_size > mm->file_size) {\n        region_size = mm->file_size - region_offset;\n    }\n    int free_slot = -1;\n    for (int i = 0; i < MAX_REGIONS; i++) {\n        if (mm->regions[i].valid) {\n            if (mm->regions[i].file_offset == region_offset) {\n                mm->hits++;\n                mm->regions[i].access_count++;\n                return (char*)mm->regions[i].addr + (offset - region_offset);\n            }\n        } else if (free_slot == -1) {\n            free_slot = i;\n        }\n    }\n    if (free_slot == -1) {\n        free_slot = lru_find_victim(mm);\n        if (free_slot == -1) {\n            errno = ENOMEM;\n            return NULL;\n        }\n        region_unmap(mm, free_slot);\n    }\n    void *addr = malloc(region_size);\n    if (!addr) {\n        errno = ENOMEM;\n        return NULL;\n    }\n    mm->regions[free_slot].addr = addr;\n    mm->regions[free_slot].file_offset = region_offset;\n    mm->regions[free_slot].size = region_size;\n    mm->regions[free_slot].valid = true;\n    mm->regions[free_slot].access_count = 1;\n    mm->map_calls++;\n    if (mm->region_count < MAX_REGIONS) {\n        mm->region_count++;\n    }\n    return (char*)addr + (offset - region_offset);\n}\n\nvoid mm_release(struct mmap_manager *mm, u_int64_t offset) {\n    u_int64_t region_offset = offset & ~(REGION_SIZE - 1);\n    for (int i = 0; i < MAX_REGIONS; i++) {\n        if (mm->regions[i].valid && mm->regions[i].file_offset == region_offset) {\n            region_unmap(mm, i);\n            mm->region_count--;\n            break;\n        }\n    }\n}\n\nvoid mm_flush(struct mmap_manager *mm) {\n    for (int i = 0; i < MAX_REGIONS; i++) {\n        if (mm->regions[i].valid) {\n            region_unmap(mm, i);\n        }\n    }\n    mm->region_count = 0;\n}\n\nfloat mm_hit_rate(struct mmap_manager *mm) {\n    u_int32_t total_accesses = mm->hits + mm->map_calls;\n    if (total_accesses == 0) return 0.0f;\n    return (float)mm->hits / (float)total_accesses;\n}"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0
+  },
+  "error": null,
+  "error_traceback": null
+}

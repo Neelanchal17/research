@@ -1,0 +1,46 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T15:25:17.935802",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "file_system_api/new_feature_development/question_06",
+  "input_tokens": 1671,
+  "output_tokens": 2285,
+  "total_tokens": 3956,
+  "prompt_length": 6409,
+  "llm_response": {
+    "code": "/*\n * Disk Quota Management implementation compatible with Linux VFS concepts.\n * Uses the provided quota_system_t and quota_entry_t structures.\n */\n\n#include <errno.h>\n#include <time.h>\n\n/* Helper: locate an entry for a given type/id. Returns pointer or NULL. */\nstatic quota_entry_t *find_entry(quota_system_t *qs, s32 type, s32 id)\n{\n    if (!qs)\n        return NULL;\n    for (int i = 0; i < qs->count; ++i) {\n        quota_entry_t *qe = &qs->quotas[i];\n        if (qe->in_use && qe->type == type && qe->id == id)\n            return qe;\n    }\n    return NULL;\n}\n\n/* Helper: allocate a new entry. Returns pointer or NULL on overflow. */\nstatic quota_entry_t *alloc_entry(quota_system_t *qs, s32 type, s32 id)\n{\n    if (!qs || qs->count >= MAX_QUOTAS)\n        return NULL;\n    quota_entry_t *qe = &qs->quotas[qs->count];\n    qs->count++;\n    qe->type = type;\n    qe->id = id;\n    qe->in_use = true;\n    qe->blocks_used = 0;\n    qe->inodes_used = 0;\n    qe->block_grace = 0;\n    qe->inode_grace = 0;\n    return qe;\n}\n\n/**\n * Initializes the quota system with the specified grace period for soft limit violations.\n */\nvoid quota_init(quota_system_t *qs, time_t grace_period)\n{\n    if (!qs)\n        return;\n    qs->count = 0;\n    qs->grace_period = grace_period;\n    /* Clear the quota entries array for safety. */\n    for (int i = 0; i < MAX_QUOTAS; ++i) {\n        qs->quotas[i].in_use = false;\n    }\n}\n\n/**\n * Sets quota limits for a user or group.\n */\nint quota_set_limits(quota_system_t *qs, s32 type, s32 id,\n                    u64 block_soft, u64 block_hard,\n                    u64 inode_soft, u64 inode_hard)\n{\n    if (!qs)\n        return -EINVAL;\n    if (type != QUOTA_USER && type != QUOTA_GROUP)\n        return -EINVAL;\n    if (block_soft > block_hard || inode_soft > inode_hard)\n        return -EINVAL;\n\n    quota_entry_t *qe = find_entry(qs, type, id);\n    if (!qe) {\n        qe = alloc_entry(qs, type, id);\n        if (!qe)\n            return -ENOSPC; /* No space for more quota entries */\n    }\n\n    qe->block_soft = block_soft;\n    qe->block_hard = block_hard;\n    qe->inode_soft = inode_soft;\n    qe->inode_hard = inode_hard;\n    /* Reset usage and grace timers \u2013 they stay consistent with new limits */\n    qe->blocks_used = 0;\n    qe->inodes_used = 0;\n    qe->block_grace = 0;\n    qe->inode_grace = 0;\n    qe->in_use = true;\n    return 0;\n}\n\n/**\n * Checks if an allocation would be allowed under quota limits.\n */\nint quota_check_alloc(quota_system_t *qs, s32 type, s32 id, u64 blocks, u64 inodes)\n{\n    if (!qs)\n        return -EINVAL;\n    if (type != QUOTA_USER && type != QUOTA_GROUP)\n        return -EINVAL;\n\n    quota_entry_t *qe = find_entry(qs, type, id);\n    if (!qe || !qe->in_use) {\n        /* No quota defined \u2013 allow allocation */\n        return 0;\n    }\n\n    /* Predict usage after allocation */\n    u64 new_blocks = qe->blocks_used + blocks;\n    u64 new_inodes = qe->inodes_used + inodes;\n\n    if (new_blocks > qe->block_hard || new_inodes > qe->inode_hard)\n        return -EDQUOT;\n\n    return 0;\n}\n\n/**\n * Records a successful allocation against the quota.\n */\nvoid quota_record_alloc(quota_system_t *qs, s32 type, s32 id, u64 blocks, u64 inodes)\n{\n    if (!qs)\n        return;\n    quota_entry_t *qe = find_entry(qs, type, id);\n    if (!qe || !qe->in_use)\n        return;\n\n    qe->blocks_used += blocks;\n    qe->inodes_used += inodes;\n\n    time_t now = time(NULL);\n    /* Start grace timer if we have just crossed soft limit */\n    if (qe->blocks_used > qe->block_soft && qe->block_grace == 0)\n        qe->block_grace = now;\n    if (qe->inodes_used > qe->inode_soft && qe->inode_grace == 0)\n        qe->inode_grace = now;\n}\n\n/**\n * Records a deallocation (space freed) against the quota.\n */\nvoid quota_record_free(quota_system_t *qs, s32 type, s32 id, u64 blocks, u64 inodes)\n{\n    if (!qs)\n        return;\n    quota_entry_t *qe = find_entry(qs, type, id);\n    if (!qe || !qe->in_use)\n        return;\n\n    if (blocks > qe->blocks_used)\n        qe->blocks_used = 0;\n    else\n        qe->blocks_used -= blocks;\n\n    if (inodes > qe->inodes_used)\n        qe->inodes_used = 0;\n    else\n        qe->inodes_used -= inodes;\n\n    /* If usage falls back under soft limit, clear grace timers */\n    if (qe->blocks_used <= qe->block_soft)\n        qe->block_grace = 0;\n    if (qe->inodes_used <= qe->inode_soft)\n        qe->inode_grace = 0;\n}\n\n/**\n * Checks if a user or group is over their soft quota limit.\n */\nbool quota_over_soft(quota_system_t *qs, s32 type, s32 id)\n{\n    if (!qs)\n        return false;\n    quota_entry_t *qe = find_entry(qs, type, id);\n    if (!qe || !qe->in_use)\n        return false;\n\n    if (qe->blocks_used > qe->block_soft || qe->inodes_used > qe->inode_soft)\n        return true;\n    return false;\n}\n\n/**\n * Retrieves current usage for a user or group.\n */\nvoid quota_get_usage(quota_system_t *qs, s32 type, s32 id, u64 *blocks, u64 *inodes)\n{\n    if (!qs || !blocks || !inodes) {\n        if (blocks) *blocks = 0;\n        if (inodes) *inodes = 0;\n        return;\n    }\n    quota_entry_t *qe = find_entry(qs, type, id);\n    if (!qe || !qe->in_use) {\n        *blocks = 0;\n        *inodes = 0;\n        return;\n    }\n    *blocks = qe->blocks_used;\n    *inodes = qe->inodes_used;\n}\n"
+  },
+  "score": 0.5333333333333333,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5333333333333333,
+    "compiled": true,
+    "tests_passed": 4,
+    "tests_total": 12,
+    "passed_tests": [
+      "set quotas",
+      "hard limit",
+      "stress 500 ops",
+      "user+group check"
+    ],
+    "failed_tests": [
+      "within limits",
+      "usage tracking",
+      "soft limit",
+      "free space",
+      "group quota",
+      "tracking accuracy",
+      "soft limit state",
+      "hard boundary"
+    ],
+    "correctness_score": 0.3333333333333333,
+    "performance_score": 1.0,
+    "student_time": 0.006677,
+    "reference_time": 0.005425,
+    "performance_ratio": 1.2307834101382489,
+    "output": "Test 1 (set quotas): PASS\nTest 2 (within limits): FAIL\nTest 3 (usage tracking): FAIL\nTest 4 (hard limit): PASS\nTest 5 (soft limit): FAIL\nTest 6 (free space): FAIL (blocks=0)\nTest 7 (group quota): FAIL\nTest 8 (stress 500 ops): PASS\nTest 9 (tracking accuracy): FAIL (blocks=0, inodes=0)\nTest 10 (soft limit state): FAIL\nTest 11 (hard boundary): FAIL\nTest 12 (user+group check): PASS\nScore: 4/12\nPERF_TIME: 0.006677\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

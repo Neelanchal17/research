@@ -1,0 +1,179 @@
+# New Feature Development Question 9: Add Device Virtualization Layer
+
+## Background
+
+I/O device drivers must handle various real-world conditions including device timeouts, error recovery, and varying device response times. Modern drivers often implement features like configurable timeouts, retry mechanisms, and statistics collection for monitoring and debugging. The interaction between CPU and devices follows a canonical protocol using status, command, and data registers, with communication occurring through either polling or interrupt-driven I/O. Adding new features to drivers requires careful consideration of concurrency, error handling, and maintaining compatibility with existing functionality.
+
+## Linux Kernel Reference
+This task is modeled after Linux kernel device virtualization. See:
+- `drivers/md/dm-linear.c` - Device mapper linear target
+- `drivers/block/loop.c` - Loop device for virtual block devices
+- `include/linux/device-mapper.h` - DM target interfaces
+
+## Task
+
+Implement a device virtualization layer for I/O multiplexing. The layer should
+allow multiple virtual devices to share a single physical device, with offset
+mapping and read-only enforcement.
+
+## Required Implementation
+
+```c
+#include <linux/types.h>
+#include <linux/slab.h>
+
+#define MAX_VDEVS 16
+#define MAX_ID_LEN 32
+#define PHYS_DEV_SIZE (10 * 1024 * 1024)  /* 10 MiB physical device */
+
+struct vdev_config {
+    u64 capacity;
+    u64 offset;
+    bool readonly;
+};
+
+struct virtual_device {
+    char vdev_id[MAX_ID_LEN];
+    struct vdev_config config;
+    bool active;
+};
+
+struct physical_device {
+    u8 *data;
+    u64 capacity;
+};
+
+struct vdev_layer {
+    struct physical_device *pdev;
+    struct virtual_device vdevs[MAX_VDEVS];
+    int vdev_count;
+};
+
+/* Initialize virtual device layer over physical device */
+void vdl_init(struct vdev_layer *vdl vdl, struct physical_device *pdev pdev);
+
+/* Create virtual device.
+ * Returns true if successful.
+ */
+bool vdl_create_vdev(struct vdev_layer *vdl vdl, const char * str, struct vdev_config *config config);
+
+/* Destroy virtual device.
+ * Returns true if device was found and destroyed.
+ */
+bool vdl_destroy_vdev(struct vdev_layer *vdl vdl, const char * str);
+
+/* Read from virtual device.
+ * buf: output buffer
+ * offset: offset within virtual device
+ * size: number of bytes to read
+ * Returns number of bytes read, or -1 on error.
+ */
+int vdl_read(struct vdev_layer *vdl vdl, const char * str, uint8_t * read_buf, int n3, int n4);
+
+/* Write to virtual device.
+ * buf: data to write
+ * offset: offset within virtual device
+ * size: number of bytes to write
+ * Returns number of bytes written, or -1 on error (including readonly).
+ */
+int vdl_write(struct vdev_layer *vdl vdl, const char * str, uint8_t * write_buf, int n3, int n4);
+
+/* Get list of virtual device IDs.
+ * out_ids: output array
+ * max_ids: size of output array
+ * Returns number of virtual devices.
+ */
+int vdl_get_vdevs(struct vdev_layer *vdl vdl, char ids, int MAX_VDEVS);
+
+/* Get virtual device configuration.
+ * Returns true if device found.
+ */
+bool vdl_get_config(struct vdev_layer *vdl vdl, const char * str, struct vdev_config *out_config out_config);
+
+```
+
+
+**Output:** Provide complete C code implementing all required functions. Do not include explanations, only output the C function implementations.
+
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, device operations work
+2. **Throughput (30%)**: Operations per second
+3. **Latency (30%)**: Average and tail latency
+
+Different I/O scheduling approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_VDEVS 16
+#define MAX_ID_LEN 32
+
+struct vdev_config {
+    uint64_t capacity;
+    uint64_t offset;
+    bool readonly;
+};
+
+struct virtual_device {
+    char vdev_id[MAX_ID_LEN];
+    struct vdev_config config;
+    bool active;
+};
+
+struct physical_device {
+    uint8_t *data;
+    uint64_t capacity;
+};
+
+struct vdev_layer {
+    struct physical_device *pdev;
+    struct virtual_device vdevs[MAX_VDEVS];
+    int vdev_count;
+};
+
+/* Function prototypes */
+
+/* Returns: 0 on success,
+ *          -1 if vdev_id exists or max vdevs reached or invalid config. */
+int vdl_create_vdev(struct vdev_layer * vdl, const char * str, struct vdev_config * config);
+
+void vdl_destroy_vdev(struct vdev_layer * vdl, const char * str);
+
+/* Returns: 0 on success (config copied to out_config),
+ *          -1 if device not found. */
+int vdl_get_config(struct vdev_layer * vdl, const char * str, struct vdev_config * out_config);
+
+/* Returns: Number of virtual device IDs copied to ids array. */
+int vdl_get_vdevs(struct vdev_layer * vdl, char * ids, int MAX_VDEVS);
+
+void vdl_init(struct vdev_layer * vdl, struct physical_device * pdev);
+
+/* Returns: Number of bytes read,
+ *          -1 on error (device not found, offset out of bounds). */
+int vdl_read(struct vdev_layer * vdl, const char * str, uint8_t * read_buf, int n3, int n4);
+
+/* Returns: Number of bytes written,
+ *          -1 on error (device not found, readonly, or offset out of bounds). */
+int vdl_write(struct vdev_layer * vdl, const char * str, uint8_t * write_buf, int n3, int n4);
+```

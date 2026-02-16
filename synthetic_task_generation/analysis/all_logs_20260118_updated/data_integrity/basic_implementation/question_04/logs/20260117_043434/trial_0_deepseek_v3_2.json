@@ -1,0 +1,41 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-17T05:05:54.335378",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "data_integrity/basic_implementation/question_04",
+  "input_tokens": 1315,
+  "output_tokens": 4235,
+  "total_tokens": 5550,
+  "prompt_length": 5273,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/*\n * compute_page_checksum - Compute checksum of page contents\n * @page: page to checksum\n */\nu32 compute_page_checksum(struct page *page)\n{\n    void *addr;\n    u32 cs;\n    \n    addr = kmap_atomic(page);\n    cs = crc32(0, addr, PAGE_SIZE);\n    kunmap_atomic(addr);\n    \n    return cs;\n}\n\n/*\n * protected_page_verify - Verify page hasn't been corrupted in memory\n * @pp: protected page\n *\n * Return: 0 if page integrity is valid (current checksum matches stored\n *         memory checksum, or page is marked dirty). Returns -EBADMSG if\n *         memory corruption is detected (checksum mismatch on non-dirty page).\n */\nint protected_page_verify(struct protected_page *pp)\n{\n    u32 current_cs;\n    int ret = 0;\n    \n    spin_lock(&pp->lock);\n    \n    current_cs = compute_page_checksum(pp->page);\n    if (current_cs != pp->memory_checksum && !pp->dirty) {\n        /* Memory corruption detected! */\n        pr_err(\"Memory corruption detected on page\\n\");\n        ret = -EBADMSG;\n    }\n    pp->verified_jiffies = jiffies;\n    \n    spin_unlock(&pp->lock);\n    return ret;\n}\n\n/*\n * protected_page_modify - Update page and refresh memory checksum\n * @pp: protected page\n * @offset: offset within page\n * @data: new data\n * @len: data length\n */\nvoid protected_page_modify(struct protected_page *pp,\n                           size_t offset, const void *data, size_t len)\n{\n    void *addr;\n    \n    spin_lock(&pp->lock);\n    \n    addr = kmap_atomic(pp->page);\n    memcpy(addr + offset, data, len);\n    kunmap_atomic(addr);\n    \n    pp->memory_checksum = compute_page_checksum(pp->page);\n    pp->dirty = true;\n    pp->verified_jiffies = jiffies;\n    \n    spin_unlock(&pp->lock);\n}\n\n/*\n * protected_page_prepare_write - Verify and compute new disk checksum\n * @pp: protected page\n * @new_disk_cs: output for new disk checksum\n *\n * Return: 0 on success (memory integrity verified, new disk checksum computed\n *         and stored in new_disk_cs). Returns -EBADMSG if memory corruption\n *         is detected during pre-write verification.\n */\nint protected_page_prepare_write(struct protected_page *pp, u32 *new_disk_cs)\n{\n    int ret;\n    \n    spin_lock(&pp->lock);\n    \n    /* Verify memory integrity for non-dirty pages */\n    if (!pp->dirty) {\n        u32 current_cs = compute_page_checksum(pp->page);\n        if (current_cs != pp->memory_checksum) {\n            spin_unlock(&pp->lock);\n            return -EBADMSG;\n        }\n    }\n    \n    /* Compute new disk checksum from current page contents */\n    *new_disk_cs = compute_page_checksum(pp->page);\n    \n    /* Update memory checksum to match new content */\n    pp->memory_checksum = *new_disk_cs;\n    \n    /* Clear dirty flag as we're preparing to write */\n    pp->dirty = false;\n    pp->verified_jiffies = jiffies;\n    \n    spin_unlock(&pp->lock);\n    return 0;\n}\n"
+  },
+  "score": 0.75,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.75,
+    "memory_protection_covered": true,
+    "disk_integration_covered": true,
+    "performance_covered": false,
+    "error_handling_covered": true,
+    "memory_keywords_found": [
+      "memory",
+      "protect",
+      "checksum",
+      "verify"
+    ],
+    "disk_keywords_found": [
+      "disk",
+      "write",
+      "prepare"
+    ],
+    "performance_keywords_found": [],
+    "error_keywords_found": [
+      "corrupt",
+      "detect"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

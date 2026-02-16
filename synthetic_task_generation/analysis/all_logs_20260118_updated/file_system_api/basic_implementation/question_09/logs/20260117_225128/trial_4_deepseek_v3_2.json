@@ -1,0 +1,35 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T23:09:14.794562",
+  "model": "deepseek_v3",
+  "run_timestamp": "20260117_225128",
+  "question_path": "file_system_api/basic_implementation/question_09",
+  "input_tokens": 1053,
+  "output_tokens": 2059,
+  "total_tokens": 3112,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <ctype.h>\n\n#define S_IFMT   0170000   /* File type mask */\n#define S_IFREG  0100000   /* Regular file */\n#define S_IFDIR  0040000   /* Directory */\n#define S_IFLNK  0120000   /* Symbolic link */\n\n/* Helper function to get file type character */\nstatic char get_file_type_char(uint32_t mode) {\n    if ((mode & S_IFMT) == S_IFREG) return '-';\n    if ((mode & S_IFMT) == S_IFDIR) return 'd';\n    if ((mode & S_IFMT) == S_IFLNK) return 'l';\n    return '?';\n}\n\n/* Helper function to get permission character */\nstatic char get_perm_char(uint32_t mode_bit, char rwx_char) {\n    return mode_bit ? rwx_char : '-';\n}\n\nvoid mode_to_string(uint32_t mode, char *str) {\n    if (!str) return;\n    \n    char type_char = get_file_type_char(mode);\n    \n    str[0] = type_char;\n    str[1] = get_perm_char(mode & 0400, 'r');  /* owner read */\n    str[2] = get_perm_char(mode & 0200, 'w');  /* owner write */\n    str[3] = get_perm_char(mode & 0100, 'x');  /* owner execute */\n    str[4] = get_perm_char(mode & 0040, 'r');  /* group read */\n    str[5] = get_perm_char(mode & 0020, 'w');  /* group write */\n    str[6] = get_perm_char(mode & 0010, 'x');  /* group execute */\n    str[7] = get_perm_char(mode & 0004, 'r');  /* other read */\n    str[8] = get_perm_char(mode & 0002, 'w');  /* other write */\n    str[9] = get_perm_char(mode & 0001, 'x');  /* other execute */\n    str[10] = '\\0';\n}\n\nint string_to_mode(const char *str) {\n    if (!str || strlen(str) != 10) return -1;\n    \n    uint32_t mode = 0;\n    \n    /* Parse file type */\n    switch (str[0]) {\n        case '-': mode |= S_IFREG; break;\n        case 'd': mode |= S_IFDIR; break;\n        case 'l': mode |= S_IFLNK; break;\n        default: return -1;\n    }\n    \n    /* Parse owner permissions */\n    if (str[1] == 'r') mode |= 0400;\n    else if (str[1] != '-') return -1;\n    \n    if (str[2] == 'w') mode |= 0200;\n    else if (str[2] != '-') return -1;\n    \n    if (str[3] == 'x') mode |= 0100;\n    else if (str[3] != '-') return -1;\n    \n    /* Parse group permissions */\n    if (str[4] == 'r') mode |= 0040;\n    else if (str[4] != '-') return -1;\n    \n    if (str[5] == 'w') mode |= 0020;\n    else if (str[5] != '-') return -1;\n    \n    if (str[6] == 'x') mode |= 0010;\n    else if (str[6] != '-') return -1;\n    \n    /* Parse other permissions */\n    if (str[7] == 'r') mode |= 0004;\n    else if (str[7] != '-') return -1;\n    \n    if (str[8] == 'w') mode |= 0002;\n    else if (str[8] != '-') return -1;\n    \n    if (str[9] == 'x') mode |= 0001;\n    else if (str[9] != '-') return -1;\n    \n    return mode;\n}\n\nint octal_to_mode(const char *str) {\n    if (!str) return -1;\n    \n    size_t len = strlen(str);\n    if (len < 1 || len > 4) return -1;\n    \n    /* Check if all characters are octal digits */\n    for (size_t i = 0; i < len; i++) {\n        if (str[i] < '0' || str[i] > '7') return -1;\n    }\n    \n    char *endptr;\n    long val = strtol(str, &endptr, 8);\n    \n    if (*endptr != '\\0') return -1;\n    if (val < 0 || val > 07777) return -1;\n    \n    return (int)val;\n}\n\nvoid mode_to_octal(uint32_t mode, char *str, size_t size) {\n    if (!str || size < 5) return;\n    \n    /* Only use permission bits (lower 9 bits) */\n    uint32_t perms = mode & 0777;\n    \n    if (size >= 5) {\n        snprintf(str, size, \"%04o\", perms);\n    } else if (size >= 4) {\n        snprintf(str, size, \"%03o\", perms);\n    }\n}\n\nstatic uint32_t apply_to_target(uint32_t mode, uint32_t target_mask, char op, uint32_t perm_bits) {\n    switch (op) {\n        case '+':\n            return mode | (target_mask & perm_bits);\n        case '-':\n            return mode & ~(target_mask & perm_bits);\n        case '=':\n            /* Clear existing permissions for target, then set new ones */\n            mode &= ~target_mask;\n            return mode | (target_mask & perm_bits);\n        default:\n            return mode;\n    }\n}\n\nuint32_t apply_chmod(uint32_t mode, const char *mod) {\n    if (!mod || mod[0] == '\\0') return mode;\n    \n    uint32_t result = mode;\n    const char *p = mod;\n    \n    while (*p) {\n        /* Parse who */\n        uint32_t who_mask = 0;\n        while (*p == 'u' || *p == 'g' || *p == 'o' || *p == 'a') {\n            switch (*p) {\n                case 'u': who_mask |= 0700; break;  /* owner */\n                case 'g': who_mask |= 0070; break;  /* group */\n                case 'o': who_mask |= 0007; break;  /* other */\n                case 'a': who_mask |= 0777; break;  /* all */\n            }\n            p++;\n        }\n        \n        /* Default to 'a' if no who specified */\n        if (who_mask == 0) who_mask = 0777;\n        \n        /* Parse operation */\n        if (*p != '+' && *p != '-' && *p != '=') {\n            /* Invalid operation */\n            return mode;\n        }\n        char op = *p;\n        p++;\n        \n        /* Parse what */\n        uint32_t perm_bits = 0;\n        while (*p && *p != ',' && *p != ';') {\n            switch (*p) {\n                case 'r': perm_bits |= 0444; break;\n                case 'w': perm_bits |= 0222; break;\n                case 'x': perm_bits |= 0111; break;\n                default:\n                    /* Invalid permission character */\n                    return mode;\n            }\n            p++;\n        }\n        \n        /* If no permissions specified after '=', clear all for target */\n        if (op == '=' && perm_bits == 0) {\n            result &= ~who_mask;\n        } else {\n            result = apply_to_target(result, who_mask, op, perm_bits);\n        }\n        \n        /* Skip separator if present */\n        if (*p == ',' || *p == ';') p++;\n    }\n    \n    return result;\n}"
+  },
+  "score": 0.8571428571428571,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8571428571428571,
+    "compiled": true,
+    "tests_passed": 6,
+    "tests_total": 7,
+    "passed_tests": [
+      "mode to string file",
+      "mode to string dir",
+      "string to mode",
+      "octal to mode",
+      "chmod u+x",
+      "chmod go-rwx"
+    ],
+    "failed_tests": [
+      "mode to octal"
+    ],
+    "output": "Test 1 (mode to string file): PASS\nTest 2 (mode to string dir): PASS\nTest 3 (string to mode): PASS\nTest 4 (octal to mode): PASS\nTest 5 (mode to octal): FAIL (got: 0644)\nTest 6 (chmod u+x): PASS\nTest 7 (chmod go-rwx): PASS\nScore: 6/7\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

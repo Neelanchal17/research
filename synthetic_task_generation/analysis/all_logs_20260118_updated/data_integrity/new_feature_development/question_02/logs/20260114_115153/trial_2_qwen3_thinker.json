@@ -1,0 +1,48 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-14T12:01:36.799047",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "data_integrity/new_feature_development/question_02",
+  "input_tokens": 1241,
+  "output_tokens": 1417,
+  "total_tokens": 2658,
+  "prompt_length": 5007,
+  "llm_response": {
+    "code": "/* Kernel-compatible self-healing storage design */\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define HEAL_LOG_SIZE 1024\n\nenum heal_result {\n    HEAL_SUCCESS,\n    HEAL_NO_REPLICA,\n    HEAL_ALL_CORRUPTED,\n    HEAL_WRITE_FAILED,\n};\n\nstruct heal_log_entry {\n    struct list_head list;\n    u64 block_id;\n    unsigned long timestamp_jiffies;\n    enum heal_result result;\n    int source_replica;  /* Which replica provided good data */\n};\n\nstruct self_healing_ctx {\n    struct btrfs_fs_info *fs_info;\n    struct block_device *primary;\n    struct block_device **replicas;\n    int num_replicas;\n\n    /* Repair logging */\n    struct list_head heal_log;\n    spinlock_t log_lock;\n    atomic_t heal_count;\n    atomic_t fail_count;\n\n    /* Async repair workqueue */\n    struct workqueue_struct *heal_wq;\n};\n\nstatic int repair_primary(struct self_healing_ctx *ctx, u64 block_id, void *buffer, size_t len)\n{\n    u32 cs = crc32(0, buffer, len);\n    int ret = write_block_with_checksum(ctx->primary, block_id, buffer, len, cs);\n    if (ret != 0) {\n        pr_err(\"btrfs: failed to repair primary block %llu: %d\\n\", block_id, ret);\n        return -EIO;\n    }\n    return 0;\n}\n\nstatic int healing_read(struct self_healing_ctx *ctx, u64 block_id, void *buffer, size_t len)\n{\n    u32 stored_cs, computed_cs;\n    int i, ret;\n\n    /* Try primary first */\n    ret = read_block_with_checksum(ctx->primary, block_id, buffer, len, &stored_cs);\n    if (ret == 0) {\n        computed_cs = crc32(0, buffer, len);\n        if (computed_cs == stored_cs)\n            return 0;  /* Primary is good */\n    }\n\n    /* Primary corrupted - try replicas */\n    pr_warn(\"btrfs: block %llu corrupted on primary, attempting heal\\n\", block_id);\n\n    for (i = 0; i < ctx->num_replicas; i++) {\n        ret = read_block_with_checksum(ctx->replicas[i], block_id, buffer, len, &stored_cs);\n        if (ret != 0)\n            continue;\n\n        computed_cs = crc32(0, buffer, len);\n        if (computed_cs == stored_cs) {\n            /* Found good copy - repair primary */\n            ret = repair_primary(ctx, block_id, buffer, len);\n            log_heal_event(ctx, block_id, ret == 0 ? HEAL_SUCCESS : HEAL_WRITE_FAILED, i);\n            return ret == 0 ? 0 : -EIO;\n        }\n    }\n\n    /* All copies corrupted */\n    log_heal_event(ctx, block_id, HEAL_ALL_CORRUPTED, -1);\n    atomic_inc(&ctx->fail_count);\n    pr_err(\"btrfs: block %llu unrecoverable - all copies corrupted\\n\", block_id);\n\n    return -EIO;\n}\n\nstatic void log_heal_event(struct self_healing_ctx *ctx, u64 block_id, enum heal_result result, int source_replica)\n{\n    struct heal_log_entry *entry = (struct heal_log_entry *)malloc(sizeof(struct heal_log_entry));\n    if (!entry)\n        return;\n\n    entry->block_id = block_id;\n    entry->timestamp_jiffies = (unsigned long)time(NULL);\n    entry->result = result;\n    entry->source_replica = source_replica;\n\n    spin_lock(&ctx->log_lock);\n    /* Maintain fixed size log */\n    if (list_size(&ctx->heal_log) >= HEAL_LOG_SIZE) {\n        struct heal_log_entry *oldest = list_first_entry(&ctx->heal_log, struct heal_log_entry, list);\n        list_del(&oldest->list);\n        free(oldest);\n    }\n    list_add_tail(&entry->list, &ctx->heal_log);\n    spin_unlock(&ctx->log_lock);\n\n    if (result == HEAL_SUCCESS)\n        atomic_inc(&ctx->heal_count);\n}\n\nstatic void heal_work(struct work_struct *work)\n{\n    struct self_healing_ctx *ctx = container_of(work, struct self_healing_ctx, heal_work);\n    u64 block_id = ctx->pending_block;\n    void *buffer = malloc(SECTOR_SIZE);\n    if (!buffer) {\n        atomic_inc(&ctx->fail_count);\n        return;\n    }\n\n    int ret = healing_read(ctx, block_id, buffer, SECTOR_SIZE);\n    if (ret == 0) {\n        /* Notify upper layer or continue processing */\n    }\n    free(buffer);\n}\n\nstatic int schedule_heal(struct self_healing_ctx *ctx, u64 block_id)\n{\n    if (!ctx->heal_wq)\n        return -ENXIO;\n\n    ctx->pending_block = block_id;\n    INIT_WORK(&ctx->heal_work, heal_work);\n    queue_work(ctx->heal_wq, &ctx->heal_work);\n    return 0;\n}\n\nstatic int handle_checksum_error(struct btrfs_fs_info *fs_info, u64 mirror_num, u64 block_id, size_t len)\n{\n    struct self_healing_ctx *ctx = fs_info->healing_ctx;\n    if (!ctx || mirror_num == 0)\n        return -EIO;\n\n    /* Primary device (mirror_num=0) failed, schedule healing */\n    if (mirror_num == 1) {\n        pr_warn(\"btrfs: checksum error on primary, scheduling heal for block %llu\\n\", block_id);\n        return schedule_heal(ctx, block_id);\n    }\n    return -EIO;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "healing_workflow_covered": true,
+    "replica_covered": true,
+    "error_escalation_covered": true,
+    "logging_covered": true,
+    "healing_keywords_found": [
+      "repair",
+      "heal",
+      "read",
+      "checksum"
+    ],
+    "replica_keywords_found": [
+      "replica",
+      "copy",
+      "mirror",
+      "primary"
+    ],
+    "error_keywords_found": [
+      "error",
+      "unrecoverable",
+      "notify",
+      "fail"
+    ],
+    "logging_keywords_found": [
+      "log",
+      "event",
+      "timestamp"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

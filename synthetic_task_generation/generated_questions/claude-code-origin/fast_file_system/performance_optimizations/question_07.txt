@@ -1,0 +1,103 @@
+# Performance Optimization Question 7: Summary Information Batching
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** Fast File System, Summary, Write Batching
+**Language:** C
+
+**Performance Metric:** Summary writes per N allocations
+**Measurement Method:** Track summary update disk writes
+**Baseline:** N writes (one per allocation)
+**Target:** <N/10 writes with batching
+
+**Potential Optimization Methods:**
+- Batch summary updates in memory
+- Write on sync/checkpoint only
+- Dirty flag per cylinder group
+
+**Required Implementation:**
+```c
+#define NUM_CG 8
+
+struct cg_summary {
+    int free_blocks;
+    int free_inodes;
+    int dirty;
+};
+
+struct summary_manager {
+    struct cg_summary summaries[NUM_CG];
+    int write_count;
+    int update_count;
+};
+
+void sm_init(struct summary_manager *sm);
+void sm_update(struct summary_manager *sm, int cg, int block_delta, int inode_delta);
+int sm_flush(struct summary_manager *sm);
+double sm_writes_per_update(struct summary_manager *sm);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define NUM_CG 8
+
+struct cg_summary {
+    int free_blocks;
+    int free_inodes;
+    int dirty;
+};
+
+struct summary_manager {
+    struct cg_summary summaries[NUM_CG];
+    int write_count;
+    int update_count;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct summary_manager sm;
+    int passed = 0;
+
+    sm_init(&sm);
+
+    /* Test 1: Updates are batched, not immediately written */
+    for (int i = 0; i < 100; i++) {
+        sm_update(&sm, i % NUM_CG, -1, 0);
+    }
+    if (sm.write_count == 0 && sm.update_count == 100) {
+        printf("Test 1 (batching): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (batching): FAIL (writes=%d)\n", sm.write_count);
+    }
+
+    /* Test 2: Flush writes only dirty summaries */
+    int flushed = sm_flush(&sm);
+    if (flushed == NUM_CG && sm.write_count == NUM_CG) {
+        printf("Test 2 (flush): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (flush): FAIL (flushed=%d)\n", flushed);
+    }
+
+    /* Test 3: Writes per update ratio is good */
+    double ratio = sm_writes_per_update(&sm);
+    if (ratio < 0.1) {
+        printf("Test 3 (ratio %.3f): PASS\n", ratio);
+        passed++;
+    } else {
+        printf("Test 3 (ratio %.3f): FAIL\n", ratio);
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed >= 2 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test: 33%
+- Pass threshold: 2/3 tests

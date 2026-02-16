@@ -1,0 +1,44 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T05:06:05.322006",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "data_integrity/basic_implementation/question_03",
+  "input_tokens": 1663,
+  "output_tokens": 4959,
+  "total_tokens": 6622,
+  "prompt_length": 6210,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Kernel-compatible versioned checksum design */\n#define CS_VERSION_CRC32C   1\n#define CS_VERSION_XXHASH   2\n#define CS_VERSION_BLAKE2B  3\n\nstruct versioned_checksum {\n    uint8_t version;\n    uint8_t reserved[3];\n    union {\n        uint32_t crc32c;\n        uint64_t xxhash;\n        uint8_t blake2b[32];\n    } value;\n} __attribute__((packed));\n\nstruct versioned_checksum_ctx {\n    uint8_t default_version;\n    void *tfm_crc32c;\n    void *tfm_xxhash;\n    void *tfm_blake2b;\n    void *lock;\n};\n\n/* Simulated crypto functions for userland testing */\nstatic uint32_t simulated_crc32c(const void *data, size_t len) {\n    uint32_t crc = 0xFFFFFFFF;\n    const uint8_t *bytes = (const uint8_t *)data;\n    for (size_t i = 0; i < len; i++) {\n        crc ^= bytes[i];\n        for (int j = 0; j < 8; j++) {\n            crc = (crc >> 1) ^ (0x82F63B78 & -(crc & 1));\n        }\n    }\n    return ~crc;\n}\n\nstatic uint64_t simulated_xxhash64(const void *data, size_t len) {\n    uint64_t hash = 0;\n    const uint8_t *bytes = (const uint8_t *)data;\n    for (size_t i = 0; i < len; i++) {\n        hash = (hash << 5) + hash + bytes[i];\n    }\n    return hash;\n}\n\nstatic void simulated_blake2b(const void *data, size_t len, uint8_t out[32]) {\n    memset(out, 0, 32);\n    const uint8_t *bytes = (const uint8_t *)data;\n    for (size_t i = 0; i < len && i < 32; i++) {\n        out[i] = bytes[i];\n    }\n}\n\nstatic bool checksum_equal(const uint8_t *a, const uint8_t *b, size_t len) {\n    for (size_t i = 0; i < len; i++) {\n        if (a[i] != b[i]) {\n            return false;\n        }\n    }\n    return true;\n}\n\n/*\n * versioned_cs_init - Initialize versioned checksum context\n * @ctx: context structure\n * @default_version: default version for new blocks\n *\n * Return: 0 on success. Returns negative error code on failure:\n *         -ENOMEM if crypto allocation fails for required crc32c transform.\n *         Optional transforms (xxhash, blake2b) may fail without error.\n */\nstatic int versioned_cs_init(struct versioned_checksum_ctx *ctx,\n                              uint8_t default_version)\n{\n    if (!ctx) {\n        return -EINVAL;\n    }\n    \n    ctx->default_version = default_version;\n    ctx->tfm_crc32c = malloc(sizeof(uint32_t));\n    if (!ctx->tfm_crc32c) {\n        return -ENOMEM;\n    }\n    \n    /* Optional transforms - allocate if available */\n    ctx->tfm_xxhash = malloc(sizeof(uint64_t));\n    ctx->tfm_blake2b = malloc(32);\n    \n    ctx->lock = NULL; /* Spinlock simulation not needed in userland */\n    \n    /* Verify default version is supported */\n    switch (default_version) {\n        case CS_VERSION_CRC32C:\n        case CS_VERSION_XXHASH:\n        case CS_VERSION_BLAKE2B:\n            break;\n        default:\n            free(ctx->tfm_crc32c);\n            free(ctx->tfm_xxhash);\n            free(ctx->tfm_blake2b);\n            ctx->tfm_crc32c = NULL;\n            ctx->tfm_xxhash = NULL;\n            ctx->tfm_blake2b = NULL;\n            return -EINVAL;\n    }\n    \n    return 0;\n}\n\n/*\n * versioned_cs_compute - Compute checksum with version tag\n * @ctx: context structure\n * @data: data to checksum\n * @len: data length\n * @version: checksum version (0 for default)\n * @out: output versioned checksum\n *\n * Return: 0 on success. Returns negative error code on failure:\n *         -ENOENT if requested algorithm (xxhash, blake2b) is not available.\n *         -EINVAL if version is unknown/unsupported.\n */\nstatic int versioned_cs_compute(struct versioned_checksum_ctx *ctx,\n                                 const void *data, size_t len,\n                                 uint8_t version, struct versioned_checksum *out)\n{\n    if (!ctx || !data || !out) {\n        return -EINVAL;\n    }\n    \n    uint8_t v = version ? version : ctx->default_version;\n    out->version = v;\n    memset(out->reserved, 0, sizeof(out->reserved));\n    \n    switch (v) {\n    case CS_VERSION_CRC32C: {\n        if (!ctx->tfm_crc32c) {\n            return -ENOENT;\n        }\n        uint32_t crc = simulated_crc32c(data, len);\n        out->value.crc32c = crc;\n        return 0;\n    }\n    \n    case CS_VERSION_XXHASH: {\n        if (!ctx->tfm_xxhash) {\n            return -ENOENT;\n        }\n        uint64_t hash = simulated_xxhash64(data, len);\n        out->value.xxhash = hash;\n        return 0;\n    }\n    \n    case CS_VERSION_BLAKE2B: {\n        if (!ctx->tfm_blake2b) {\n            return -ENOENT;\n        }\n        simulated_blake2b(data, len, out->value.blake2b);\n        return 0;\n    }\n    \n    default:\n        return -EINVAL;\n    }\n}\n\n/*\n * versioned_cs_verify - Verify checksum using stored version\n * @ctx: context structure\n * @data: data to verify\n * @len: data length\n * @stored: stored versioned checksum\n *\n * Return: 0 if checksum verification passes (data integrity confirmed).\n *         -EBADMSG if computed checksum does not match stored checksum\n *         (data corruption detected).\n */\nstatic int versioned_cs_verify(struct versioned_checksum_ctx *ctx,\n                                const void *data, size_t len,\n                                const struct versioned_checksum *stored)\n{\n    if (!ctx || !data || !stored) {\n        return -EINVAL;\n    }\n    \n    struct versioned_checksum computed;\n    int ret = versioned_cs_compute(ctx, data, len, stored->version, &computed);\n    if (ret) {\n        return ret;\n    }\n    \n    switch (stored->version) {\n    case CS_VERSION_CRC32C:\n        if (computed.value.crc32c != stored->value.crc32c) {\n            return -EBADMSG;\n        }\n        break;\n        \n    case CS_VERSION_XXHASH:\n        if (computed.value.xxhash != stored->value.xxhash) {\n            return -EBADMSG;\n        }\n        break;\n        \n    case CS_VERSION_BLAKE2B:\n        if (!checksum_equal(computed.value.blake2b, stored->value.blake2b, 32)) {\n            return -EBADMSG;\n        }\n        break;\n        \n    default:\n        return -EINVAL;\n    }\n    \n    return 0;\n}\n\n/*\n * versioned_cs_migrate - Migrate block to current checksum version\n * @ctx: context structure\n * @data: block data\n * @len: data length\n * @old_cs: old versioned checksum\n * @new_cs: output new versioned checksum\n *\n * Return: 0 on success (old checksum verified and new checksum computed).\n *         -EBADMSG if old checksum verification fails (data corrupted,\n *         migration aborted).\n */\nstatic int versioned_cs_migrate(struct versioned_checksum_ctx *ctx,\n                                 const void *data, size_t len,\n                                 const struct versioned_checksum *old_cs,\n                                 struct versioned_checksum *new_cs)\n{\n    if (!ctx || !data || !old_cs || !new_cs) {\n        return -EINVAL;\n    }\n    \n    /* First verify old checksum to ensure data integrity */\n    int ret = versioned_cs_verify(ctx, data, len, old_cs);\n    if (ret) {\n        return ret;\n    }\n    \n    /* Compute new checksum using default version */\n    return versioned_cs_compute(ctx, data, len, 0, new_cs);\n}"
+  },
+  "score": 0.8499999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8499999999999999,
+    "version_tagging_covered": true,
+    "migration_covered": false,
+    "backward_compat_covered": true,
+    "extensibility_covered": true,
+    "version_keywords_found": [
+      "version",
+      "tag",
+      "algorithm",
+      "crc",
+      "xxhash",
+      "blake"
+    ],
+    "migration_keywords_found": [
+      "migrat"
+    ],
+    "backward_keywords_found": [
+      "compatible",
+      "old",
+      "support"
+    ],
+    "extensibility_keywords_found": [
+      "new"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

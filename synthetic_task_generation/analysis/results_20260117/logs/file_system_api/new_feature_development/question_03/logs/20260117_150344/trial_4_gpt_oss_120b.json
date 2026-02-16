@@ -1,0 +1,49 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T15:25:01.547566",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "file_system_api/new_feature_development/question_03",
+  "input_tokens": 1332,
+  "output_tokens": 3031,
+  "total_tokens": 4363,
+  "prompt_length": 5347,
+  "llm_response": {
+    "code": "/*\n * Sparse file support implementation (block\u2011level simulation).\n * The file is divided into BLOCK_SIZE (4096) byte blocks. An entry in\n * sparse_file_t::allocated indicates whether the corresponding block holds\n * allocated data (false = hole, true = data).\n *\n * The implementation follows the semantics of Linux's SEEK_DATA/SEEK_HOLE\n * but operates on a simple in\u2011memory representation suitable for the test\n * harness.\n */\n\n#include <errno.h>\n#include <stddef.h>\n#include <stdbool.h>\n#include <sys/types.h>\n\n/* Definitions supplied by the harness \u2013 they must not be re\u2011declared. */\n/*\n#define BLOCK_SIZE 4096\n#define MAX_BLOCKS 1024\n\ntypedef struct {\n    bool allocated[MAX_BLOCKS];\n    size_t file_size;\n} sparse_file_t;\n*/\n\n/* Helper: convert a byte offset to a block index. */\nstatic inline size_t offset_to_block(loff_t offset)\n{\n    return (size_t)(offset / BLOCK_SIZE);\n}\n\n/* Helper: compute the start offset of a block. */\nstatic inline loff_t block_start(size_t block_index)\n{\n    return (loff_t)block_index * (loff_t)BLOCK_SIZE;\n}\n\n/**\n * Initializes a sparse file with the specified size, all blocks start as holes.\n */\nvoid sparse_init(sparse_file_t *sf, size_t size)\n{\n    size_t i;\n\n    if (!sf)\n        return; /* Invalid pointer \u2013 nothing we can do.\n                    The test harness guarantees non\u2011NULL. */\n\n    /* Ensure the size does not exceed the maximum representable size. */\n    if (size > (size_t)BLOCK_SIZE * MAX_BLOCKS)\n        size = (size_t)BLOCK_SIZE * MAX_BLOCKS;\n\n    for (i = 0; i < MAX_BLOCKS; ++i)\n        sf->allocated[i] = false;\n\n    sf->file_size = size;\n}\n\n/**\n * Writes data at the specified offset, allocating blocks as needed.\n * Returns 0 on success or -ENOSPC if the operation would exceed the file's\n * maximum block range.\n */\nint sparse_write(sparse_file_t *sf, off_t offset, size_t length)\n{\n    size_t start_block, end_block, i;\n    loff_t end_offset;\n\n    if (!sf)\n        return -EINVAL;\n\n    if (length == 0)\n        return 0; /* Nothing to do. */\n\n    /* Prevent overflow and out\u2011of\u2011range writes. */\n    if ((unsigned long long)offset + (unsigned long long)length > (unsigned long long)sf->file_size)\n        return -ENOSPC;\n\n    start_block = offset_to_block((loff_t)offset);\n    end_offset = (loff_t)offset + (loff_t)length - 1;\n    end_block = offset_to_block(end_offset);\n\n    if (end_block >= MAX_BLOCKS)\n        return -ENOSPC;\n\n    for (i = start_block; i <= end_block; ++i)\n        sf->allocated[i] = true;\n\n    return 0;\n}\n\n/**\n * Punches a hole in the file, deallocating blocks in the specified range.\n * Returns 0 on success.\n */\nint sparse_punch_hole(sparse_file_t *sf, off_t offset, size_t length)\n{\n    size_t start_block, end_block, i;\n    loff_t end_offset;\n\n    if (!sf)\n        return -EINVAL;\n\n    if (length == 0)\n        return 0;\n\n    /* Clamp the operation to the file size \u2013 punching beyond it is a no\u2011op. */\n    if ((unsigned long long)offset >= (unsigned long long)sf->file_size)\n        return 0; /* Nothing to punch. */\n\n    if ((unsigned long long)offset + (unsigned long long)length > (unsigned long long)sf->file_size)\n        length = sf->file_size - (size_t)offset;\n\n    start_block = offset_to_block((loff_t)offset);\n    end_offset = (loff_t)offset + (loff_t)length - 1;\n    end_block = offset_to_block(end_offset);\n\n    if (end_block >= MAX_BLOCKS)\n        end_block = MAX_BLOCKS - 1;\n\n    for (i = start_block; i <= end_block; ++i)\n        sf->allocated[i] = false;\n\n    return 0;\n}\n\n/**\n * Seeks to the next data region at or after the specified offset.\n * Returns the offset of the next data region, or file_size if none exists.\n */\nloff_t sparse_seek_data(sparse_file_t *sf, off_t offset)\n{\n    size_t blk, start_blk;\n    loff_t file_sz;\n\n    if (!sf)\n        return -EINVAL;\n\n    file_sz = (loff_t)sf->file_size;\n    if ((loff_t)offset >= file_sz)\n        return file_sz;\n\n    start_blk = offset_to_block((loff_t)offset);\n\n    /* If the current block already holds data, the answer is the supplied offset. */\n    if (sf->allocated[start_blk])\n        return (loff_t)offset;\n\n    /* Scan forward for the next allocated block. */\n    for (blk = start_blk + 1; blk < MAX_BLOCKS; ++blk) {\n        loff_t blk_start = block_start(blk);\n        if (blk_start >= file_sz)\n            break;\n        if (sf->allocated[blk])\n            return blk_start;\n    }\n\n    return file_sz; /* No data found. */\n}\n\n/**\n * Seeks to the next hole at or after the specified offset.\n * Returns the offset of the next hole, or file_size if none exists.\n */\nloff_t sparse_seek_hole(sparse_file_t *sf, off_t offset)\n{\n    size_t blk, start_blk;\n    loff_t file_sz;\n\n    if (!sf)\n        return -EINVAL;\n\n    file_sz = (loff_t)sf->file_size;\n    if ((loff_t)offset >= file_sz)\n        return file_sz;\n\n    start_blk = offset_to_block((loff_t)offset);\n\n    /* If we are already inside a hole, the answer is the current offset. */\n    if (!sf->allocated[start_blk])\n        return (loff_t)offset;\n\n    /* Scan forward for the next non\u2011allocated block. */\n    for (blk = start_blk + 1; blk < MAX_BLOCKS; ++blk) {\n        loff_t blk_start = block_start(blk);\n        if (blk_start >= file_sz)\n            break;\n        if (!sf->allocated[blk])\n            return blk_start;\n    }\n\n    return file_sz; /* No hole found after the given offset. */\n}\n\n/**\n * Checks whether the specified offset is within a hole (unallocated region).\n */\nbool sparse_is_hole(sparse_file_t *sf, loff_t offset)\n{\n    size_t blk;\n\n    if (!sf)\n        return true; /* Treat NULL as hole for safety. */\n\n    if ((loff_t)offset >= (loff_t)sf->file_size)\n        return true; /* Off\u2011file area is effectively a hole. */\n\n    blk = offset_to_block(offset);\n    if (blk >= MAX_BLOCKS)\n        return true;\n\n    return !sf->allocated[blk];\n}\n\n/**\n * Returns the total size of allocated (non\u2011hole) regions in the file.\n */\nloff_t sparse_allocated_size(sparse_file_t *sf)\n{\n    size_t i;\n    loff_t total = 0;\n\n    if (!sf)\n        return 0;\n\n    for (i = 0; i < MAX_BLOCKS; ++i) {\n        if (sf->allocated[i])\n            total += (loff_t)BLOCK_SIZE;\n    }\n\n    /* Guard against reporting more than the logical file size. */\n    if (total > (loff_t)sf->file_size)\n        total = (loff_t)sf->file_size;\n\n    return total;\n}\n"
+  },
+  "score": 0.6533333333333333,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6533333333333333,
+    "compiled": true,
+    "tests_passed": 14,
+    "tests_total": 15,
+    "passed_tests": [
+      "initial holes",
+      "write data",
+      "seek data",
+      "seek hole",
+      "punch hole",
+      "allocated size",
+      "seek data past end",
+      "write overwrite",
+      "punch middle hole",
+      "seek hole all data",
+      "stress 500 ops",
+      "alternating pattern",
+      "multi-block punch",
+      "state consistency"
+    ],
+    "failed_tests": [
+      "extend file"
+    ],
+    "correctness_score": 0.9333333333333333,
+    "performance_score": 0.0,
+    "student_time": 0.025977,
+    "reference_time": 0.000348,
+    "performance_ratio": 74.64655172413794,
+    "output": "Test 1 (initial holes): PASS\nTest 2 (write data): PASS\nTest 3 (seek data): PASS\nTest 4 (seek hole): PASS\nTest 5 (punch hole): PASS\nTest 6 (allocated size): PASS\nTest 7 (seek data past end): PASS\nTest 8 (write overwrite): PASS\nTest 9 (punch middle hole): PASS\nTest 10 (seek hole all data): PASS\nTest 11 (stress 500 ops): PASS\nTest 12 (alternating pattern): PASS\nTest 13 (multi-block punch): PASS\nTest 14 (extend file): FAIL\nTest 15 (state consistency): PASS\nScore: 14/15\nPERF_TIME: 0.025977\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

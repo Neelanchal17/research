@@ -1,0 +1,255 @@
+# Basic Implementation Question 5: RAID-4/5 Subtractive Parity Update
+**Type:** UNIT_TEST
+**Difficulty:** Medium
+**Topics:** RAID, RAID-4, RAID-5, Parity Update, Read-Modify-Write
+**Language:** C
+
+**Problem Statement:**
+Implement the subtractive parity update method for RAID-4/5 systems. When a single block is updated, instead of reading all data blocks to recompute parity, we use the formula:
+P_new = P_old XOR D_old XOR D_new
+
+This requires only 2 reads (old data, old parity) and 2 writes (new data, new parity) instead of reading all N-1 data blocks.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#define BLOCK_SIZE 64
+#define NUM_DATA_DISKS 4
+
+typedef struct {
+    uint8_t data[NUM_DATA_DISKS][BLOCK_SIZE];
+    uint8_t parity[BLOCK_SIZE];
+} RAIDStripe;
+
+typedef struct {
+    int reads;
+    int writes;
+} IOStats;
+
+/* XOR two blocks: dst = dst XOR src */
+void xor_blocks(uint8_t *dst, uint8_t *src, size_t size);
+
+/* Initialize stripe with given data and compute initial parity */
+void stripe_init(RAIDStripe *stripe, uint8_t data[NUM_DATA_DISKS][BLOCK_SIZE]);
+
+/* Update a single data block using subtractive parity method
+ * Returns number of I/O operations performed
+ */
+IOStats stripe_update_block_subtractive(RAIDStripe *stripe, int disk_num,
+                                         uint8_t *new_data);
+
+/* Update a single data block using additive parity method (for comparison)
+ * Returns number of I/O operations performed
+ */
+IOStats stripe_update_block_additive(RAIDStripe *stripe, int disk_num,
+                                      uint8_t *new_data);
+
+/* Verify stripe parity is consistent */
+bool stripe_verify_parity(RAIDStripe *stripe);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+
+#define BLOCK_SIZE 64
+#define NUM_DATA_DISKS 4
+
+typedef struct {
+    uint8_t data[NUM_DATA_DISKS][BLOCK_SIZE];
+    uint8_t parity[BLOCK_SIZE];
+} RAIDStripe;
+
+typedef struct {
+    int reads;
+    int writes;
+} IOStats;
+
+/* Student implementation */
+__STUDENT_CODE__
+
+int main() {
+    RAIDStripe stripe;
+    int passed = 0;
+    IOStats stats;
+
+    /* Initialize test data */
+    uint8_t initial_data[NUM_DATA_DISKS][BLOCK_SIZE];
+    for (int d = 0; d < NUM_DATA_DISKS; d++) {
+        for (int i = 0; i < BLOCK_SIZE; i++) {
+            initial_data[d][i] = (uint8_t)(d * 64 + i);
+        }
+    }
+
+    /* Test 1: Initial parity computation */
+    stripe_init(&stripe, initial_data);
+    if (stripe_verify_parity(&stripe)) {
+        printf("Test 1 (initial parity): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (initial parity): FAIL\n");
+    }
+
+    /* Test 2: Subtractive update maintains correct parity */
+    uint8_t new_data[BLOCK_SIZE];
+    memset(new_data, 0xAB, BLOCK_SIZE);
+    stripe_update_block_subtractive(&stripe, 0, new_data);
+    if (stripe_verify_parity(&stripe)) {
+        printf("Test 2 (subtractive parity): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (subtractive parity): FAIL\n");
+    }
+
+    /* Test 3: Data block actually updated */
+    if (memcmp(stripe.data[0], new_data, BLOCK_SIZE) == 0) {
+        printf("Test 3 (data updated): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (data updated): FAIL\n");
+    }
+
+    /* Test 4: Subtractive uses 2 reads + 2 writes */
+    stripe_init(&stripe, initial_data);
+    stats = stripe_update_block_subtractive(&stripe, 2, new_data);
+    if (stats.reads == 2 && stats.writes == 2) {
+        printf("Test 4 (subtractive IO count): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (subtractive IO count): FAIL (r=%d, w=%d)\n",
+               stats.reads, stats.writes);
+    }
+
+    /* Test 5: Additive uses N-1 reads + 2 writes */
+    stripe_init(&stripe, initial_data);
+    stats = stripe_update_block_additive(&stripe, 1, new_data);
+    if (stats.reads == NUM_DATA_DISKS - 1 && stats.writes == 2) {
+        printf("Test 5 (additive IO count): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (additive IO count): FAIL (r=%d, w=%d)\n",
+               stats.reads, stats.writes);
+    }
+
+    /* Test 6: Additive also produces correct parity */
+    if (stripe_verify_parity(&stripe)) {
+        printf("Test 6 (additive parity): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (additive parity): FAIL\n");
+    }
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void xor_blocks(uint8_t *dst, uint8_t *src, size_t size) {
+    for (size_t i = 0; i < size; i++) {
+        dst[i] ^= src[i];
+    }
+}
+
+void stripe_init(RAIDStripe *stripe, uint8_t data[NUM_DATA_DISKS][BLOCK_SIZE]) {
+    memcpy(stripe->data, data, sizeof(stripe->data));
+    memset(stripe->parity, 0, BLOCK_SIZE);
+    for (int d = 0; d < NUM_DATA_DISKS; d++) {
+        xor_blocks(stripe->parity, stripe->data[d], BLOCK_SIZE);
+    }
+}
+
+IOStats stripe_update_block_subtractive(RAIDStripe *stripe, int disk_num,
+                                         uint8_t *new_data) {
+    IOStats stats = {0, 0};
+
+    /* Read old data and old parity */
+    uint8_t old_data[BLOCK_SIZE];
+    memcpy(old_data, stripe->data[disk_num], BLOCK_SIZE);
+    stats.reads++;  /* Read old data */
+
+    uint8_t old_parity[BLOCK_SIZE];
+    memcpy(old_parity, stripe->parity, BLOCK_SIZE);
+    stats.reads++;  /* Read old parity */
+
+    /* Compute new parity: P_new = P_old XOR D_old XOR D_new */
+    uint8_t new_parity[BLOCK_SIZE];
+    memcpy(new_parity, old_parity, BLOCK_SIZE);
+    xor_blocks(new_parity, old_data, BLOCK_SIZE);
+    xor_blocks(new_parity, new_data, BLOCK_SIZE);
+
+    /* Write new data and new parity */
+    memcpy(stripe->data[disk_num], new_data, BLOCK_SIZE);
+    stats.writes++;  /* Write new data */
+
+    memcpy(stripe->parity, new_parity, BLOCK_SIZE);
+    stats.writes++;  /* Write new parity */
+
+    return stats;
+}
+
+IOStats stripe_update_block_additive(RAIDStripe *stripe, int disk_num,
+                                      uint8_t *new_data) {
+    IOStats stats = {0, 0};
+
+    /* Update data block first */
+    memcpy(stripe->data[disk_num], new_data, BLOCK_SIZE);
+    stats.writes++;
+
+    /* Read all OTHER data blocks and compute new parity */
+    uint8_t new_parity[BLOCK_SIZE];
+    memset(new_parity, 0, BLOCK_SIZE);
+
+    for (int d = 0; d < NUM_DATA_DISKS; d++) {
+        if (d != disk_num) {
+            xor_blocks(new_parity, stripe->data[d], BLOCK_SIZE);
+            stats.reads++;  /* Read each other data block */
+        }
+    }
+    xor_blocks(new_parity, new_data, BLOCK_SIZE);
+
+    memcpy(stripe->parity, new_parity, BLOCK_SIZE);
+    stats.writes++;  /* Write new parity */
+
+    return stats;
+}
+
+bool stripe_verify_parity(RAIDStripe *stripe) {
+    uint8_t computed[BLOCK_SIZE];
+    memset(computed, 0, BLOCK_SIZE);
+
+    for (int d = 0; d < NUM_DATA_DISKS; d++) {
+        xor_blocks(computed, stripe->data[d], BLOCK_SIZE);
+    }
+
+    return memcmp(computed, stripe->parity, BLOCK_SIZE) == 0;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 5/6 (83%)
+
+**Answer Derivation:**
+The subtractive parity method uses the XOR property that A XOR A = 0:
+- P_old = D0 XOR D1 XOR D2 XOR D3
+- P_new = D0_new XOR D1 XOR D2 XOR D3
+- P_new = P_old XOR D0_old XOR D0_new
+
+This requires only 2 reads (old data block and old parity) instead of reading all N-1 data blocks with the additive method. Both writes (new data and new parity) are the same for both methods.

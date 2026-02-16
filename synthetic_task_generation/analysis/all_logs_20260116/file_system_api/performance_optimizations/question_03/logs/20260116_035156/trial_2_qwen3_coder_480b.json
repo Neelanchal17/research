@@ -1,0 +1,21 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-16T04:59:39.136422",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260116_035156",
+  "question_path": "file_system_api/performance_optimizations/question_03",
+  "input_tokens": 781,
+  "output_tokens": 892,
+  "total_tokens": 1673,
+  "prompt_length": 3152,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <unistd.h>\n#include <fcntl.h>\n#include <sys/sendfile.h>\n\n/* Initialize stats */\nvoid copy_stats_init(struct copy_stats *stats) {\n    stats->bytes_copied = 0;\n    stats->read_calls = 0;\n    stats->write_calls = 0;\n    stats->copy_file_range_calls = 0;\n}\n\n/* Copy using large buffer\n * Uses large read/write operations to minimize syscall overhead\n */\nssize_t copy_large_buffer(int src_fd, int dst_fd, size_t file_size, struct copy_stats *stats) {\n    char *buffer = malloc(LARGE_BUFFER);\n    if (!buffer) {\n        return -1;\n    }\n\n    size_t total_copied = 0;\n    while (total_copied < file_size) {\n        size_t to_read = LARGE_BUFFER;\n        if (total_copied + to_read > file_size) {\n            to_read = file_size - total_copied;\n        }\n\n        ssize_t nread = read(src_fd, buffer, to_read);\n        if (nread < 0) {\n            free(buffer);\n            return -1;\n        }\n        if (nread == 0) break; // EOF\n\n        stats->read_calls++;\n\n        ssize_t nwritten = write(dst_fd, buffer, nread);\n        if (nwritten < 0) {\n            free(buffer);\n            return -1;\n        }\n\n        stats->write_calls++;\n        total_copied += nwritten;\n        stats->bytes_copied += nwritten;\n    }\n\n    free(buffer);\n    return total_copied;\n}\n\n/* Copy using copy_file_range (if available)\n * Simulates kernel's vfs_copy_file_range() behavior\n */\nssize_t copy_cfr(int src_fd, int dst_fd, size_t file_size, struct copy_stats *stats) {\n    ssize_t total_copied = 0;\n    loff_t src_off = 0;\n    loff_t dst_off = 0;\n\n    while (total_copied < (ssize_t)file_size) {\n        size_t count = LARGE_BUFFER;\n        if (total_copied + (ssize_t)count > (ssize_t)file_size) {\n            count = file_size - total_copied;\n        }\n\n#ifdef __NR_copy_file_range\n        ssize_t result = copy_file_range(src_fd, &src_off, dst_fd, &dst_off, count, 0);\n#else\n        // Fallback to sendfile if copy_file_range is not available\n        ssize_t result = sendfile(dst_fd, src_fd, &src_off, count);\n#endif\n\n        if (result < 0) {\n            // If both copy_file_range and sendfile fail, fallback to read/write\n            return copy_large_buffer(src_fd, dst_fd, file_size, stats);\n        }\n\n        stats->copy_file_range_calls++;\n        total_copied += result;\n        stats->bytes_copied += result;\n        src_off += result;\n        dst_off += result;\n    }\n\n    return total_copied;\n}\n\n/* Calculate syscalls per MB copied\n * Lower value indicates more efficient copying\n */\ndouble get_syscalls_per_mb(struct copy_stats *stats) {\n    if (stats->bytes_copied == 0) return 0.0;\n    \n    double total_syscalls = (double)(stats->read_calls + stats->write_calls + stats->copy_file_range_calls);\n    double megabytes = (double)stats->bytes_copied / (1024.0 * 1024.0);\n    \n    return total_syscalls / megabytes;\n}"
+  },
+  "score": 0.5,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5
+  },
+  "error": null,
+  "error_traceback": null
+}

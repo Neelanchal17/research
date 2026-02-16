@@ -1,0 +1,46 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T06:46:59.608452",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "file_system_api/new_feature_development/question_09",
+  "input_tokens": 1439,
+  "output_tokens": 5758,
+  "total_tokens": 7197,
+  "prompt_length": 5558,
+  "llm_response": {
+    "code": "#include <string.h>\n#include <stdbool.h>\n#include <errno.h>\n\nvoid atomic_init(atomic_fs_t *fs, const char *backup_suffix) {\n    fs->file_count = 0;\n    strncpy(fs->backup_suffix, backup_suffix, sizeof(fs->backup_suffix) - 1);\n    fs->backup_suffix[sizeof(fs->backup_suffix) - 1] = '\\0';\n}\n\nstatic int find_file_index(const atomic_fs_t *fs, const char *path) {\n    for (int i = 0; i < fs->file_count; i++) {\n        if (fs->files[i].exists && strcmp(fs->files[i].path, path) == 0) {\n            return i;\n        }\n    }\n    return -1;\n}\n\nstatic int create_backup(atomic_fs_t *fs, int src_idx) {\n    if (fs->file_count >= MAX_FILES) return -ENOSPC;\n    \n    int dst_idx = fs->file_count++;\n    file_entry_t *src = &fs->files[src_idx];\n    file_entry_t *dst = &fs->files[dst_idx];\n    \n    strncpy(dst->path, src->backup_path, MAX_PATH);\n    dst->path[MAX_PATH - 1] = '\\0';\n    strncpy(dst->backup_path, src->backup_path, MAX_PATH);\n    dst->backup_path[MAX_PATH - 1] = '\\0';\n    memcpy(dst->data, src->data, src->size);\n    dst->size = src->size;\n    dst->exists = true;\n    dst->has_backup = false;\n    \n    src->has_backup = true;\n    return 0;\n}\n\nint atomic_write(atomic_fs_t *fs, const char *path, const char *data, size_t size) {\n    if (size > 4096) return -EINVAL;\n    \n    int idx = find_file_index(fs, path);\n    if (idx >= 0) {\n        if (!fs->files[idx].has_backup) {\n            int ret = create_backup(fs, idx);\n            if (ret < 0) return ret;\n        }\n        memcpy(fs->files[idx].data, data, size);\n        fs->files[idx].size = size;\n        return 0;\n    }\n    \n    if (fs->file_count >= MAX_FILES) return -ENOSPC;\n    \n    file_entry_t *entry = &fs->files[fs->file_count++];\n    strncpy(entry->path, path, MAX_PATH);\n    entry->path[MAX_PATH - 1] = '\\0';\n    \n    snprintf(entry->backup_path, MAX_PATH, \"%s%s\", path, fs->backup_suffix);\n    entry->backup_path[MAX_PATH - 1] = '\\0';\n    \n    memcpy(entry->data, data, size);\n    entry->size = size;\n    entry->exists = true;\n    entry->has_backup = false;\n    return 0;\n}\n\nint atomic_rename(atomic_fs_t *fs, const char *old_path, const char *new_path) {\n    int old_idx = find_file_index(fs, old_path);\n    if (old_idx < 0) return -ENOENT;\n    \n    int new_idx = find_file_index(fs, new_path);\n    if (new_idx >= 0) {\n        if (!fs->files[new_idx].has_backup) {\n            int ret = create_backup(fs, new_idx);\n            if (ret < 0) return ret;\n        }\n        fs->files[new_idx].exists = false;\n    }\n    \n    strncpy(fs->files[old_idx].path, new_path, MAX_PATH);\n    fs->files[old_idx].path[MAX_PATH - 1] = '\\0';\n    \n    snprintf(fs->files[old_idx].backup_path, MAX_PATH, \"%s%s\", new_path, fs->backup_suffix);\n    fs->files[old_idx].backup_path[MAX_PATH - 1] = '\\0';\n    return 0;\n}\n\nint atomic_restore(atomic_fs_t *fs, const char *path) {\n    int idx = find_file_index(fs, path);\n    if (idx < 0) return -ENOENT;\n    \n    if (!fs->files[idx].has_backup) return -ENOENT;\n    \n    char backup_path[MAX_PATH];\n    snprintf(backup_path, MAX_PATH, \"%s%s\", path, fs->backup_suffix);\n    backup_path[MAX_PATH - 1] = '\\0';\n    \n    for (int i = 0; i < fs->file_count; i++) {\n        if (fs->files[i].exists && strcmp(fs->files[i].path, backup_path) == 0) {\n            memcpy(fs->files[idx].data, fs->files[i].data, fs->files[i].size);\n            fs->files[idx].size = fs->files[i].size;\n            return 0;\n        }\n    }\n    return -ENOENT;\n}\n\nbool atomic_has_backup(atomic_fs_t *fs, const char *path) {\n    int idx = find_file_index(fs, path);\n    if (idx < 0) return false;\n    return fs->files[idx].has_backup;\n}\n\nint atomic_delete_backup(atomic_fs_t *fs, const char *path) {\n    int idx = find_file_index(fs, path);\n    if (idx < 0) return -ENOENT;\n    \n    if (!fs->files[idx].has_backup) return -ENOENT;\n    \n    char backup_path[MAX_PATH];\n    snprintf(backup_path, MAX_PATH, \"%s%s\", path, fs->backup_suffix);\n    backup_path[MAX_PATH - 1] = '\\0';\n    \n    for (int i = 0; i < fs->file_count; i++) {\n        if (fs->files[i].exists && strcmp(fs->files[i].path, backup_path) == 0) {\n            fs->files[i].exists = false;\n            fs->files[idx].has_backup = false;\n            return 0;\n        }\n    }\n    return -ENOENT;\n}\n\nssize_t atomic_read(atomic_fs_t *fs, const char *path, char *buf, size_t size) {\n    int idx = find_file_index(fs, path);\n    if (idx < 0) return -ENOENT;\n    \n    size_t copy_size = fs->files[idx].size < size ? fs->files[idx].size : size;\n    memcpy(buf, fs->files[idx].data, copy_size);\n    return copy_size;\n}"
+  },
+  "score": 0.7083333333333333,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7083333333333333,
+    "compiled": true,
+    "tests_passed": 7,
+    "tests_total": 12,
+    "passed_tests": [
+      "create file",
+      "new content",
+      "rename no backup",
+      "no backup",
+      "write after rename",
+      "read non-existent",
+      "rename non-existent src"
+    ],
+    "failed_tests": [
+      "rename with backup",
+      "restore",
+      "delete backup",
+      "stress 500 ops",
+      "backup restore"
+    ],
+    "correctness_score": 0.5833333333333334,
+    "performance_score": 1.0,
+    "student_time": 0.003275,
+    "reference_time": 0.189205,
+    "performance_ratio": 0.01730926772548294,
+    "output": "Test 1 (create file): PASS\nTest 2 (rename with backup): FAIL\nTest 3 (new content): PASS\nTest 4 (restore): FAIL\nTest 5 (rename no backup): PASS\nTest 6 (delete backup): FAIL\nTest 7 (no backup): PASS\nTest 8 (stress 500 ops): FAIL\nTest 9 (backup restore): FAIL\nTest 10 (write after rename): PASS\nTest 11 (read non-existent): PASS\nTest 12 (rename non-existent src): PASS\nScore: 7/12\nPERF_TIME: 0.003275\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

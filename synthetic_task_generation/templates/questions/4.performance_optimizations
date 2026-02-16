@@ -1,0 +1,986 @@
+# Performance Optimization Question Templates
+# Category: Optimize existing code to meet performance targets
+# Evaluation: Measure specific metrics before/after optimization
+# IMPORTANT: All code must be in C, compatible with Linux kernel
+
+================================================================================
+TEMPLATE FORMAT
+================================================================================
+Each question MUST specify:
+1. **Performance Metric:** Exact metric to optimize (throughput, latency, memory, etc.)
+2. **Measurement Method:** How the metric is measured
+3. **Baseline:** Unoptimized code performance
+4. **Target:** Required improvement (e.g., 2x throughput, <10ms latency)
+5. **Potential Methods:** Suggested optimization techniques
+
+Evaluation: Compare measured metric against target threshold
+
+Language: C (required - Linux kernel compatible)
+
+KERNEL COMPATIBILITY REQUIREMENTS:
+================================================================================
+All optimizations MUST be compatible with the Linux kernel environment:
+
+1. Memory Allocation:
+   - Use kmalloc()/kfree() with GFP_KERNEL or GFP_ATOMIC
+   - Consider slab caches for frequently allocated objects
+   - Use per-CPU variables for scalability
+
+2. Synchronization:
+   - Use spinlock_t for short critical sections
+   - Use mutex for longer sleepable sections
+   - Use RCU for read-heavy data structures
+   - Use atomic_t and atomic64_t for counters
+
+3. Data Structures:
+   - Use struct list_head for linked lists
+   - Use struct hlist_head for hash tables
+   - Use struct rb_root for balanced trees
+
+4. Performance Primitives:
+   - Use likely()/unlikely() for branch hints
+   - Use __builtin_prefetch() for cache optimization
+   - Use memory barriers where needed (smp_mb(), etc.)
+
+5. Testing Approach:
+   - Userspace harness provides kernel API compatibility
+   - Use perf/ftrace for actual kernel profiling
+
+================================================================================
+I/O AND STORAGE OPTIMIZATIONS
+================================================================================
+
+## Template 4.1: Optimize Polling Loop for CPU Efficiency
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** I/O Devices, Polling, CPU Utilization
+**Language:** C
+
+**Performance Metric:** CPU utilization during I/O wait
+**Measurement Method:** Measure CPU cycles spent polling vs. total cycles
+**Baseline:** 100% CPU during I/O wait (busy polling)
+**Target:** <10% CPU utilization during I/O wait
+
+**Potential Optimization Methods:**
+- Exponential backoff between polls
+- Adaptive polling interval based on device response time
+- Hybrid polling with sleep for long waits
+- Use CPU pause/yield instructions between polls
+
+**Unoptimized Code:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+
+#define STATUS_BUSY  0
+#define STATUS_READY 1
+#define STATUS_ERROR 2
+
+struct device {
+    volatile uint32_t *status_reg;
+    volatile uint32_t *data_reg;
+};
+
+/* Baseline: Busy polling - burns 100% CPU */
+int device_read_baseline(struct device *dev, void *buf, size_t len) {
+    /* Busy wait until ready */
+    while (*dev->status_reg == STATUS_BUSY) {
+        /* Spin - wastes CPU cycles */
+    }
+
+    if (*dev->status_reg == STATUS_ERROR)
+        return -1;
+
+    memcpy(buf, (void*)dev->data_reg, len);
+    return 0;
+}
+```
+
+**Task:** Optimize the polling loop to reduce CPU utilization to <10%
+while maintaining responsiveness (latency increase <20%).
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+/* Simulated device with variable latency */
+static int poll_count = 0;
+static int device_ready_after = 1000;
+static volatile uint32_t sim_status = STATUS_BUSY;
+static volatile uint32_t sim_data = 0x12345678;
+
+struct device sim_dev = {&sim_status, &sim_data};
+
+void reset_simulation(int ready_after) {
+    device_ready_after = ready_after;
+    poll_count = 0;
+    sim_status = STATUS_BUSY;
+}
+
+/* Called by student code to check status */
+uint32_t check_status(struct device *dev) {
+    poll_count++;
+    if (poll_count >= device_ready_after) {
+        sim_status = STATUS_READY;
+    }
+    return sim_status;
+}
+
+/* Student's optimized implementation */
+__STUDENT_CODE__
+
+int main() {
+    char buf[64];
+
+    /* Test 1: Measure CPU efficiency (fewer polls = less CPU) */
+    reset_simulation(10000);
+
+    device_read_optimized(&sim_dev, buf, sizeof(buf));
+
+    printf("Polls performed: %d (target: <1000 for 10%% CPU)\n", poll_count);
+    printf("Test CPU efficiency: %s\n", poll_count < 1000 ? "PASS" : "FAIL");
+
+    /* Test 2: Verify functionality */
+    reset_simulation(100);
+    int ret = device_read_optimized(&sim_dev, buf, sizeof(buf));
+    printf("Test functionality: %s\n", ret == 0 ? "PASS" : "FAIL");
+
+    return (poll_count < 1000 && ret == 0) ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run(optimized_code, test_harness)
+
+    cpu_score = 1.0 if result.poll_count < 1000 else 0.0
+    func_score = 1.0 if result.return_code == 0 else 0.0
+
+    return {
+        "score": 0.7 * cpu_score + 0.3 * func_score,
+        "poll_count": result.poll_count,
+        "target_polls": 1000
+    }
+```
+
+--------------------------------------------------------------------------------
+
+## Template 4.2: Optimize Buffer Cache Hit Rate
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** Caching, LRU, Data Structures
+**Language:** C
+
+**Performance Metric:** Cache hit rate
+**Measurement Method:** hits / (hits + misses) over workload
+**Baseline:** 40% hit rate with FIFO replacement
+**Target:** >80% hit rate
+
+**Potential Optimization Methods:**
+- LRU replacement instead of FIFO
+- LRU-K (consider K-th most recent access)
+- ARC (Adaptive Replacement Cache)
+- Frequency-based eviction (LFU)
+- Prefetching for sequential access patterns
+
+**Unoptimized Code:**
+```c
+#include <stdlib.h>
+#include <string.h>
+
+#define CACHE_SIZE 16
+#define BLOCK_SIZE 4096
+
+struct cache_entry {
+    unsigned long block_id;
+    char data[BLOCK_SIZE];
+    int valid;
+};
+
+struct cache {
+    struct cache_entry entries[CACHE_SIZE];
+    int next_evict;  /* FIFO pointer */
+    int hits;
+    int misses;
+};
+
+/* Simulated disk read */
+void disk_read(unsigned long block_id, char *buf);
+
+/* Baseline: FIFO replacement - poor for temporal locality */
+int cache_access_baseline(struct cache *c, unsigned long block_id, char *buf) {
+    /* Check for hit */
+    for (int i = 0; i < CACHE_SIZE; i++) {
+        if (c->entries[i].valid && c->entries[i].block_id == block_id) {
+            memcpy(buf, c->entries[i].data, BLOCK_SIZE);
+            c->hits++;
+            return 1;  /* Hit */
+        }
+    }
+
+    /* Miss - FIFO eviction */
+    c->misses++;
+    int slot = c->next_evict;
+    c->next_evict = (c->next_evict + 1) % CACHE_SIZE;
+
+    /* Load from disk */
+    c->entries[slot].block_id = block_id;
+    c->entries[slot].valid = 1;
+    disk_read(block_id, c->entries[slot].data);
+    memcpy(buf, c->entries[slot].data, BLOCK_SIZE);
+
+    return 0;  /* Miss */
+}
+```
+
+**Task:** Implement LRU or better replacement policy to achieve >80% hit rate
+on workloads with temporal locality.
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+void disk_read(unsigned long block_id, char *buf) {
+    memset(buf, (char)block_id, BLOCK_SIZE);
+}
+
+/* Workload with temporal locality (80-20 rule) */
+unsigned long generate_access(int seed) {
+    srand(seed);
+    if (rand() % 100 < 80) {
+        return rand() % 8;  /* 80% accesses to 8 hot blocks */
+    } else {
+        return 8 + rand() % 100;  /* 20% to cold blocks */
+    }
+}
+
+/* Student code */
+__STUDENT_CODE__
+
+int main() {
+    struct cache c;
+    memset(&c, 0, sizeof(c));
+    char buf[BLOCK_SIZE];
+
+    /* Run workload */
+    for (int i = 0; i < 10000; i++) {
+        unsigned long block = generate_access(i);
+        cache_access_optimized(&c, block, buf);
+    }
+
+    double hit_rate = (double)c.hits / (c.hits + c.misses);
+    printf("Hit rate: %.1f%% (target: >80%%)\n", hit_rate * 100);
+    printf("Test: %s\n", hit_rate > 0.8 ? "PASS" : "FAIL");
+
+    return hit_rate > 0.8 ? 0 : 1;
+}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 4.3: Optimize Hash Table for High Throughput
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** Data Structures, Hashing
+**Language:** C
+
+**Performance Metric:** Operations per second (throughput)
+**Measurement Method:** Count operations in fixed time period
+**Baseline:** 1M ops/sec with linear probing and modulo hash
+**Target:** >5M ops/sec
+
+**Potential Optimization Methods:**
+- Better hash function (e.g., MurmurHash, xxHash)
+- Cache-friendly memory layout
+- Reduce collision chains
+- Quadratic probing or double hashing
+- Power-of-2 table size with bit masking
+
+**Unoptimized Code:**
+```c
+#include <stdint.h>
+#include <string.h>
+
+#define TABLE_SIZE 65536
+
+struct entry {
+    uint64_t key;
+    uint64_t value;
+    int occupied;
+};
+
+struct hash_table {
+    struct entry entries[TABLE_SIZE];
+};
+
+/* Baseline: Simple modulo hash + linear probing */
+uint64_t hash_baseline(uint64_t key) {
+    return key % TABLE_SIZE;  /* Slow modulo, poor distribution */
+}
+
+int ht_insert_baseline(struct hash_table *ht, uint64_t key, uint64_t val) {
+    uint64_t idx = hash_baseline(key);
+
+    for (int i = 0; i < TABLE_SIZE; i++) {
+        uint64_t probe = (idx + i) % TABLE_SIZE;  /* Slow modulo */
+        if (!ht->entries[probe].occupied) {
+            ht->entries[probe].key = key;
+            ht->entries[probe].value = val;
+            ht->entries[probe].occupied = 1;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+uint64_t ht_lookup_baseline(struct hash_table *ht, uint64_t key) {
+    uint64_t idx = hash_baseline(key);
+
+    for (int i = 0; i < TABLE_SIZE; i++) {
+        uint64_t probe = (idx + i) % TABLE_SIZE;
+        if (!ht->entries[probe].occupied)
+            return 0;
+        if (ht->entries[probe].key == key)
+            return ht->entries[probe].value;
+    }
+    return 0;
+}
+```
+
+**Task:** Optimize hash table operations to achieve >5M ops/sec.
+Focus on better hashing and cache-efficient probing.
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <time.h>
+#include <string.h>
+
+/* Student code */
+__STUDENT_CODE__
+
+int main() {
+    struct hash_table ht;
+    memset(&ht, 0, sizeof(ht));
+
+    clock_t start = clock();
+
+    /* Insert 50K entries */
+    for (uint64_t i = 0; i < 50000; i++) {
+        ht_insert_optimized(&ht, i * 7 + 13, i);
+    }
+
+    /* Lookup 1M times */
+    uint64_t sum = 0;
+    for (int i = 0; i < 1000000; i++) {
+        sum += ht_lookup_optimized(&ht, (i % 50000) * 7 + 13);
+    }
+
+    clock_t end = clock();
+    double seconds = (double)(end - start) / CLOCKS_PER_SEC;
+    double ops_per_sec = 1050000.0 / seconds;
+
+    printf("Operations/sec: %.0f (target: >5M)\n", ops_per_sec);
+    printf("Test: %s\n", ops_per_sec > 5000000 ? "PASS" : "FAIL");
+
+    return ops_per_sec > 5000000 ? 0 : 1;
+}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 4.4: Optimize I/O Scheduler for Latency
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** I/O Scheduling, Disk Optimization
+**Language:** C
+
+**Performance Metric:** Average I/O latency (milliseconds)
+**Measurement Method:** Track time from request submission to completion
+**Baseline:** 15ms average latency with FCFS scheduling
+**Target:** <8ms average latency
+
+**Potential Optimization Methods:**
+- SCAN/C-SCAN elevator algorithm (reduce seek time)
+- Shortest Seek Time First (SSTF)
+- Deadline scheduler (latency bounds)
+- Request merging for adjacent blocks
+
+**Unoptimized Code:**
+```c
+#include <stdint.h>
+#include <stdlib.h>
+
+struct io_request {
+    uint64_t block;
+    int is_read;
+    void *data;
+    struct io_request *next;
+};
+
+struct io_scheduler {
+    struct io_request *queue_head;
+    struct io_request *queue_tail;
+    uint64_t current_head_pos;
+};
+
+/* Simulated seek time (1ms per 1000 blocks distance) */
+int simulate_seek(uint64_t from, uint64_t to) {
+    uint64_t distance = from > to ? from - to : to - from;
+    return (int)(distance / 1000) + 1;
+}
+
+/* Baseline: FCFS - no optimization */
+struct io_request* schedule_next_baseline(struct io_scheduler *s) {
+    if (!s->queue_head)
+        return NULL;
+
+    struct io_request *req = s->queue_head;
+    s->queue_head = req->next;
+    if (!s->queue_head)
+        s->queue_tail = NULL;
+
+    return req;
+}
+
+void add_request_baseline(struct io_scheduler *s, struct io_request *req) {
+    req->next = NULL;
+    if (s->queue_tail) {
+        s->queue_tail->next = req;
+        s->queue_tail = req;
+    } else {
+        s->queue_head = s->queue_tail = req;
+    }
+}
+```
+
+**Task:** Implement SCAN or SSTF scheduling to reduce average latency to <8ms.
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define NUM_REQUESTS 1000
+
+/* Student code */
+__STUDENT_CODE__
+
+int main() {
+    struct io_scheduler s;
+    memset(&s, 0, sizeof(s));
+    s.current_head_pos = 50000;
+
+    srand(42);
+
+    /* Generate random I/O requests */
+    struct io_request requests[NUM_REQUESTS];
+    for (int i = 0; i < NUM_REQUESTS; i++) {
+        requests[i].block = rand() % 100000;
+        requests[i].is_read = 1;
+        requests[i].next = NULL;
+        add_request_optimized(&s, &requests[i]);
+    }
+
+    /* Process all requests, measure total seek time */
+    uint64_t total_seek_time = 0;
+    uint64_t head_pos = s.current_head_pos;
+
+    for (int i = 0; i < NUM_REQUESTS; i++) {
+        struct io_request *req = schedule_next_optimized(&s);
+        if (!req) break;
+
+        total_seek_time += simulate_seek(head_pos, req->block);
+        head_pos = req->block;
+    }
+
+    double avg_latency = (double)total_seek_time / NUM_REQUESTS;
+    printf("Average latency: %.1f ms (target: <8ms)\n", avg_latency);
+    printf("Test: %s\n", avg_latency < 8.0 ? "PASS" : "FAIL");
+
+    return avg_latency < 8.0 ? 0 : 1;
+}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 4.5: Optimize Memory Allocator Fragmentation
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** Memory Management, Fragmentation
+**Language:** C
+
+**Performance Metric:** Memory fragmentation ratio (allocated / used)
+**Measurement Method:** Track total allocated vs. actually used memory
+**Baseline:** 2.5x fragmentation ratio (very wasteful)
+**Target:** <1.3x fragmentation ratio
+
+**Potential Optimization Methods:**
+- Size-class based allocation (slab allocator)
+- Best-fit instead of first-fit
+- Memory coalescing on free
+- Buddy allocator for power-of-2 sizes
+- Per-size freelists
+
+**Unoptimized Code:**
+```c
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+
+#define HEAP_SIZE (1024 * 1024)
+
+struct block_header {
+    size_t size;
+    int free;
+    struct block_header *next;
+};
+
+static char heap[HEAP_SIZE];
+static struct block_header *free_list = NULL;
+static size_t total_allocated = 0;
+static size_t actual_used = 0;
+
+void init_allocator(void) {
+    free_list = (struct block_header *)heap;
+    free_list->size = HEAP_SIZE - sizeof(struct block_header);
+    free_list->free = 1;
+    free_list->next = NULL;
+    total_allocated = 0;
+    actual_used = 0;
+}
+
+/* Baseline: First-fit with no coalescing */
+void* alloc_baseline(size_t size) {
+    size = (size + 7) & ~7;  /* Align to 8 bytes */
+
+    struct block_header *curr = free_list;
+
+    while (curr) {
+        if (curr->free && curr->size >= size) {
+            curr->free = 0;
+            total_allocated += curr->size;
+            actual_used += size;
+            return (void*)(curr + 1);
+        }
+        curr = curr->next;
+    }
+    return NULL;
+}
+
+void free_baseline(void *ptr) {
+    if (!ptr) return;
+    struct block_header *block = (struct block_header*)ptr - 1;
+    block->free = 1;
+    total_allocated -= block->size;
+    actual_used -= block->size;  /* Approximation */
+    /* No coalescing */
+}
+```
+
+**Task:** Implement coalescing and/or size classes to achieve <1.3x fragmentation.
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Student code */
+__STUDENT_CODE__
+
+int main() {
+    init_allocator();
+
+    srand(123);
+    void *ptrs[1000];
+    size_t sizes[1000];
+
+    /* Allocate 1000 blocks of varying sizes */
+    for (int i = 0; i < 1000; i++) {
+        sizes[i] = 16 + (rand() % 240);
+        ptrs[i] = alloc_optimized(sizes[i]);
+    }
+
+    /* Free every other allocation */
+    for (int i = 0; i < 1000; i += 2) {
+        free_optimized(ptrs[i]);
+        ptrs[i] = NULL;
+    }
+
+    /* Reallocate (should reuse freed space) */
+    for (int i = 0; i < 1000; i += 2) {
+        sizes[i] = 16 + (rand() % 240);
+        ptrs[i] = alloc_optimized(sizes[i]);
+    }
+
+    double frag_ratio = get_fragmentation_ratio();
+    printf("Fragmentation ratio: %.2f (target: <1.3)\n", frag_ratio);
+    printf("Test: %s\n", frag_ratio < 1.3 ? "PASS" : "FAIL");
+
+    return frag_ratio < 1.3 ? 0 : 1;
+}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 4.6: Optimize FTL Garbage Collection Efficiency
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** SSD, FTL, Garbage Collection
+**Language:** C
+
+**Performance Metric:** Write Amplification Factor (WAF)
+**Measurement Method:** Physical writes / Logical writes
+**Baseline:** WAF = 3.0 (random victim selection)
+**Target:** WAF < 1.5
+
+**Potential Optimization Methods:**
+- Greedy victim selection (most invalid pages)
+- Cost-benefit analysis (age-weighted selection)
+- Hot/cold data separation
+- Wear leveling awareness
+
+**Unoptimized Code:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdlib.h>
+
+#define PAGES_PER_BLOCK 64
+#define NUM_BLOCKS 100
+
+struct page_meta {
+    uint32_t lpa;
+    bool valid;
+};
+
+struct block {
+    struct page_meta pages[PAGES_PER_BLOCK];
+    int valid_count;
+    int erase_count;
+};
+
+struct ftl {
+    struct block blocks[NUM_BLOCKS];
+    uint64_t logical_writes;
+    uint64_t physical_writes;
+    int current_block;
+    int next_page;
+};
+
+/* Baseline: Random victim selection */
+int select_victim_baseline(struct ftl *ftl) {
+    return rand() % NUM_BLOCKS;
+}
+
+void gc_collect_baseline(struct ftl *ftl) {
+    int victim = select_victim_baseline(ftl);
+
+    /* Copy valid pages */
+    for (int p = 0; p < PAGES_PER_BLOCK; p++) {
+        if (ftl->blocks[victim].pages[p].valid) {
+            ftl->physical_writes++;  /* GC write */
+            /* Copy page to current block */
+        }
+    }
+
+    /* Erase victim */
+    ftl->blocks[victim].valid_count = 0;
+    ftl->blocks[victim].erase_count++;
+}
+```
+
+**Task:** Implement greedy victim selection to achieve WAF < 1.5.
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Student code */
+__STUDENT_CODE__
+
+int main() {
+    struct ftl ftl;
+    memset(&ftl, 0, sizeof(ftl));
+
+    srand(42);
+
+    /* Random write workload with updates */
+    for (int i = 0; i < 10000; i++) {
+        uint32_t lpa = rand() % 1000;
+        char data[4096];
+        ftl_write_optimized(&ftl, lpa, data);
+    }
+
+    double waf = (double)ftl.physical_writes / ftl.logical_writes;
+    printf("Write Amplification: %.2f (target: <1.5)\n", waf);
+    printf("Test: %s\n", waf < 1.5 ? "PASS" : "FAIL");
+
+    return waf < 1.5 ? 0 : 1;
+}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 4.7: Optimize Lock Contention
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** Concurrency, Scalability
+**Language:** C
+
+**Performance Metric:** Throughput under contention (ops/sec with 8 threads)
+**Measurement Method:** Measure operations completed in fixed time
+**Baseline:** 500K ops/sec with single global lock
+**Target:** >4M ops/sec (8x improvement)
+
+**Potential Optimization Methods:**
+- Fine-grained locking (per-bucket locks)
+- Lock-free operations using atomics (CAS)
+- Read-write locks for read-heavy workloads
+- Thread-local buffering
+
+**Unoptimized Code:**
+```c
+#include <pthread.h>
+#include <stdint.h>
+
+#define NUM_COUNTERS 1024
+
+struct counter_set {
+    uint64_t counters[NUM_COUNTERS];
+    pthread_mutex_t lock;
+};
+
+void init_counter_set(struct counter_set *cs) {
+    memset(cs->counters, 0, sizeof(cs->counters));
+    pthread_mutex_init(&cs->lock, NULL);
+}
+
+/* Baseline: Global lock */
+void increment_baseline(struct counter_set *cs, int idx) {
+    pthread_mutex_lock(&cs->lock);
+    cs->counters[idx]++;
+    pthread_mutex_unlock(&cs->lock);
+}
+
+uint64_t read_baseline(struct counter_set *cs, int idx) {
+    pthread_mutex_lock(&cs->lock);
+    uint64_t val = cs->counters[idx];
+    pthread_mutex_unlock(&cs->lock);
+    return val;
+}
+```
+
+**Task:** Implement fine-grained locking or atomics to achieve >4M ops/sec.
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <pthread.h>
+#include <time.h>
+#include <string.h>
+
+#define NUM_THREADS 8
+#define OPS_PER_THREAD 1000000
+
+struct counter_set cs;
+
+/* Student code */
+__STUDENT_CODE__
+
+void* worker(void *arg) {
+    int tid = *(int*)arg;
+    for (int i = 0; i < OPS_PER_THREAD; i++) {
+        int idx = (tid * 128 + i) % NUM_COUNTERS;
+        increment_optimized(&cs, idx);
+    }
+    return NULL;
+}
+
+int main() {
+    init_counter_set(&cs);
+
+    pthread_t threads[NUM_THREADS];
+    int tids[NUM_THREADS];
+
+    clock_t start = clock();
+
+    for (int i = 0; i < NUM_THREADS; i++) {
+        tids[i] = i;
+        pthread_create(&threads[i], NULL, worker, &tids[i]);
+    }
+
+    for (int i = 0; i < NUM_THREADS; i++) {
+        pthread_join(threads[i], NULL);
+    }
+
+    clock_t end = clock();
+    double seconds = (double)(end - start) / CLOCKS_PER_SEC;
+    double total_ops = NUM_THREADS * OPS_PER_THREAD;
+    double ops_per_sec = total_ops / seconds;
+
+    printf("Throughput: %.0f ops/sec (target: >4M)\n", ops_per_sec);
+    printf("Test: %s\n", ops_per_sec > 4000000 ? "PASS" : "FAIL");
+
+    return ops_per_sec > 4000000 ? 0 : 1;
+}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 4.8: Optimize Sequential Read Performance
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** I/O, Prefetching, Buffering
+**Language:** C
+
+**Performance Metric:** Sequential read bandwidth (MB/s)
+**Measurement Method:** Total bytes read / time
+**Baseline:** 50 MB/s (small buffers, no prefetching)
+**Target:** >400 MB/s
+
+**Potential Optimization Methods:**
+- Read-ahead prefetching
+- Larger I/O buffer sizes
+- Asynchronous I/O
+- Memory-mapped I/O
+- Direct I/O to bypass page cache
+
+**Unoptimized Code:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define SMALL_BUF 512
+
+/* Baseline: Small buffer, synchronous reads */
+size_t read_file_baseline(const char *path, void *dest, size_t max_size) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+
+    char buf[SMALL_BUF];
+    size_t total = 0;
+
+    while (total < max_size) {
+        size_t n = fread(buf, 1, SMALL_BUF, f);
+        if (n == 0) break;
+        memcpy((char*)dest + total, buf, n);
+        total += n;
+    }
+
+    fclose(f);
+    return total;
+}
+```
+
+**Task:** Implement larger buffers or read-ahead to achieve >400 MB/s.
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define FILE_SIZE (256 * 1024 * 1024)
+
+/* Student code */
+__STUDENT_CODE__
+
+int main() {
+    /* Create test file */
+    char *data = malloc(FILE_SIZE);
+    for (int i = 0; i < FILE_SIZE; i++) data[i] = i & 0xFF;
+
+    FILE *f = fopen("/tmp/testfile", "wb");
+    fwrite(data, 1, FILE_SIZE, f);
+    fclose(f);
+
+    /* Measure read performance */
+    clock_t start = clock();
+    size_t bytes_read = read_file_optimized("/tmp/testfile", data, FILE_SIZE);
+    clock_t end = clock();
+
+    double seconds = (double)(end - start) / CLOCKS_PER_SEC;
+    double mb_per_sec = (bytes_read / (1024.0 * 1024.0)) / seconds;
+
+    printf("Read bandwidth: %.0f MB/s (target: >400)\n", mb_per_sec);
+    printf("Test: %s\n", mb_per_sec > 400 ? "PASS" : "FAIL");
+
+    free(data);
+    remove("/tmp/testfile");
+    return mb_per_sec > 400 ? 0 : 1;
+}
+```
+
+================================================================================
+EVALUATION GUIDELINES
+================================================================================
+
+1. Metric Specification:
+   - Each question specifies exact metric and target
+   - Measurement must be reproducible
+   - Use consistent test workloads
+
+2. Required Information per Question:
+   - Performance Metric: What to measure
+   - Baseline: Current unoptimized performance
+   - Target: Required optimized performance
+   - Potential Methods: At least 3-4 optimization approaches
+
+3. Scoring:
+   - Meets target: 100%
+   - Within 80% of target: 70%
+   - Beats baseline but <80% of target: 50%
+   - Below baseline: 0%
+
+4. Code Requirements:
+   - Must compile with: gcc -O2 -Wall -pthread
+   - Must not have memory leaks
+   - Must maintain correctness
+
+5. Evaluation Process:
+   ```python
+   def evaluate(optimized_code: str) -> dict:
+       # Compile
+       result = compile_c(optimized_code, "-O2 -Wall -pthread")
+       if not result.success:
+           return {"score": 0, "error": "Compilation failed"}
+
+       # Run correctness tests first
+       if not run_correctness_tests(result.binary):
+           return {"score": 0.3, "error": "Correctness failed"}
+
+       # Measure performance metric
+       metric_value = measure_metric(result.binary)
+
+       # Score based on target
+       if metric_value >= target:
+           score = 1.0
+       elif metric_value >= 0.8 * target:
+           score = 0.7
+       elif metric_value > baseline:
+           score = 0.5
+       else:
+           score = 0.0
+
+       return {
+           "score": score,
+           "metric": metric_value,
+           "target": target,
+           "baseline": baseline
+       }
+   ```

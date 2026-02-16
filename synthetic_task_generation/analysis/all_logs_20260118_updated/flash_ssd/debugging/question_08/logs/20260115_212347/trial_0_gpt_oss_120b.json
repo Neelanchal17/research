@@ -1,0 +1,27 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T21:51:02.276947",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_212347",
+  "question_path": "flash_ssd/debugging/question_08",
+  "input_tokens": 1086,
+  "output_tokens": 1067,
+  "total_tokens": 2153,
+  "prompt_length": 3970,
+  "llm_response": {
+    "answer": "B",
+    "code": "/*\n * Recover the mapping table from the log while validating each entry.\n *\n * The original implementation blindly wrote every log entry to the\n * in\u2011memory L2P map.  After a power loss a log entry may refer to a\n * physical page that was never fully programmed or whose OOB metadata\n * does not match the logical block address (LBA).  Updating the map in\n * that case would corrupt the in\u2011memory translation and cause subsequent\n * reads to return stale data.\n *\n * This fixed version validates each entry before applying it:\n *   1. Bounds\u2011check the LBA against the FTL size.\n *   2. Verify the physical page address (PPA) is non\u2011negative.\n *   3. Use the helper `is_page_valid()` to ensure the page was programmed\n *      correctly.\n *   4. Read the LBA stored in the page\u2019s OOB area via\n *      `read_lba_from_oob()` and confirm it matches the log entry.\n * Only when all checks succeed is the L2P map updated.\n */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* The following symbols are supplied by the test harness:\n *   struct ftl;\n *   struct log_entry;\n *   void load_checkpoint(struct ftl *ftl);\n *   struct log_entry *get_first_log_entry(struct ftl *ftl);\n *   struct log_entry *get_next_log_entry(struct log_entry *entry);\n *   int64_t read_lba_from_oob(int64_t ppa);\n *   bool is_page_valid(int64_t ppa);\n */\n\nint recover_mapping_table(struct ftl *ftl)\n{\n    struct log_entry *entry;\n    int64_t ppa;\n    int64_t oob_lba;\n\n    if (!ftl || !ftl->l2p_map || ftl->num_pages <= 0)\n        return -EINVAL;   /* invalid arguments */\n\n    /* Load the most recent checkpoint \u2013 this establishes a baseline\n     * mapping that the log will replay on top of.\n     */\n    load_checkpoint(ftl);\n\n    entry = get_first_log_entry(ftl);\n    while (entry) {\n        if (entry->type == MAPPING_UPDATE) {\n            /* 1. LBA bounds check */\n            if (entry->lba >= (uint64_t)ftl->num_pages) {\n                /* Out\u2011of\u2011range entry \u2013 ignore it */\n                goto next;\n            }\n\n            ppa = entry->new_ppa;\n\n            /* 2. Basic PPA sanity */\n            if (ppa < 0)\n                goto next;\n\n            /* 3. Ensure the physical page is valid (programmed without errors) */\n            if (!is_page_valid(ppa))\n                goto next;\n\n            /* 4. Verify OOB metadata matches the LBA we are mapping */\n            oob_lba = read_lba_from_oob(ppa);\n            if (oob_lba != (int64_t)entry->lba)\n                goto next;\n\n            /* All checks passed \u2013 install the mapping */\n            ftl->l2p_map[entry->lba] = ppa;\n        }\n    next:\n        entry = get_next_log_entry(entry);\n    }\n\n    return 0;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "mcq_correct": 0.3,
+    "code_passed": 2,
+    "code_total": 2,
+    "compiled": true,
+    "output": "Test 1 (valid recovery): PASS\nTest 2 (reject wrong lba): PASS\nScore: 2/2\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

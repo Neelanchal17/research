@@ -1,0 +1,35 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-13T01:41:16.612423",
+  "model": "sglang-deepseek-v3.2",
+  "question_path": "data_integrity/performance_optimizations/question_09",
+  "input_tokens": 1087,
+  "output_tokens": 1738,
+  "llm_response": {
+    "code": "/* Implementation of lazy checksum verification for dm-integrity */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <pthread.h>\n\n/* For this exercise, we assume the following types and functions exist */\ntypedef struct page {} page_t;\ntypedef struct dm_integrity_c {} dm_integrity_c_t;\ntypedef void (*bio_end_io_t)(void *, int);\ntypedef struct bio {} bio_t;\n\ntypedef struct lazy_verified_block {\n    struct page *page;\n    uint32_t stored_checksum;\n    bool verified;\n    bool valid;\n    pthread_spinlock_t lock;\n} lazy_verified_block_t;\n\ntypedef struct lazy_read_ctx {\n    struct dm_integrity_c *ic;\n    struct bio *bio;\n    struct lazy_verified_block *block;\n    bio_end_io_t *original_bi_end_io;\n    void *original_bi_private;\n} lazy_read_ctx_t;\n\n/* Simulated checksum function (e.g., crc32) */\nuint32_t crc32(uint32_t seed, const void *data, size_t length) {\n    /* Placeholder implementation */\n    (void)seed; (void)data; (void)length;\n    return 0x12345678;\n}\n\n/* kmalloc and GFP_NOIO simulation */\nvoid* kmalloc(size_t size, int flags) {\n    (void)flags;\n    return malloc(size);\n}\n\nvoid kfree(void* ptr) {\n    free(ptr);\n}\n\n/* Page mapping simulation */\nvoid* kmap_atomic(struct page *page) {\n    (void)page;\n    static char dummy_page[4096];\n    return dummy_page;\n}\n\nvoid kunmap_atomic(void *ptr) {\n    (void)ptr;\n}\n\n/*\n * lazy_block_alloc - Allocate lazy verification wrapper\n * @page: page containing data\n * @checksum: stored checksum value\n *\n * Data is not verified until explicitly requested\n */\nstruct lazy_verified_block *lazy_block_alloc(struct page *page,\n                                              uint32_t checksum)\n{\n    struct lazy_verified_block *block;\n\n    block = kmalloc(sizeof(*block), 0);  /* GFP_NOIO simulated as 0 */\n    if (!block)\n        return NULL;\n\n    block->page = page;\n    block->stored_checksum = checksum;\n    block->verified = false;\n    block->valid = false;\n    pthread_spin_init(&block->lock, PTHREAD_PROCESS_PRIVATE);\n\n    return block;\n}\n\n/*\n * lazy_block_verify - Verify checksum on demand\n * @block: lazy block to verify\n *\n * Thread-safe verification - only computed once\n */\nbool lazy_block_verify(struct lazy_verified_block *block)\n{\n    bool result;\n\n    pthread_spin_lock(&block->lock);\n    if (!block->verified) {\n        void *data = kmap_atomic(block->page);\n        uint32_t computed = crc32(0, data, 4096);  /* PAGE_SIZE */\n        kunmap_atomic(data);\n\n        block->valid = (computed == block->stored_checksum);\n        block->verified = true;\n    }\n    result = block->valid;\n    pthread_spin_unlock(&block->lock);\n\n    return result;\n}\n\n/*\n * lazy_block_get_data - Get data with optional verification\n * @block: lazy block\n * @force_verify: if true, verify before returning\n *\n * Returns page or NULL if verification fails\n */\nstruct page *lazy_block_get_data(struct lazy_verified_block *block,\n                                  bool force_verify)\n{\n    if (force_verify && !block->verified) {\n        if (!lazy_block_verify(block))\n            return NULL;  /* Corruption detected */\n    }\n    return block->page;\n}\n\n/*\n * lazy_block_free - Free lazy block structure\n * @block: block to free\n */\nvoid lazy_block_free(struct lazy_verified_block *block)\n{\n    if (block) {\n        pthread_spin_destroy(&block->lock);\n        kfree(block);\n    }\n}\n\n/*\n * lazy_read_endio - Completion handler for lazy reads\n * @ctx: lazy read context\n * @error: I/O error status\n *\n * Called when bio completes; if lazy block is valid, proceed with\n * original completion, else fail the I/O.\n */\nstatic void lazy_read_endio(struct lazy_read_ctx *ctx, int error)\n{\n    if (error) {\n        /* I/O error, pass through */\n        ctx->original_bi_end_io(ctx->original_bi_private, error);\n        kfree(ctx);\n        return;\n    }\n\n    /* At this point, data is read but checksum not verified */\n    if (!ctx->block) {\n        /* No lazy block, pass through */\n        ctx->original_bi_end_io(ctx->original_bi_private, 0);\n        kfree(ctx);\n        return;\n    }\n\n    /* Defer verification; just pass data forward */\n    ctx->original_bi_end_io(ctx->original_bi_private, 0);\n    /* block will be verified later via lazy_block_verify() when needed */\n    kfree(ctx);\n}\n\n/*\n * integrity_lazy_read - Submit a read with lazy checksum verification\n * @ic: integrity context\n * @bio: I/O request\n * @checksum: stored checksum for this block\n *\n * Returns 0 on success, negative error code on failure\n */\nint integrity_lazy_read(struct dm_integrity_c *ic, struct bio *bio,\n                        uint32_t checksum)\n{\n    struct lazy_read_ctx *ctx;\n    struct lazy_verified_block *block;\n    struct page *page;\n\n    /* For simplicity, assume bio contains a single page */\n    page = NULL;  /* In real code, extract page from bio */\n    (void)page; (void)bio; (void)ic;\n\n    /* Allocate lazy block */\n    block = lazy_block_alloc(page, checksum);\n    if (!block)\n        return -ENOMEM;\n\n    /* Allocate lazy context */\n    ctx = kmalloc(sizeof(*ctx), 0);\n    if (!ctx) {\n        lazy_block_free(block);\n        return -ENOMEM;\n    }\n\n    ctx->ic = ic;\n    ctx->bio = bio;\n    ctx->block = block;\n    /* In kernel, we'd save bio->bi_end_io and bi_private here */\n    ctx->original_bi_end_io = NULL;\n    ctx->original_bi_private = NULL;\n\n    /* Replace bio completion with our own */\n    /* bio->bi_end_io = lazy_read_endio; */\n    /* bio->bi_private = ctx; */\n\n    /* Submit bio (in kernel: generic_make_request(bio)) */\n    return 0;\n}"
+  },
+  "score": 0.55,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.55,
+    "lazy_pattern_covered": true,
+    "security_covered": false,
+    "performance_covered": false,
+    "lazy_keywords_found": [
+      "lazy",
+      "defer",
+      "on demand",
+      "verify",
+      "_verified",
+      "get_data",
+      "when needed"
+    ],
+    "security_keywords_found": [
+      "before"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "prompt_length": 4197,
+  "total_tokens": 2825
+}

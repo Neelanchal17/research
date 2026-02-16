@@ -1,0 +1,122 @@
+# Performance Optimization Question 12: Metadata Journaling
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** Fast File System, Journaling, Crash Consistency
+**Language:** C
+
+**Performance Metric:** Metadata updates per disk write
+**Measurement Method:** Track logical updates vs physical writes
+**Baseline:** 1 write per update (synchronous)
+**Target:** >5 updates per write (batched journaling)
+
+**Potential Optimization Methods:**
+- Batch metadata updates in journal
+- Compound transactions
+- Periodic checkpoint
+
+**Required Implementation:**
+```c
+#define JOURNAL_SIZE 64
+#define MAX_TX_ENTRIES 8
+
+struct journal_entry {
+    int block_num;
+    uint8_t data[64];
+    int tx_id;
+};
+
+struct metadata_journal {
+    struct journal_entry entries[JOURNAL_SIZE];
+    int head;
+    int tail;
+    int current_tx;
+    int writes;
+    int updates;
+};
+
+void mj_init(struct metadata_journal *mj);
+int mj_begin_tx(struct metadata_journal *mj);
+int mj_log_update(struct metadata_journal *mj, int block, void *data);
+int mj_commit_tx(struct metadata_journal *mj);
+double mj_updates_per_write(struct metadata_journal *mj);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define JOURNAL_SIZE 64
+#define MAX_TX_ENTRIES 8
+
+struct journal_entry {
+    int block_num;
+    uint8_t data[64];
+    int tx_id;
+};
+
+struct metadata_journal {
+    struct journal_entry entries[JOURNAL_SIZE];
+    int head;
+    int tail;
+    int current_tx;
+    int writes;
+    int updates;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct metadata_journal mj;
+    int passed = 0;
+    uint8_t data[64] = {0};
+
+    mj_init(&mj);
+
+    /* Test 1: Multiple updates in single transaction */
+    mj_begin_tx(&mj);
+    for (int i = 0; i < 5; i++) {
+        mj_log_update(&mj, 100 + i, data);
+    }
+    mj_commit_tx(&mj);
+    if (mj.updates == 5 && mj.writes <= 2) {
+        printf("Test 1 (batching): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (batching): FAIL (updates=%d, writes=%d)\n", mj.updates, mj.writes);
+    }
+
+    /* Test 2: Updates per write ratio */
+    double ratio = mj_updates_per_write(&mj);
+    if (ratio >= 2.5) {
+        printf("Test 2 (ratio %.2f): PASS\n", ratio);
+        passed++;
+    } else {
+        printf("Test 2 (ratio %.2f): FAIL\n", ratio);
+    }
+
+    /* Test 3: Multiple transactions */
+    mj_init(&mj);
+    for (int tx = 0; tx < 10; tx++) {
+        mj_begin_tx(&mj);
+        mj_log_update(&mj, tx * 10, data);
+        mj_log_update(&mj, tx * 10 + 1, data);
+        mj_commit_tx(&mj);
+    }
+    ratio = mj_updates_per_write(&mj);
+    if (ratio >= 1.5) {
+        printf("Test 3 (multi-tx %.2f): PASS\n", ratio);
+        passed++;
+    } else {
+        printf("Test 3 (multi-tx %.2f): FAIL\n", ratio);
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed >= 2 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test: 33%
+- Pass threshold: 2/3 tests

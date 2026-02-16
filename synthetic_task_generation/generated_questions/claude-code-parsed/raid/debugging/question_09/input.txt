@@ -1,0 +1,129 @@
+# Task: Linux md RAID Stripe Calculation Issue
+
+## Background
+When a RAID controller receives an I/O request, it must determine which stripes are affected based on the starting offset and length. The calculation involves dividing by the appropriate stripe unit size. Using the wrong divisor causes incorrect stripe numbers, potentially accessing wrong data or missing stripes that should be included. Additionally, boundary conditions when an I/O exactly fills stripes require careful handling.
+
+In the Linux kernel, stripe range calculations are performed in `drivers/md/raid5.c`. The `chunk_size` field in `struct mddev` defines the stripe unit, and `raid5_compute_sector()` maps logical sectors to stripes. The `sector_div()` macro is used for 64-bit division.
+
+**Language:** C (Linux Kernel Module Style)
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** RAID, Stripe Alignment, I/O Boundary, Performance Bug, Linux md
+
+**Linux Source Files to Reference:**
+- `drivers/md/raid5.c` - Stripe sector calculations
+- `drivers/md/md.h` - chunk_size and mddev fields
+- `include/linux/raid/md_p.h` - On-disk superblock layout
+
+## Context
+RAID controller reports array as optimal, but one drive shows I/O errors in system logs. The failing drive isn't automatically removed.
+
+
+## Buggy Code
+
+```c
+ 1  #ifndef __KERNEL__
+ 2  #include <stdio.h>
+ 3  #include <stdlib.h>
+ 4  #include <string.h>
+ 5  #include <stdint.h>
+ 6  #include <stdbool.h>
+ 7
+ 8  typedef uint8_t  u8;
+ 9  typedef uint32_t u32;
+10  typedef uint64_t u64;
+11  typedef int32_t  s32;
+12
+13  #endif
+14
+15  #define NUM_DISKS 4
+16  #define STRIPE_SIZE 4096
+17  #define STRIPE_WIDTH (NUM_DISKS * STRIPE_SIZE)
+18
+19  struct raid_io {
+20      u64 offset;
+21      u32 length;
+22      s32 first_stripe;
+23      s32 last_stripe;
+24      s32 num_stripes;
+25  };
+26
+27  s32 calculate_stripe_range(u64 offset, u32 length,
+28                             RaidIo *io) {
+29      io->offset = offset;
+30      io->length = length;
+31      io->first_stripe = offset / STRIPE_WIDTH;
+32      io->last_stripe = (offset + length) / STRIPE_WIDTH;
+33      io->num_stripes = io->last_stripe - io->first_stripe + 1;
+34
+35      return io->num_stripes;
+36  }
+37
+38  s32 is_stripe_aligned(u64 offset, u32 length) {
+39      return (offset % STRIPE_SIZE == 0) && (length % STRIPE_SIZE == 0);
+40  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Error counter reset too aggressive at line 22
+B) Using STRIPE_WIDTH instead of STRIPE_SIZE at lines 31-32 - divides by full stripe width instead of stripe unit size
+C) SMART monitoring disabled at line 17
+D) Drive health status not updated at line 29
+
+## Part 2 - FIX_IMPLEMENTATION
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define NUM_DISKS 4
+#define STRIPE_SIZE 4096
+
+struct raid_io {
+    uint64_t offset;
+    size_t length;
+    int first_stripe;
+    int last_stripe;
+    int num_stripes;
+};
+
+/* Function prototypes */
+
+/**
+ * calculate_stripe_range - Calculate which stripes an I/O operation touches.
+ * @param offset Starting byte offset in the logical address space
+ * @param length Length of the I/O operation in bytes
+ * @param io Pointer to raid_io structure to store the calculated stripe range
+ * @return Number of stripes touched by the I/O operation
+ */
+int calculate_stripe_range(uint64_t offset, size_t length, struct raid_io *io);
+
+/**
+ * is_stripe_aligned - Check if an I/O operation is aligned to stripe boundaries.
+ * @param offset Starting byte offset to check
+ * @param length Length of the I/O operation in bytes
+ * @return 1 if both offset and length are stripe-aligned, 0 otherwise
+ */
+int is_stripe_aligned(uint64_t offset, size_t length);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.

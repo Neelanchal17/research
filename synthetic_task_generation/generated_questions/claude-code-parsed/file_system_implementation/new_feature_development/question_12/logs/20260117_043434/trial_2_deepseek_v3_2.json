@@ -1,0 +1,30 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T10:14:35.823971",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "file_system_implementation/new_feature_development/question_12",
+  "input_tokens": 1185,
+  "output_tokens": 4291,
+  "total_tokens": 5476,
+  "prompt_length": 4796,
+  "llm_response": {
+    "code": "#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n\n/* Helper: Calculate number of blocks needed for given byte length */\nstatic uint32_t blocks_needed(uint32_t len) {\n    return (len + BLOCK_SIZE - 1) / BLOCK_SIZE;\n}\n\nvoid delalloc_init(struct delalloc_state *da) {\n    da->pending_count = 0;\n    da->reserved_blocks = 0;\n    da->allocated_blocks = 0;\n    for (int i = 0; i < MAX_PENDING; i++) {\n        da->pending[i].valid = false;\n    }\n}\n\nint delalloc_reserve(struct delalloc_state *da, int file_id, uint32_t offset, const void *data, uint32_t len) {\n    uint32_t num_blocks = blocks_needed(len);\n    \n    /* Check if we have space in pending table */\n    if (da->pending_count + num_blocks > MAX_PENDING) {\n        return -1;\n    }\n    \n    uint32_t bytes_remaining = len;\n    uint32_t current_offset = offset;\n    const uint8_t *src = (const uint8_t *)data;\n    \n    while (bytes_remaining > 0) {\n        /* Find free slot */\n        int slot = -1;\n        for (int i = 0; i < MAX_PENDING; i++) {\n            if (!da->pending[i].valid) {\n                slot = i;\n                break;\n            }\n        }\n        \n        /* This should never happen due to earlier check */\n        if (slot == -1) {\n            return -1;\n        }\n        \n        uint32_t copy_len = (bytes_remaining > BLOCK_SIZE) ? BLOCK_SIZE : bytes_remaining;\n        \n        da->pending[slot].file_id = file_id;\n        da->pending[slot].offset = current_offset;\n        da->pending[slot].length = copy_len;\n        memcpy(da->pending[slot].data, src, copy_len);\n        da->pending[slot].valid = true;\n        \n        da->pending_count++;\n        da->reserved_blocks += blocks_needed(copy_len);\n        \n        src += copy_len;\n        current_offset += copy_len;\n        bytes_remaining -= copy_len;\n    }\n    \n    return 0;\n}\n\nint delalloc_flush(struct delalloc_state *da, int file_id) {\n    int flushed_blocks = 0;\n    \n    /* Compact the pending array while flushing */\n    int write_idx = 0;\n    for (int read_idx = 0; read_idx < MAX_PENDING; read_idx++) {\n        if (!da->pending[read_idx].valid) continue;\n        \n        if (da->pending[read_idx].file_id == file_id) {\n            /* Flush this entry */\n            uint32_t blocks = blocks_needed(da->pending[read_idx].length);\n            flushed_blocks += blocks;\n            da->allocated_blocks += blocks;\n            da->reserved_blocks -= blocks;\n            da->pending[read_idx].valid = false;\n            da->pending_count--;\n        } else {\n            /* Keep this entry, move to compact position */\n            if (write_idx != read_idx) {\n                da->pending[write_idx] = da->pending[read_idx];\n                da->pending[read_idx].valid = false;\n            }\n            write_idx++;\n        }\n    }\n    \n    /* Clear remaining slots */\n    for (int i = write_idx; i < MAX_PENDING; i++) {\n        da->pending[i].valid = false;\n    }\n    \n    return flushed_blocks;\n}\n\nint delalloc_flush_all(struct delalloc_state *da) {\n    int total_flushed = 0;\n    \n    /* Count unique file IDs for efficient flushing */\n    int processed_files[256]; /* Assume reasonable max file count */\n    int file_count = 0;\n    \n    for (int i = 0; i < MAX_PENDING; i++) {\n        if (!da->pending[i].valid) continue;\n        \n        int file_id = da->pending[i].file_id;\n        bool already_processed = false;\n        for (int j = 0; j < file_count; j++) {\n            if (processed_files[j] == file_id) {\n                already_processed = true;\n                break;\n            }\n        }\n        \n        if (!already_processed) {\n            processed_files[file_count++] = file_id;\n            total_flushed += delalloc_flush(da, file_id);\n        }\n    }\n    \n    return total_flushed;\n}\n\nuint32_t delalloc_pending_blocks(struct delalloc_state *da, int file_id) {\n    uint32_t pending = 0;\n    \n    for (int i = 0; i < MAX_PENDING; i++) {\n        if (da->pending[i].valid && da->pending[i].file_id == file_id) {\n            pending += blocks_needed(da->pending[i].length);\n        }\n    }\n    \n    return pending;\n}\n\nuint32_t delalloc_total_reserved(struct delalloc_state *da) {\n    return da->reserved_blocks;\n}"
+  },
+  "score": 0.8444444444444443,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8444444444444443,
+    "correctness_score": 0.7777777777777778,
+    "performance_score": 1.0,
+    "student_time": 0.00466,
+    "ref_time": 0.003271,
+    "time_ratio": 1.4246407826352798,
+    "compiled": true,
+    "passed": 7,
+    "total": 9,
+    "output": "Test 1 (reserve): PASS\nTest 2 (total): PASS\nTest 3 (flush): PASS\nTest 4 (flush all): FAIL\nTest 5 (stress): FAIL\nTest 6 (capacity): PASS\nTest 7 (alloc tracking): PASS\nTest 8 (multi file): PASS\nTest 9 (selective flush): PASS\nScore: 7/9\nPERF_TIME: 0.004660\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

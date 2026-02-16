@@ -1,0 +1,30 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T15:46:33.657868",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "crash_consistency/new_feature_development/question_11",
+  "input_tokens": 1297,
+  "output_tokens": 2186,
+  "total_tokens": 3483,
+  "prompt_length": 5470,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <setjmp.h>\n\n/* Forward declarations of the structs are assumed to be provided by the test harness */\n\nvoid ci_init(CrashInjector *ci)\n{\n    if (!ci)\n        return;\n    memset(ci, 0, sizeof(*ci));\n    ci->write_count = 0;\n    ci->crash_point_count = 0;\n    ci->active_crash_point = -1;\n    ci->crashed = false;\n    ci->writes_before_crash = 0;\n    // Initialise the jmp_buf to a known state (setjmp will be called by the test harness)\n    (void)setjmp(ci->crash_env);\n}\n\nint ci_add_crash_point(CrashInjector *ci, const char *name, int after_writes)\n{\n    if (!ci || !name || after_writes < 0)\n        return -1;\n    if (ci->crash_point_count >= MAX_CRASH_POINTS)\n        return -1;\n\n    CrashPoint *cp = &ci->crash_points[ci->crash_point_count];\n    strncpy(cp->name, name, sizeof(cp->name) - 1);\n    cp->name[sizeof(cp->name) - 1] = '\\0';\n    cp->crash_after_write = after_writes;\n    cp->triggered = false;\n    return ci->crash_point_count++;\n}\n\nvoid ci_set_active_crash(CrashInjector *ci, int crash_point_id)\n{\n    if (!ci)\n        return;\n    if (crash_point_id >= 0 && crash_point_id < ci->crash_point_count) {\n        ci->active_crash_point = crash_point_id;\n        ci->crash_points[crash_point_id].triggered = false;\n    } else {\n        ci->active_crash_point = -1;\n    }\n    ci->crashed = false; // resetting crash state when changing active point\n}\n\nbool ci_write(CrashInjector *ci, int block_id, const uint8_t *data)\n{\n    if (!ci || !data)\n        return false;\n    if (ci->crashed)\n        return false;\n    if (ci->write_count >= MAX_WRITES)\n        return false;\n\n    WriteOp *op = &ci->writes[ci->write_count];\n    op->write_id = ci->write_count;\n    op->block_id = block_id;\n    memcpy(op->data, data, sizeof(op->data));\n    op->completed = true;\n    ci->write_count++;\n\n    /* After performing the write, check if a crash should happen */\n    ci_check_crash(ci);\n    return !ci->crashed;\n}\n\nbool ci_check_crash(CrashInjector *ci)\n{\n    if (!ci)\n        return false;\n    if (ci->crashed)\n        return false;\n    if (ci->active_crash_point < 0 || ci->active_crash_point >= ci->crash_point_count)\n        return false;\n\n    CrashPoint *cp = &ci->crash_points[ci->active_crash_point];\n    if (cp->triggered)\n        return false;\n\n    if (ci->write_count == cp->crash_after_write) {\n        ci->crashed = true;\n        cp->triggered = true;\n        longjmp(ci->crash_env, 1);\n        return true; /* unreachable, but keeps compiler happy */\n    }\n    return false;\n}\n\nvoid ci_reset(CrashInjector *ci)\n{\n    if (!ci)\n        return;\n    ci->write_count = 0;\n    ci->crashed = false;\n    ci->writes_before_crash = 0;\n    /* Reset write entries */\n    for (int i = 0; i < MAX_WRITES; ++i) {\n        ci->writes[i].completed = false;\n    }\n    /* Reset crash points' triggered flags */\n    for (int i = 0; i < ci->crash_point_count; ++i) {\n        ci->crash_points[i].triggered = false;\n    }\n    /* Keep the active crash point as is \u2013 test harness can change it later */\n}\n\nint ci_get_completed_writes(CrashInjector *ci, int *block_ids, int max)\n{\n    if (!ci || !block_ids || max <= 0)\n        return 0;\n    int count = 0;\n    for (int i = 0; i < ci->write_count && count < max; ++i) {\n        if (ci->writes[i].completed) {\n            block_ids[count++] = ci->writes[i].block_id;\n        }\n    }\n    return count;\n}\n"
+  },
+  "score": 0.7083333333333333,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7083333333333333,
+    "correctness_score": 0.5833333333333334,
+    "performance_score": 1.0,
+    "passed": 7,
+    "total": 12,
+    "compiled": true,
+    "student_time": 1.8e-05,
+    "reference_time": 2.2e-05,
+    "time_ratio": 0.8181818181818182,
+    "output": "Test 1: Initialize crash injector... PASS\nTest 2: Add crash points... PASS\nTest 3: Write completes without crash... PASS\nTest 4: Crash triggers at specified point... FAIL\nTest 5: Get completed writes after crash... PASS\nTest 6: Reset clears state... PASS\nTest 7: Write fails after crash... PASS\nTest 8: No crash without active crash point... PASS\nTest 9: Stress test - 200 writes with crash midway... FAIL\nTest 10: Multiple crash points, switch active... FAIL\nTest 11: Reset and reuse multiple times... FAIL\nTest 12: Many crash points with varied thresholds... FAIL\n\nScore: 7/12\nPERF_TIME: 0.000018\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

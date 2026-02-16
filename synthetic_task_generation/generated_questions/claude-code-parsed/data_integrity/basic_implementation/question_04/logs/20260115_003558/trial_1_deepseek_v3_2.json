@@ -1,0 +1,42 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T00:51:40.862502",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_003558",
+  "question_path": "data_integrity/basic_implementation/question_04",
+  "input_tokens": 1244,
+  "output_tokens": 3472,
+  "total_tokens": 4716,
+  "prompt_length": 4935,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <errno.h>\n\n#define PAGE_SIZE 4096\n#define GFP_KERNEL 0\n\n/* Mock kernel structures for compilation */\ntypedef struct page {\n    unsigned char data[PAGE_SIZE];\n} page_t;\n\ntypedef struct protected_page {\n    struct page *page;\n    uint32_t disk_checksum;\n    uint32_t memory_checksum;\n    unsigned long verified_jiffies;\n    bool dirty;\n    int lock;\n} protected_page_t;\n\n/* Simple CRC32 implementation */\nstatic uint32_t crc32_table[256];\nstatic int crc32_table_initialized = 0;\n\nstatic void init_crc32_table(void) {\n    if (crc32_table_initialized) return;\n    \n    uint32_t polynomial = 0xEDB88320;\n    for (int i = 0; i < 256; i++) {\n        uint32_t c = i;\n        for (int j = 0; j < 8; j++) {\n            if (c & 1) {\n                c = polynomial ^ (c >> 1);\n            } else {\n                c >>= 1;\n            }\n        }\n        crc32_table[i] = c;\n    }\n    crc32_table_initialized = 1;\n}\n\nstatic uint32_t crc32(uint32_t crc, const void *buf, size_t size) {\n    if (!crc32_table_initialized) {\n        init_crc32_table();\n    }\n    \n    const unsigned char *p = (const unsigned char *)buf;\n    crc = ~crc;\n    \n    for (size_t i = 0; i < size; i++) {\n        crc = crc32_table[(crc ^ p[i]) & 0xFF] ^ (crc >> 8);\n    }\n    \n    return ~crc;\n}\n\n/* Mock allocation functions */\nstatic void *kmalloc(size_t size, int flags) {\n    (void)flags;\n    return malloc(size);\n}\n\nstatic void kfree(void *ptr) {\n    free(ptr);\n}\n\nstatic void get_page(page_t *page) {\n    (void)page;\n    /* Reference counting stub */\n}\n\nstatic unsigned long jiffies = 0;\n\n/* Main functions implementation */\nstatic uint32_t compute_page_checksum(page_t *page) {\n    if (!page) return 0;\n    return crc32(0, page->data, PAGE_SIZE);\n}\n\nstatic protected_page_t *protected_page_alloc(page_t *page, uint32_t disk_checksum) {\n    if (!page) {\n        errno = EINVAL;\n        return NULL;\n    }\n    \n    protected_page_t *pp = (protected_page_t *)kmalloc(sizeof(protected_page_t), GFP_KERNEL);\n    if (!pp) {\n        errno = ENOMEM;\n        return NULL;\n    }\n    \n    pp->page = page;\n    get_page(page);\n    pp->disk_checksum = disk_checksum;\n    pp->lock = 0;  /* Simple lock initialization */\n    pp->verified_jiffies = jiffies;\n    pp->dirty = false;\n    \n    pp->memory_checksum = compute_page_checksum(page);\n    \n    return pp;\n}\n\nstatic int protected_page_verify(protected_page_t *pp) {\n    if (!pp) {\n        errno = EINVAL;\n        return -EINVAL;\n    }\n    \n    /* Simple spinlock simulation */\n    while (pp->lock) {}\n    pp->lock = 1;\n    \n    uint32_t current_cs = compute_page_checksum(pp->page);\n    int ret = 0;\n    \n    if (current_cs != pp->memory_checksum && !pp->dirty) {\n        ret = -EBADMSG;  /* Memory corruption detected */\n    }\n    pp->verified_jiffies = jiffies;\n    \n    pp->lock = 0;\n    return ret;\n}\n\nstatic void protected_page_modify(protected_page_t *pp, size_t offset, const void *data, size_t len) {\n    if (!pp || !data || offset + len > PAGE_SIZE) {\n        errno = EINVAL;\n        return;\n    }\n    \n    /* Simple spinlock simulation */\n    while (pp->lock) {}\n    pp->lock = 1;\n    \n    memcpy(pp->page->data + offset, data, len);\n    pp->memory_checksum = compute_page_checksum(pp->page);\n    pp->dirty = true;\n    pp->verified_jiffies = jiffies;\n    \n    pp->lock = 0;\n}\n\nstatic int protected_page_prepare_write(protected_page_t *pp, uint32_t *new_disk_cs) {\n    if (!pp || !new_disk_cs) {\n        errno = EINVAL;\n        return -EINVAL;\n    }\n    \n    /* Simple spinlock simulation */\n    while (pp->lock) {}\n    pp->lock = 1;\n    \n    int ret = 0;\n    uint32_t current_cs = compute_page_checksum(pp->page);\n    \n    if (current_cs != pp->memory_checksum && !pp->dirty) {\n        ret = -EBADMSG;  /* Memory corruption detected */\n    } else {\n        *new_disk_cs = current_cs;\n        pp->disk_checksum = current_cs;\n        pp->dirty = false;\n    }\n    \n    pp->verified_jiffies = jiffies;\n    pp->lock = 0;\n    return ret;\n}"
+  },
+  "score": 0.75,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.75,
+    "memory_protection_covered": true,
+    "disk_integration_covered": true,
+    "performance_covered": false,
+    "error_handling_covered": true,
+    "memory_keywords_found": [
+      "memory",
+      "protect",
+      "checksum",
+      "verify"
+    ],
+    "disk_keywords_found": [
+      "disk",
+      "write",
+      "disk_checksum",
+      "prepare"
+    ],
+    "performance_keywords_found": [],
+    "error_keywords_found": [
+      "corrupt",
+      "detect"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

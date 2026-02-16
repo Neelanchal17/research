@@ -1,0 +1,167 @@
+# New Feature Development Question 11: Asynchronous I/O Queue (Linux VFS Compatible)
+
+## Background
+Linux provides multiple async I/O interfaces. The traditional POSIX AIO (`aio_read`, `aio_write`) is implemented in `fs/aio.c`. The newer io_uring subsystem in `io_uring/` offers higher performance with submission and completion queues. Both systems use request structures to track pending operations. The kernel maintains I/O priority through `struct io_prio_class`. Requests are processed by worker threads or directly by the block layer. The `kiocb` structure in `include/linux/fs.h` represents async I/O control blocks.
+
+## Linux Source Files Reference
+- `fs/aio.c` - POSIX AIO implementation (aio_read, aio_write, io_submit)
+- `io_uring/io_uring.c` - io_uring implementation
+- `include/linux/aio.h` - AIO structures (struct kiocb)
+- `include/linux/fs.h` - struct kiocb, IOCB_* flags
+
+## Task
+Implement an asynchronous I/O request queue that can batch and prioritize file operations.
+
+## Required Implementation
+
+You must implement the following functions using Linux kernel-compatible types:
+
+```c
+/**
+ * Initializes the asynchronous I/O queue to an empty state.
+ * @param q Pointer to the AIO queue structure to initialize (must not be NULL)
+ */
+void aio_init(aio_queue_t *q);
+
+/**
+ * Submits an asynchronous read request.
+ * @param q Pointer to the AIO queue (must not be NULL)
+ * @param fd File descriptor to read from
+ * @param offset Byte offset to start reading from
+ * @param length Number of bytes to read (max MAX_DATA)
+ * @param priority Request priority (higher value = higher priority)
+ * @return Request ID (>= 0) on success, -1 if queue is full
+ */
+s32 aio_submit_read(aio_queue_t *q, int fd, size_t offset, size_t length, int priority);
+
+/**
+ * Submits an asynchronous write request.
+ * @param q Pointer to the AIO queue (must not be NULL)
+ * @param fd File descriptor to write to
+ * @param offset Byte offset to start writing at
+ * @param data Data to write (must not be NULL)
+ * @param length Number of bytes to write (max MAX_DATA)
+ * @param priority Request priority (higher value = higher priority)
+ * @return Request ID (>= 0) on success, -1 if queue is full
+ */
+s32 aio_submit_write(aio_queue_t *q, int fd, size_t offset, const char *data, size_t length, int priority);
+
+/**
+ * Returns the status of a request.
+ * @param q Pointer to the AIO queue (must not be NULL)
+ * @param req_id Request ID to check
+ * @return Status: AIO_PENDING, AIO_IN_PROGRESS, AIO_COMPLETED, or AIO_ERROR
+ */
+aio_status_t aio_get_status(aio_queue_t *q, s32 req_id);
+
+/**
+ * Waits for a request to complete and returns the result.
+ * @param q Pointer to the AIO queue (must not be NULL)
+ * @param req_id Request ID to wait for
+ * @return Number of bytes transferred on success, negative errno on error
+ */
+ssize_t aio_wait(aio_queue_t *q, s32 req_id);
+
+/**
+ * Processes one pending request, simulating I/O completion.
+ * @param q Pointer to the AIO queue (must not be NULL)
+ * @return Request ID that was processed, or -1 if no pending requests
+ */
+s32 aio_process_one(aio_queue_t *q);
+
+/**
+ * Cancels a pending request.
+ * @param q Pointer to the AIO queue (must not be NULL)
+ * @param req_id Request ID to cancel
+ * @return 0 on success, -1 if request not found or already completed
+ */
+int aio_cancel(aio_queue_t *q, s32 req_id);
+
+/**
+ * Returns the count of pending (not yet completed) requests.
+ * @param q Pointer to the AIO queue (must not be NULL)
+ * @return Number of pending requests
+ */
+u32 aio_pending_count(aio_queue_t *q);
+```
+
+
+## Provided Code (do not redefine)
+
+The test harness pre-defines the following types, constants, and structures. Do not redefine them in your solution:
+
+```c
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define MAX_REQUESTS 256
+#define MAX_DATA 4096
+
+typedef enum {
+    AIO_READ,
+    AIO_WRITE,
+    AIO_SYNC
+} aio_op_t;
+
+typedef enum {
+    AIO_PENDING,
+    AIO_IN_PROGRESS,
+    AIO_COMPLETED,
+    AIO_ERROR
+} aio_status_t;
+
+typedef struct {
+    int id;
+    int fd;
+    aio_op_t op;
+    size_t offset;
+    size_t length;
+    uint8_t data[MAX_DATA];
+    aio_status_t status;
+    int priority;
+    ssize_t result;
+    bool in_use;
+} aio_request_t;
+
+typedef struct {
+    aio_request_t requests[MAX_REQUESTS];
+    int next_id;
+    int pending_count;
+    int completed_count;
+} aio_queue_t;
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (70%)**: All tests pass, API behaves as specified
+2. **Performance (30%)**: Measured relative to a reference implementation
+
+**Performance Scoring:**
+Performance is evaluated by comparing your implementation's execution time against a reference implementation:
+- If your time is within 1.5x of reference: 100% of performance score
+- If your time is within 2.0x of reference: 75% of performance score
+- If your time is within 3.0x of reference: 50% of performance score
+- If your time exceeds 3.0x of reference: 0% of performance score
+
+This relative scoring ensures fair evaluation across different machines and environments.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

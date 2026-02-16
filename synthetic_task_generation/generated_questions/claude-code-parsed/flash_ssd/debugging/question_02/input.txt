@@ -1,0 +1,118 @@
+# Task: Garbage Collection Issue (Linux Kernel Module)
+
+**Language:** C (Linux Kernel Module)
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** Flash SSD, Garbage Collection, Concurrency, Kernel Development
+
+## Background
+Garbage collection in SSDs reclaims space by copying valid pages from blocks with many invalid pages to new locations, then erasing the victim block. When GC copies valid pages, it must write them to new locations using internal write operations. The interaction between the GC write path and the normal host write path requires careful consideration to ensure the system makes forward progress and maintains free space for continued operation.
+
+This implementation follows Linux kernel coding conventions similar to the block layer I/O throttling code.
+
+## Linux Source Files Reference
+- block/blk-throttle.c - struct block layer I/O throttling
+- drivers/nvme/host/core.c - NVMe command handling
+- block/blk-mq.c - struct block multi-queue scheduling
+
+## Context
+The SSD garbage collector runs continuously but free block count never increases. Write performance degrades to nearly zero while GC remains active.
+
+
+## Buggy Code
+
+```c
+ 1  #include <linux/types.h>
+ 2  #include <linux/slab.h>
+ 3  #define PAGES_PER_BLOCK 64
+ 4  #define GC_THRESHOLD 10
+ 5  struct ftl {
+ 6      int free_pages;
+ 7      bool *page_valid;
+ 8  };
+ 9  bool is_valid(struct ftl *ftl, int block, int page);
+10  void *nand_read(int block, int page);
+11  int get_lba(struct ftl *ftl, int block, int page);
+12  void nand_erase(int block);
+13  int select_victim_block(struct ftl *ftl);
+14  int ftl_write(struct ftl *ftl, u64 lba, void *data);
+15  int gc_collect_block(struct ftl *ftl, int block) {
+16      for (int page = 0; page < PAGES_PER_BLOCK; page++) {
+17          if (is_valid(ftl, block, page)) {
+18              void *data = nand_read(block, page);
+19              u64 lba = get_lba(ftl, block, page);
+20              ftl_write(ftl, lba, data);
+21          }
+22      }
+23      nand_erase(block);
+24      return 0;
+25  }
+26  void check_gc_needed(struct ftl *ftl) {
+27      if (ftl->free_pages < GC_THRESHOLD) {
+28          int victim = select_victim_block(ftl);
+29          gc_collect_block(ftl, victim);
+30      }
+31  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Free block counter underflow at line 6
+B) Garbage collection error at lines 15-25 in gc_collect_block()
+C) Erase operation failure at line 23
+D) Write pointer wrap-around error at line 14
+
+## Part 2 - FIX_IMPLEMENTATION
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define PAGES_PER_BLOCK 4
+#define GC_THRESHOLD 2
+#define NUM_BLOCKS 4
+
+typedef struct ftl {
+int free_pages;
+    int reserved_pages;
+    bool page_valid[NUM_BLOCKS * PAGES_PER_BLOCK];
+    int gc_depth;
+    int max_gc_depth;
+} ftl_t;
+
+/* Helper functions available */
+bool is_valid(ftl_t *ftl, int block, int page);
+int get_lba(ftl_t *ftl, int block, int page);
+void nand_erase(int block);
+int select_victim_block(ftl_t *ftl);
+
+/* Function prototypes */
+
+/**
+ * gc_collect_block - Collect valid pages from a block and erase it for garbage collection.
+ * @param ftl: Pointer to initialized ftl_t structure
+ * @param block: Block number to collect (valid range: 0 to NUM_BLOCKS-1)
+ * @return 0 on success
+ */
+int gc_collect_block(struct ftl *ftl, int block);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.

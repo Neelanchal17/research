@@ -1,0 +1,36 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T15:28:35.453403",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "file_system_api/basic_implementation/question_03",
+  "input_tokens": 1283,
+  "output_tokens": 1944,
+  "total_tokens": 3227,
+  "prompt_length": 4762,
+  "llm_response": {
+    "code": "/*\n * Basic inode table operations \u2013 Linux VFS compatible implementation\n *\n * The structures inode_t and inode_table_t are provided by the test harness\n * and must not be redefined.  This file implements the required management\n * functions using standard C library calls and error codes from <errno.h>.\n */\n\n#include <errno.h>   // ENOSPC, EINVAL\n#include <time.h>    // time()\n\n/* Forward declarations \u2013 the prototypes are supplied by the test harness. */\nvoid inode_table_init(inode_table_t *table);\nint inode_alloc(inode_table_t *table, uint32_t mode);\nint inode_free(inode_table_t *table, int inum);\ninode_t *inode_get(inode_table_t *table, int inum);\nvoid inode_touch_atime(inode_t *inode);\nvoid inode_touch_mtime(inode_t *inode);\nvoid inode_link(inode_t *inode);\nint inode_unlink(inode_t *inode);\n\n/*--------------------------------------------------------------------------*/\n/**\n * Initializes an inode table to an empty state with all entries marked as\n * unused.  All bookkeeping fields are cleared.\n */\nvoid inode_table_init(inode_table_t *table)\n{\n    if (!table)\n        return;                     // defensive \u2013 harness guarantees non\u2011NULL\n\n    table->num_used = 0;\n    for (int i = 0; i < MAX_INODES; ++i) {\n        inode_t *inode = &table->inodes[i];\n        inode->in_use = false;\n        inode->mode   = 0;\n        inode->uid    = 0;\n        inode->gid    = 0;\n        inode->size   = 0;\n        inode->atime  = 0;\n        inode->mtime  = 0;\n        inode->ctime  = 0;\n        inode->nlinks = 0;\n        for (int b = 0; b < DIRECT_BLOCKS; ++b)\n            inode->blocks[b] = 0;\n    }\n}\n\n/*--------------------------------------------------------------------------*/\n/**\n * Allocates a new inode with the specified mode and initial link count = 1.\n * Returns the inode number on success or -ENOSPC if the table is full.\n */\nint inode_alloc(inode_table_t *table, uint32_t mode)\n{\n    if (!table)\n        return -EINVAL;   // defensive \u2013 should never happen in the harness\n\n    for (int i = 0; i < MAX_INODES; ++i) {\n        inode_t *inode = &table->inodes[i];\n        if (!inode->in_use) {\n            // Initialise the inode fields.\n            inode->in_use = true;\n            inode->mode   = mode;\n            inode->uid    = 0;          // default owner \u2013 can be changed later\n            inode->gid    = 0;\n            inode->size   = 0;\n            time_t now = time(NULL);\n            inode->atime  = now;\n            inode->mtime  = now;\n            inode->ctime  = now;\n            inode->nlinks = 1;          // newly created entry has one link\n            for (int b = 0; b < DIRECT_BLOCKS; ++b)\n                inode->blocks[b] = 0;\n\n            table->num_used++;\n            return i;                   // inode number\n        }\n    }\n    return -ENOSPC;   // no free slots\n}\n\n/*--------------------------------------------------------------------------*/\n/**\n * Frees an inode, clearing its contents and marking it as available.\n * Returns 0 on success, -EINVAL if the index is out of range or the inode\n * is already free.\n */\nint inode_free(inode_table_t *table, int inum)\n{\n    if (!table)\n        return -EINVAL;\n    if (inum < 0 || inum >= MAX_INODES)\n        return -EINVAL;\n\n    inode_t *inode = &table->inodes[inum];\n    if (!inode->in_use)\n        return -EINVAL;\n\n    // Reset the inode \u2013 mirrors inode_table_init for a single entry.\n    inode->in_use = false;\n    inode->mode   = 0;\n    inode->uid    = 0;\n    inode->gid    = 0;\n    inode->size   = 0;\n    inode->atime  = 0;\n    inode->mtime  = 0;\n    inode->ctime  = 0;\n    inode->nlinks = 0;\n    for (int b = 0; b < DIRECT_BLOCKS; ++b)\n        inode->blocks[b] = 0;\n\n    if (table->num_used > 0)\n        table->num_used--;\n    return 0;\n}\n\n/*--------------------------------------------------------------------------*/\n/**\n * Retrieves a pointer to an active inode.  Returns NULL if the index is\n * invalid or the inode slot is not in use.\n */\ninode_t *inode_get(inode_table_t *table, int inum)\n{\n    if (!table)\n        return NULL;\n    if (inum < 0 || inum >= MAX_INODES)\n        return NULL;\n\n    inode_t *inode = &table->inodes[inum];\n    return inode->in_use ? inode : NULL;\n}\n\n/*--------------------------------------------------------------------------*/\n/**\n * Updates the access time (atime) of an inode to the current time.\n */\nvoid inode_touch_atime(inode_t *inode)\n{\n    if (!inode)\n        return;\n    inode->atime = time(NULL);\n}\n\n/*--------------------------------------------------------------------------*/\n/**\n * Updates both the modification time (mtime) and change time (ctime) of an\n * inode to the current time.\n */\nvoid inode_touch_mtime(inode_t *inode)\n{\n    if (!inode)\n        return;\n    time_t now = time(NULL);\n    inode->mtime = now;\n    inode->ctime = now;\n}\n\n/*--------------------------------------------------------------------------*/\n/**\n * Increment the hard\u2011link count of an inode.\n */\nvoid inode_link(inode_t *inode)\n{\n    if (!inode)\n        return;\n    inode->nlinks++;\n}\n\n/*--------------------------------------------------------------------------*/\n/**\n * Decrement the hard\u2011link count of an inode.  The count never goes below\n * zero.  Returns the new count.\n */\nint inode_unlink(inode_t *inode)\n{\n    if (!inode)\n        return -EINVAL;\n    if (inode->nlinks > 0)\n        inode->nlinks--;\n    return (int)inode->nlinks;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "correctness_score": 1.0,
+    "tests_passed": 7,
+    "total": 7,
+    "passed_tests": [
+      "alloc inode",
+      "get inode",
+      "link count",
+      "unlink",
+      "touch mtime",
+      "free inode",
+      "invalid inum"
+    ],
+    "failed_tests": [],
+    "output": "Test 1 (alloc inode): PASS\nTest 2 (get inode): PASS\nTest 3 (link count): PASS\nTest 4 (unlink): PASS\nTest 5 (touch mtime): PASS\nTest 6 (free inode): PASS\nTest 7 (invalid inum): PASS\nScore: 7/7\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

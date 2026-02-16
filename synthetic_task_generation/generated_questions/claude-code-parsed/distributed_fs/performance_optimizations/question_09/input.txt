@@ -1,0 +1,205 @@
+# Implement Lazy Attribute Fetching
+
+## Background
+When opening a file, NFS traditionally fetches all attributes (size, permissions, timestamps, etc.) even if the application only needs a subset. Lazy attribute fetching delays fetching attributes until they're actually accessed.
+
+This optimization is particularly valuable when applications open many files but only access certain attributes, or when some attributes are expensive to compute.
+
+## Required Implementation
+
+Implement the following functions for a lazy attribute manager:
+
+```c
+/**
+ * Initialize the lazy attribute manager with server latency and cache timeout.
+ * @param mgr Pointer to the lazy attribute manager structure to initialize; must not be NULL
+ * @param server_latency_ms Server latency in milliseconds
+ * @param cache_timeout_sec Cache entry timeout in seconds
+ */
+void lazy_attr_manager_init(lazy_attr_manager_t *mgr, double server_latency_ms,
+                            double cache_timeout_sec);
+
+/**
+ * Create a file with default attributes on the server.
+ * @param mgr Pointer to the initialized lazy attribute manager
+ * @param path File path to create
+ * @return 0 on success, -1 on failure (e.g., max files reached)
+ */
+int create_file(lazy_attr_manager_t *mgr, const char *path);
+
+/**
+ * Get the size attribute of a file, lazily fetching if not cached.
+ * @param mgr Pointer to the initialized lazy attribute manager
+ * @param path File path to query
+ * @param out_size Output parameter for the file size; must not be NULL
+ * @return 0 on success with out_size set, -1 if file not found
+ */
+int get_size(lazy_attr_manager_t *mgr, const char *path, int64_t *out_size);
+
+/**
+ * Get the mode attribute of a file, lazily fetching if not cached.
+ * @param mgr Pointer to the initialized lazy attribute manager
+ * @param path File path to query
+ * @param out_mode Output parameter for the file mode; must not be NULL
+ * @return 0 on success with out_mode set, -1 if file not found
+ */
+int get_mode(lazy_attr_manager_t *mgr, const char *path, int *out_mode);
+
+/**
+ * Get the modification time attribute of a file.
+ * @param mgr Pointer to the initialized lazy attribute manager
+ * @param path File path to query
+ * @param out_mtime Output parameter for the modification time; must not be NULL
+ * @return 0 on success with out_mtime set, -1 if file not found
+ */
+int get_mtime(lazy_attr_manager_t *mgr, const char *path, double *out_mtime);
+
+/**
+ * Get the access time attribute of a file.
+ * @param mgr Pointer to the initialized lazy attribute manager
+ * @param path File path to query
+ * @param out_atime Output parameter for the access time; must not be NULL
+ * @return 0 on success with out_atime set, -1 if file not found
+ */
+int get_atime(lazy_attr_manager_t *mgr, const char *path, double *out_atime);
+
+/**
+ * Invalidate the cache for a specific file, forcing re-fetch on next access.
+ * @param mgr Pointer to the initialized lazy attribute manager
+ * @param path File path whose cache should be invalidated
+ */
+void invalidate(lazy_attr_manager_t *mgr, const char *path);
+
+/**
+ * Get the total number of attribute fetch RPC operations performed.
+ * @param mgr Pointer to the initialized lazy attribute manager
+ * @return Total count of attribute fetch RPCs
+ */
+int get_attr_fetch_count(lazy_attr_manager_t *mgr);
+```
+
+## Requirements
+1. `lazy_attr_manager_init`: Initialize with server latency, cache timeout, and zero counts
+2. `create_file`: Create file with default attributes (size=0, mode=0644, uid/gid=1000, timestamps=current time)
+3. `get_size`, `get_mode`, `get_mtime`, `get_atime`: Lazily fetch attributes only when needed, cache for reuse
+4. `invalidate`: Clear cached attributes for a file, forcing re-fetch on next access
+5. `get_attr_fetch_count`: Return the total number of fetch operations performed
+
+Key optimization goals:
+- Reduce attribute fetch RPCs by at least 60% when only a subset of attributes is accessed
+- Cache fetched attributes for reuse within the cache timeout period
+- Support attribute groups (e.g., all timestamps fetched together)
+
+## Scoring
+
+Total 5 points, Pass threshold 2.5/5 (50%)
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+#include <unistd.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define MAX_FILES 256
+#define MAX_PATH_LEN 256
+
+/* Attribute groups */
+#define ATTR_GROUP_SIZE       0
+#define ATTR_GROUP_MODE       1
+#define ATTR_GROUP_OWNERSHIP  2
+#define ATTR_GROUP_TIMESTAMPS 3
+#define NUM_ATTR_GROUPS       4
+
+/* Full attributes structure (stored on server) */
+typedef struct {
+    int64_t size;
+    int mode;
+    int uid;
+    int gid;
+    double atime;
+    double mtime;
+    double ctime;
+    int nlink;
+    int blocks;
+} full_attributes_t;
+
+/* Server file entry */
+typedef struct {
+    char path[MAX_PATH_LEN];
+    full_attributes_t attrs;
+    bool in_use;
+} server_file_t;
+
+/* Cached attributes entry */
+typedef struct {
+    char path[MAX_PATH_LEN];
+    full_attributes_t attrs;
+    bool fetched_groups[NUM_ATTR_GROUPS];  /* Which groups have been fetched */
+    double expires_at;
+    bool in_use;
+} cached_attrs_t;
+
+/* Lazy attribute manager */
+typedef struct {
+    double server_latency_ms;
+    double cache_timeout_sec;
+    int attr_fetch_count;
+    int file_count;
+    server_file_t server_files[MAX_FILES];
+    cached_attrs_t cache[MAX_FILES];
+} lazy_attr_manager_t;
+
+/* Helper function to get current time as double */
+static inline double get_current_time(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+/* Apply server latency */
+static inline void apply_latency(double ms) {
+    usleep((useconds_t)(ms * 1000));
+}
+
+/**
+ * Provided API: Find a server file by path.
+ * @param mgr Pointer to the lazy attribute manager
+ * @param path File path to look up
+ * @return Index into server_files array if found, -1 if not found
+ */
+static int find_server_file(lazy_attr_manager_t *mgr, const char *path);
+
+/**
+ * Provided API: Fetch attributes from server for a specific group.
+ * This function incurs network latency and increments attr_fetch_count.
+ * @param mgr Pointer to the lazy attribute manager
+ * @param path File path to fetch attributes for
+ * @param group Attribute group to fetch (ATTR_GROUP_SIZE, ATTR_GROUP_MODE, etc.)
+ * @return Pointer to full_attributes_t from server, or NULL if file not found
+ */
+static full_attributes_t* fetch_attr_group(lazy_attr_manager_t *mgr, const char *path, int group);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

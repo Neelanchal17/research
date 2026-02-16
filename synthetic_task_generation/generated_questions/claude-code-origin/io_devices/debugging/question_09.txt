@@ -1,0 +1,267 @@
+# Debugging Question 9: Device Removal Without Cleanup
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** I/O Devices, Resource Management, Hot-Plug
+**Language:** C
+
+**Context:**
+This device removal code has multiple bugs: it frees resources while I/O may still
+be pending and while interrupts are still enabled, leading to use-after-free bugs,
+crashes, and potential DMA corruption.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdlib.h>
+  3
+  4  #define CONTROL_REG    0x00
+  5  #define INT_ENABLE_REG 0x04
+  6  #define STOP           0x00
+  7
+  8  struct device {
+  9      volatile uint32_t *regs;
+ 10      void **buffers;
+ 11      int num_buffers;
+ 12      int irq;
+ 13  };
+ 14
+ 15  void unregister_device(struct device *dev);
+ 16  void dma_free(void *buffer);
+ 17  void write_reg(struct device *dev, int offset, uint32_t val);
+ 18  void unregister_irq_handler(int irq);
+ 19
+ 20  int device_remove(struct device *dev) {
+ 21      /* Unregister from system */
+ 22      unregister_device(dev);
+ 23
+ 24      /* BUG: Pending I/Os not cancelled */
+ 25
+ 26      /* Free DMA buffers - but DMAs may still be in progress! */
+ 27      for (int i = 0; i < dev->num_buffers; i++) {
+ 28          dma_free(dev->buffers[i]);
+ 29      }
+ 30
+ 31      /* BUG: Interrupts still enabled, handler still registered */
+ 32
+ 33      /* Free device structure */
+ 34      free(dev);
+ 35
+ 36      return 0;
+ 37  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 22-29 and 31-34 (multiple issues: unregistering device
+before stopping it, freeing DMA buffers while DMAs may be active, not disabling
+interrupts before freeing device, not unregistering IRQ handler; essentially the
+entire function needs reordering and additional cleanup steps)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 20  int device_remove(struct device *dev) {
+ 21      /* 1. Stop device from accepting new work */
+ 22      write_reg(dev, CONTROL_REG, STOP);
+ 23
+ 24      /* 2. Disable interrupts and unregister handler */
+ 25      write_reg(dev, INT_ENABLE_REG, 0);
+ 26      unregister_irq_handler(dev->irq);
+ 27
+ 28      /* 3. Free DMA buffers (now safe - device stopped) */
+ 29      for (int i = 0; i < dev->num_buffers; i++) {
+ 30          dma_free(dev->buffers[i]);
+ 31      }
+ 32
+ 33      /* 4. Unregister from system */
+ 34      unregister_device(dev);
+ 35
+ 36      /* 5. Free device structure */
+ 37      free(dev);
+ 38
+ 39      return 0;
+ 40  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CONTROL_REG    0x00
+#define INT_ENABLE_REG 0x04
+#define STOP           0x00
+
+struct device {
+    volatile uint32_t *regs;
+    void **buffers;
+    int num_buffers;
+    int irq;
+};
+
+/* Track operation order */
+#define OP_STOP        1
+#define OP_DISABLE_INT 2
+#define OP_UNREG_IRQ   3
+#define OP_DMA_FREE    4
+#define OP_UNREG_DEV   5
+#define OP_FREE_DEV    6
+
+static int operations[20];
+static int op_count = 0;
+static uint32_t fake_regs[4];
+static int dma_free_count = 0;
+
+void write_reg(struct device *dev, int offset, uint32_t val) {
+    if (offset == CONTROL_REG && val == STOP) {
+        operations[op_count++] = OP_STOP;
+    } else if (offset == INT_ENABLE_REG && val == 0) {
+        operations[op_count++] = OP_DISABLE_INT;
+    }
+}
+
+void unregister_irq_handler(int irq) {
+    operations[op_count++] = OP_UNREG_IRQ;
+}
+
+void dma_free(void *buffer) {
+    operations[op_count++] = OP_DMA_FREE;
+    dma_free_count++;
+}
+
+void unregister_device(struct device *dev) {
+    operations[op_count++] = OP_UNREG_DEV;
+}
+
+/* Override free to track it */
+void test_free(void *ptr) {
+    operations[op_count++] = OP_FREE_DEV;
+}
+
+#define free(x) test_free(x)
+
+void reset_test(void) {
+    memset(operations, 0, sizeof(operations));
+    memset(fake_regs, 0, sizeof(fake_regs));
+    op_count = 0;
+    dma_free_count = 0;
+}
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+/* Find position of operation */
+int find_op(int op) {
+    for (int i = 0; i < op_count; i++) {
+        if (operations[i] == op) return i;
+    }
+    return -1;
+}
+
+/* Find first position of operation */
+int find_first_op(int op) {
+    return find_op(op);
+}
+
+int main() {
+    int passed = 0;
+
+    /* Setup test device */
+    void *bufs[3] = {(void*)1, (void*)2, (void*)3};
+    struct device test_dev = {fake_regs, bufs, 3, 5};
+
+    /* Test 1: Device stopped before DMA free */
+    reset_test();
+    device_remove(&test_dev);
+    int stop_pos = find_op(OP_STOP);
+    int dma_pos = find_first_op(OP_DMA_FREE);
+    if (stop_pos >= 0 && dma_pos >= 0 && stop_pos < dma_pos) {
+        printf("Test 1 (stop before dma_free): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (stop before dma_free): FAIL (stop=%d, dma=%d)\n",
+               stop_pos, dma_pos);
+    }
+
+    /* Test 2: Interrupts disabled before device freed */
+    reset_test();
+    device_remove(&test_dev);
+    int disable_pos = find_op(OP_DISABLE_INT);
+    int free_pos = find_op(OP_FREE_DEV);
+    if (disable_pos >= 0 && free_pos >= 0 && disable_pos < free_pos) {
+        printf("Test 2 (disable_int before free): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (disable_int before free): FAIL (disable=%d, free=%d)\n",
+               disable_pos, free_pos);
+    }
+
+    /* Test 3: IRQ handler unregistered */
+    reset_test();
+    device_remove(&test_dev);
+    int unreg_irq_pos = find_op(OP_UNREG_IRQ);
+    if (unreg_irq_pos >= 0 && unreg_irq_pos < find_op(OP_FREE_DEV)) {
+        printf("Test 3 (unreg_irq): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (unreg_irq): FAIL (pos=%d)\n", unreg_irq_pos);
+    }
+
+    /* Test 4: All DMA buffers freed */
+    reset_test();
+    device_remove(&test_dev);
+    if (dma_free_count == 3) {
+        printf("Test 4 (all dma freed): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (all dma freed): FAIL (count=%d)\n", dma_free_count);
+    }
+
+    /* Test 5: Device structure freed last */
+    reset_test();
+    device_remove(&test_dev);
+    free_pos = find_op(OP_FREE_DEV);
+    if (free_pos == op_count - 1) {
+        printf("Test 5 (free last): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (free last): FAIL (free_pos=%d, op_count=%d)\n",
+               free_pos, op_count);
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed == 5 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+
+    # Check line identification (30%)
+    if any(x in line_answer for x in ["22", "24", "27", "28", "31", "34"]):
+        score += 0.3
+
+    # Compile and run (70%)
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2  # Compilation bonus
+        score += 0.5 * (result.passed / result.total)
+
+    return {
+        "score": score,
+        "line_correct": any(x in line_answer for x in ["22", "24", "27", "28", "31", "34"]),
+        "compiled": result.success,
+        "tests_passed": result.passed,
+        "tests_total": result.total
+    }
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

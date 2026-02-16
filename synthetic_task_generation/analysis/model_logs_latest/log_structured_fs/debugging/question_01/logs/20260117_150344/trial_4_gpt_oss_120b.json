@@ -1,0 +1,22 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T16:11:31.462540",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "log_structured_fs/debugging/question_01",
+  "input_tokens": 1220,
+  "output_tokens": 1042,
+  "total_tokens": 2262,
+  "prompt_length": 4327,
+  "llm_response": {
+    "answer": "B",
+    "code": "/*\n * Log\u2011Structured File System (LFS) inode management implementation.\n *\n * The original buggy code wrote inode data into the segment buffer but never\n * updated the inode\u2011to\u2011disk\u2011address mapping (imap).  As a result, subsequent\n * look\u2011ups always returned -1, which manifested as \"file not found\" errors.\n *\n * The fix consists of three parts:\n *   1. Initialise the mapping table (imap) to the sentinel value -1.\n *   2. After a successful write, store the calculated disk address into\n *      imap[inode_num].\n *   3. Perform proper bounds checking for inode numbers and remaining segment\n *      space.\n */\n\n#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\n#include <errno.h>\n\n#define MAX_INODES 256\n#define SEGMENT_SIZE 4096\n\nstruct lfs {\n    int32_t imap[MAX_INODES];      /* inode number -> disk address */\n    uint8_t segment_buffer[SEGMENT_SIZE];\n    size_t segment_offset;         /* next free byte in segment_buffer */\n};\n\n/* Initialise the LFS structure to an empty state */\nvoid lfs_init(struct lfs *fs)\n{\n    size_t i;\n\n    if (!fs)\n        return;                     /* defensive: ignore NULL pointer */\n\n    for (i = 0; i < MAX_INODES; ++i)\n        fs->imap[i] = -1;           /* -1 denotes \"not present\" */\n\n    fs->segment_offset = 0;\n    /* Zeroing the buffer is not strictly required for correctness, but it\n       makes debugging easier and matches typical kernel behaviour. */\n    memset(fs->segment_buffer, 0, sizeof(fs->segment_buffer));\n}\n\n/* Write an inode into the current segment and update the imap */\nint32_t lfs_write_inode(struct lfs *fs, int inode_num,\n                        const uint8_t *data, size_t len)\n{\n    int32_t disk_addr;\n\n    /* Validate parameters */\n    if (!fs || !data)\n        return -1;\n    if (inode_num < 0 || inode_num >= (int)MAX_INODES)\n        return -1;\n    if (len == 0 || len > SEGMENT_SIZE)\n        return -1;\n    if (fs->segment_offset + len > SEGMENT_SIZE)\n        return -1;                  /* not enough space in the segment */\n\n    /* The address within the segment is simply the current offset */\n    disk_addr = (int32_t)fs->segment_offset;\n\n    memcpy(fs->segment_buffer + fs->segment_offset, data, len);\n    fs->segment_offset += len;\n\n    /* Update the mapping table so future look\u2011ups succeed */\n    fs->imap[inode_num] = disk_addr;\n\n    return disk_addr;\n}\n\n/* Look up the disk address of an inode */\nint32_t lfs_lookup_inode(struct lfs *fs, int inode_num)\n{\n    if (!fs)\n        return -1;\n    if (inode_num < 0 || inode_num >= (int)MAX_INODES)\n        return -1;\n\n    return fs->imap[inode_num];\n}\n"
+  },
+  "score": 0.3,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.3
+  },
+  "error": null,
+  "error_traceback": null
+}

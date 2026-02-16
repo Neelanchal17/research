@@ -1,0 +1,43 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-16T04:19:38.021791",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "data_integrity/performance_optimizations/question_02",
+  "input_tokens": 785,
+  "output_tokens": 6212,
+  "total_tokens": 6997,
+  "prompt_length": 3098,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <time.h>\n\n/* Work item structure (simplified for this implementation) */\nstruct scrub_work {\n    struct btrfs_device *device;\n    void (*work_func)(struct scrub_work *work);\n};\n\n/* Device structure (simplified) */\nstruct btrfs_device {\n    char *name;\n    u64 errors;\n    unsigned long last_error_jiffies;\n    struct list_head list;\n};\n\n/* Global scrub context */\nstruct parallel_scrub_ctx {\n    struct btrfs_fs_info *fs_info;\n    struct workqueue_struct *scrub_wq;\n    atomic_t active_workers;\n    int max_parallel;\n    struct list_head disk_list;\n    spinlock_t lock;\n    int device_count;\n    struct btrfs_device *device_errors[MAX_DEVICES];\n};\n\n/* Comparison function for sorting by error count */\nstatic int compare_error_count(const void *a, const void *b)\n{\n    const struct btrfs_device *dev_a = *(const struct btrfs_device **)a;\n    const struct btrfs_device *dev_b = *(const struct btrfs_device **)b;\n    \n    /* Higher error count first */\n    if (dev_b->errors > dev_a->errors) return 1;\n    if (dev_b->errors < dev_a->errors) return -1;\n    \n    /* More recent errors first */\n    if (dev_b->last_error_jiffies > dev_a->last_error_jiffies) return 1;\n    if (dev_b->last_error_jiffies < dev_a->last_error_jiffies) return -1;\n    \n    return 0;\n}\n\n/* Priority queue for error-prone disks */\nvoid prioritize_disks(struct parallel_scrub_ctx *ctx)\n{\n    struct btrfs_device *dev;\n    int i = 0;\n    \n    /* Collect devices into array */\n    list_for_each_entry(dev, &ctx->disk_list, list) {\n        if (i < MAX_DEVICES) {\n            ctx->device_errors[i++] = dev;\n        }\n    }\n    ctx->device_count = i;\n    \n    /* Sort by error_count descending */\n    if (i > 1) {\n        qsort(ctx->device_errors, i, sizeof(struct btrfs_device *), compare_error_count);\n    }\n}\n\n/* Throttling based on time of day */\nint get_current_parallelism(struct parallel_scrub_ctx *ctx)\n{\n    time_t current_time;\n    struct tm *local_time;\n    int hour;\n    \n    /* Get current time */\n    current_time = time(NULL);\n    local_time = localtime(&current_time);\n    hour = local_time->tm_hour;\n    \n    /* Reduce parallelism during business hours (8-18) */\n    if (hour >= 8 && hour < 18) {\n        /* At least 1 worker even during business hours */\n        int reduced = ctx->max_parallel / 2;\n        return reduced > 0 ? reduced : 1;\n    }\n    \n    /* Full parallelism during off-hours */\n    return ctx->max_parallel;\n}\n\n/* Worker function for scrubbing a single device */\nstatic void scrub_device_worker(struct scrub_work *work)\n{\n    /* Simulated device scrubbing */\n    if (work && work->device) {\n        printf(\"Scrubbing device: %s\\n\", work->device->name);\n        /* Actual scrub implementation would go here */\n        /* btrfs_scrub_device(work->device); */\n    }\n    \n    /* Clean up */\n    if (work) {\n        free(work);\n    }\n}\n\n/* Schedule scrubbing work for devices */\nint schedule_parallel_scrubbing(struct parallel_scrub_ctx *ctx)\n{\n    int parallelism;\n    int scheduled = 0;\n    int i;\n    \n    if (!ctx || ctx->device_count == 0) {\n        return -EINVAL;\n    }\n    \n    /* Get current allowed parallelism */\n    parallelism = get_current_parallelism(ctx);\n    \n    /* Limit to available devices */\n    if (parallelism > ctx->device_count) {\n        parallelism = ctx->device_count;\n    }\n    \n    /* Schedule work for highest priority devices */\n    for (i = 0; i < parallelism; i++) {\n        struct scrub_work *work;\n        \n        work = malloc(sizeof(struct scrub_work));\n        if (!work) {\n            /* Continue with what we could allocate */\n            break;\n        }\n        \n        work->device = ctx->device_errors[i];\n        work->work_func = scrub_device_worker;\n        \n        /* In real kernel code: queue_work(ctx->scrub_wq, (struct work_struct *)work); */\n        /* For simulation, execute directly */\n        if (work->work_func) {\n            work->work_func(work);\n            scheduled++;\n        }\n    }\n    \n    return scheduled;\n}\n\n/* Initialize parallel scrub context */\nstruct parallel_scrub_ctx *init_parallel_scrub(int max_parallel)\n{\n    struct parallel_scrub_ctx *ctx;\n    \n    if (max_parallel <= 0) {\n        return NULL;\n    }\n    \n    ctx = malloc(sizeof(struct parallel_scrub_ctx));\n    if (!ctx) {\n        return NULL;\n    }\n    \n    memset(ctx, 0, sizeof(struct parallel_scrub_ctx));\n    ctx->max_parallel = max_parallel;\n    INIT_LIST_HEAD(&ctx->disk_list);\n    \n    /* In real kernel: spin_lock_init(&ctx->lock); */\n    /* In real kernel: atomic_set(&ctx->active_workers, 0); */\n    \n    return ctx;\n}\n\n/* Calculate expected scrub time */\ndouble calculate_scrub_time(struct parallel_scrub_ctx *ctx)\n{\n    double base_time = 168.0; /* hours */\n    double avg_parallelism;\n    \n    if (!ctx || ctx->max_parallel <= 0) {\n        return base_time;\n    }\n    \n    /* Average parallelism considering 10h at half speed, 14h at full speed */\n    avg_parallelism = (10.0 * (ctx->max_parallel / 2.0) + 14.0 * ctx->max_parallel) / 24.0;\n    \n    /* Time is inversely proportional to parallelism */\n    return base_time / avg_parallelism;\n}\n\n/* Main parallel scrub execution */\nint execute_parallel_scrub(struct parallel_scrub_ctx *ctx)\n{\n    int result;\n    \n    if (!ctx) {\n        return -EINVAL;\n    }\n    \n    /* Prioritize disks based on error history */\n    prioritize_disks(ctx);\n    \n    /* Schedule parallel scrubbing */\n    result = schedule_parallel_scrubbing(ctx);\n    \n    if (result > 0) {\n        printf(\"Scheduled %d parallel scrub operations\\n\", result);\n        \n        /* Calculate and display expected improvement */\n        double new_time = calculate_scrub_time(ctx);\n        printf(\"Expected scrub time: %.1f hours (%.1f days)\\n\", \n               new_time, new_time / 24.0);\n        printf(\"Improvement: %.1fx faster\\n\", 168.0 / new_time);\n    }\n    \n    return result;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "parallelization_covered": true,
+    "throttling_covered": true,
+    "calculation_covered": true,
+    "parallelization_keywords_found": [
+      "parallel",
+      "max_parallel",
+      "worker"
+    ],
+    "throttling_keywords_found": [
+      "throttl",
+      "limit",
+      "reduce",
+      "half",
+      "business hours",
+      "schedule"
+    ],
+    "calculation_keywords_found": [
+      "faster",
+      "168",
+      "priorit",
+      "error"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,83 @@
+# New Feature Development Question 12: Inline Data for Small Files
+**Type:** DESIGN_OPTIMIZATION
+**Difficulty:** Hard
+**Topics:** Fast File System, Feature Development, Inline Data for Small Files
+
+**Problem Statement:**
+Design an inline data feature for FFS that stores small file contents directly within the inode structure, eliminating the need for separate data block allocation.
+
+**Requirements:**
+1. Store file data within unused inode space (typically block pointers)
+2. Automatic promotion to regular blocks when file grows
+3. Support both regular files and symbolic links
+4. Transparent to applications - standard read/write operations work unchanged
+5. Handle edge cases: truncation, appending, seeking
+
+**Expected Design:**
+```python
+class InlineDataManager:
+    MAX_INLINE_SIZE_32 = 60   # 12 direct + 3 indirect pointers on 32-bit
+    MAX_INLINE_SIZE_64 = 120  # 15 pointers * 8 bytes on 64-bit
+
+    def __init__(self, filesystem, arch_bits=64):
+        self.fs = filesystem
+        self.max_inline = self.MAX_INLINE_SIZE_64 if arch_bits == 64 else self.MAX_INLINE_SIZE_32
+
+    def is_inline_candidate(self, inode):
+        return self.fs.get_file_size(inode) <= self.max_inline
+
+    def create_inline_file(self, parent_dir, filename, initial_data=None):
+        inode = self.fs.allocate_inode()
+        if initial_data and len(initial_data) <= self.max_inline:
+            self._set_inline_data(inode, initial_data)
+            self.fs.set_inode_flags(inode, INODE_FLAG_INLINE)
+        else:
+            self.fs.create_regular_file(inode)
+            if initial_data:
+                self.fs.write_file(inode, 0, initial_data)
+        self.fs.add_directory_entry(parent_dir, filename, inode)
+        return inode
+
+    def read_file(self, inode, offset, length):
+        inode_obj = self.fs.get_inode(inode)
+        if inode_obj.flags & INODE_FLAG_INLINE:
+            data = self._get_inline_data(inode)
+            return data[offset:offset+length]
+        return self.fs.read_file_regular(inode, offset, length)
+
+    def write_file(self, inode, offset, data):
+        inode_obj = self.fs.get_inode(inode)
+        if inode_obj.flags & INODE_FLAG_INLINE:
+            current_data = self._get_inline_data(inode)
+            new_size = max(len(current_data), offset + len(data))
+            if new_size <= self.max_inline:
+                new_data = bytearray(current_data)
+                new_data[offset:offset+len(data)] = data
+                self._set_inline_data(inode, bytes(new_data))
+                return len(data)
+            else:
+                self._promote_to_regular(inode, current_data)
+        return self.fs.write_file_regular(inode, offset, data)
+
+    def _promote_to_regular(self, inode, inline_data):
+        blocks_needed = (len(inline_data) + self.fs.block_size - 1) // self.fs.block_size
+        blocks = self.fs.allocate_blocks(inode, blocks_needed)
+        for i, block in enumerate(blocks):
+            start = i * self.fs.block_size
+            self.fs.write_block(block, inline_data[start:start+self.fs.block_size])
+        inode_obj = self.fs.get_inode(inode)
+        inode_obj.flags &= ~INODE_FLAG_INLINE
+        self.fs.write_inode(inode, inode_obj)
+```
+
+**Evaluation Script:**
+```python
+def evaluate(response: str) -> dict:
+    concepts = ["inline", "inode", "block pointer", "small file", "promotion", "demotion", "truncate", "threshold"]
+    response_lower = response.lower()
+    score = sum(1 for c in concepts if c in response_lower) / len(concepts)
+    return {"score": score}
+```
+
+**Answer Derivation:**
+Inline data stores small files within the inode, reusing block pointer space. Automatic promotion occurs when files grow. Truncation can optionally demote files back to inline storage.

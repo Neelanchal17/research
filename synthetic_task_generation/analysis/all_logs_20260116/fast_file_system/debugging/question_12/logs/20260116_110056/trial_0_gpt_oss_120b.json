@@ -1,0 +1,27 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-16T12:04:51.823618",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "fast_file_system/debugging/question_12",
+  "input_tokens": 1108,
+  "output_tokens": 2289,
+  "total_tokens": 3397,
+  "prompt_length": 3976,
+  "llm_response": {
+    "answer": "The bug is caused by an incorrect calculation of the backup superblock location \u2013 the code multiplies the group number by EXT2_SUPERBLOCK_SIZE (the size of a superblock) instead of the number of blocks per group. This mis\u2011calculates the offset (line 13).",
+    "code": "/*\n * Quota manager implementation\n *\n * The test harness provides the following definitions:\n *   - typedefs for u8, u16, u32, u64, etc.\n *   - struct quota { uid, bytes_used, bytes_limit, inodes_used, inodes_limit };\n *   - struct quota_manager { struct quota *quotas; int count; int capacity; };\n *\n * The functions to implement are:\n *   int quota_charge(struct quota_manager *mgr, uint64_t uid, uint64_t bytes, uint32_t inodes);\n *   int quota_set(struct quota_manager *mgr, uint64_t uid, uint64_t bytes_limit, uint32_t inodes_limit);\n *   int quota_check(struct quota_manager *mgr, uint64_t uid, uint64_t bytes, uint32_t inodes);\n *   struct quota* quota_get(struct quota_manager *mgr, uint64_t uid);\n *\n * The semantics are:\n *   * A limit value of 0 means \"no limit\" (unlimited).\n *   * quota_set creates a new quota entry if it does not exist, otherwise it updates the limits.\n *   * quota_charge adds the requested usage to the quota after ensuring the limits are not\n *     exceeded.  If the quota would be exceeded, the function returns -EDQUOT.\n *   * quota_check simply verifies whether adding the requested usage would stay within the\n *     limits; it does not modify any state.\n *   * quota_get returns a pointer to the matching quota entry or NULL if none exists.\n */\n\n#include <errno.h>\n#include <stdlib.h>\n#include <string.h>\n\n/* Forward declaration of helper used internally */\nstatic int quota_ensure_capacity(struct quota_manager *mgr);\n\nstruct quota* quota_get(struct quota_manager *mgr, uint64_t uid)\n{\n    if (!mgr)\n        return NULL;\n    for (int i = 0; i < mgr->count; ++i) {\n        if (mgr->quotas[i].uid == uid)\n            return &mgr->quotas[i];\n    }\n    return NULL;\n}\n\nint quota_set(struct quota_manager *mgr, uint64_t uid, uint64_t bytes_limit, uint32_t inodes_limit)\n{\n    if (!mgr)\n        return -EINVAL;\n\n    struct quota *q = quota_get(mgr, uid);\n    if (q) {\n        q->bytes_limit = bytes_limit;\n        q->inodes_limit = inodes_limit;\n        return 0;\n    }\n\n    /* Need a new entry */\n    int rc = quota_ensure_capacity(mgr);\n    if (rc)\n        return rc; /* propagate allocation error */\n\n    q = &mgr->quotas[mgr->count];\n    q->uid = uid;\n    q->bytes_used = 0;\n    q->inodes_used = 0;\n    q->bytes_limit = bytes_limit;\n    q->inodes_limit = inodes_limit;\n    mgr->count++;\n    return 0;\n}\n\nint quota_check(struct quota_manager *mgr, uint64_t uid, uint64_t bytes, uint32_t inodes)\n{\n    if (!mgr)\n        return -EINVAL;\n\n    struct quota *q = quota_get(mgr, uid);\n    if (!q)\n        return 0; /* No quota configured \u2013 treat as unlimited */\n\n    /* Check for overflow before adding */\n    if (bytes && q->bytes_used > UINT64_MAX - bytes)\n        return -EDQUOT;\n    if (inodes && q->inodes_used > UINT32_MAX - inodes)\n        return -EDQUOT;\n\n    if (q->bytes_limit && (q->bytes_used + bytes > q->bytes_limit))\n        return -EDQUOT;\n\n    if (q->inodes_limit && (q->inodes_used + inodes > q->inodes_limit))\n        return -EDQUOT;\n\n    return 0; /* OK */\n}\n\nint quota_charge(struct quota_manager *mgr, uint64_t uid, uint64_t bytes, uint32_t inodes)\n{\n    if (!mgr)\n        return -EINVAL;\n\n    int rc = quota_check(mgr, uid, bytes, inodes);\n    if (rc)\n        return rc; /* quota would be exceeded */\n\n    struct quota *q = quota_get(mgr, uid);\n    if (!q) {\n        /* No existing quota \u2013 create a dummy unlimited entry so usage is tracked */\n        rc = quota_set(mgr, uid, 0, 0);\n        if (rc)\n            return rc;\n        q = quota_get(mgr, uid);\n        if (!q)\n            return -ENOMEM; /* should not happen */\n    }\n\n    /* Safe to add \u2013 overflow already checked in quota_check */\n    q->bytes_used += bytes;\n    q->inodes_used += inodes;\n    return 0;\n}\n\n/* Helper that guarantees there is room for at least one more quota entry */\nstatic int quota_ensure_capacity(struct quota_manager *mgr)\n{\n    if (mgr->capacity == 0) {\n        mgr->capacity = 4;\n        mgr->quotas = malloc(mgr->capacity * sizeof(struct quota));\n        if (!mgr->quotas)\n            return -ENOMEM;\n        return 0;\n    }\n\n    if (mgr->count < mgr->capacity)\n        return 0; /* already enough space */\n\n    /* Need to grow */\n    size_t new_cap = mgr->capacity * 2;\n    struct quota *new_buf = realloc(mgr->quotas, new_cap * sizeof(struct quota));\n    if (!new_buf)\n        return -ENOMEM;\n    mgr->quotas = new_buf;\n    mgr->capacity = (int)new_cap;\n    return 0;\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "mcq_correct": false,
+    "code_compiled": true,
+    "tests_passed": 4,
+    "tests_total": 4,
+    "output": "Test 1 (set): PASS\nTest 2 (within): PASS\nTest 3 (charge): PASS\nTest 4 (exceed): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,23 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T03:05:03.188089",
+  "model": "qwen3-coder-480b",
+  "question_path": "io_devices/performance_optimizations/question_12",
+  "input_tokens": 964,
+  "output_tokens": 804,
+  "llm_response": {
+    "code": "#include <stdatomic.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n#include <errno.h>\n\nvoid lfq_init(struct lockfree_queue *q, int n, struct completion_entry *buffer) {\n    q->size = n;\n    q->mask = n - 1;\n    q->buffer = buffer;\n    atomic_init(&q->head, 0);\n    atomic_init(&q->tail, 0);\n    atomic_init(&q->contention_count, 0);\n    atomic_init(&q->push_count, 0);\n    atomic_init(&q->pop_count, 0);\n}\n\nbool lfq_push(struct lockfree_queue *q, struct completion_entry *entry) {\n    int tail, next_tail;\n    do {\n        tail = atomic_load(&q->tail);\n        next_tail = (tail + 1) & q->mask;\n        if (next_tail == atomic_load(&q->head)) {\n            return false; // Queue is full\n        }\n    } while (!atomic_compare_exchange_weak(&q->tail, &tail, next_tail));\n    \n    // Copy entry to buffer\n    memcpy(&q->buffer[tail], entry, sizeof(struct completion_entry));\n    \n    // Ensure the entry is written before incrementing push_count\n    atomic_thread_fence(memory_order_release);\n    \n    // Increment push count\n    atomic_fetch_add(&q->push_count, 1);\n    \n    return true;\n}\n\nbool lfq_pop(struct lockfree_queue *q, struct completion_entry *e) {\n    int head, next_head;\n    do {\n        head = atomic_load(&q->head);\n        if (head == atomic_load(&q->tail)) {\n            return false; // Queue is empty\n        }\n        next_head = (head + 1) & q->mask;\n    } while (!atomic_compare_exchange_weak(&q->head, &head, next_head));\n    \n    // Ensure we read the entry after moving head\n    atomic_thread_fence(memory_order_acquire);\n    \n    // Copy entry from buffer\n    memcpy(e, &q->buffer[head], sizeof(struct completion_entry));\n    \n    // Increment pop count\n    atomic_fetch_add(&q->pop_count, 1);\n    \n    return true;\n}\n\nint lfq_batch_pop(struct lockfree_queue *q, struct completion_entry *entries, int n) {\n    int head = atomic_load(&q->head);\n    int tail = atomic_load(&q->tail);\n    int count = 0;\n    \n    while (count < n && head != tail) {\n        // Ensure we read the entry after moving head\n        atomic_thread_fence(memory_order_acquire);\n        \n        // Copy entry from buffer\n        memcpy(&entries[count], &q->buffer[head], sizeof(struct completion_entry));\n        \n        head = (head + 1) & q->mask;\n        count++;\n    }\n    \n    if (count > 0) {\n        atomic_store(&q->head, head);\n        atomic_fetch_add(&q->pop_count, count);\n    }\n    \n    return count;\n}\n\nbool lfq_is_empty(struct lockfree_queue *q) {\n    return atomic_load(&q->head) == atomic_load(&q->tail);\n}\n\nuint64_t lfq_get_contention_count(struct lockfree_queue *q) {\n    return atomic_load(&q->contention_count);\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1 (FIFO order): PASS\nTest 2 (full queue, pushed=15, popped=15): PASS\nTest 3 (batch pop 30): PASS\nTest 4 (is_empty): PASS\nTest 5 (contention tracking, count=0): PASS\nScore: 5/5\n"
+  },
+  "error": null,
+  "prompt_length": 3743,
+  "total_tokens": 1768
+}

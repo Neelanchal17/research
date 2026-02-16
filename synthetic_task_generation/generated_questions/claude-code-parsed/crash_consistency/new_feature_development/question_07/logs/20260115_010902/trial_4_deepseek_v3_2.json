@@ -1,0 +1,25 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-15T13:38:50.206374",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "crash_consistency/new_feature_development/question_07",
+  "input_tokens": 856,
+  "output_tokens": 5237,
+  "total_tokens": 6093,
+  "prompt_length": 3286,
+  "llm_response": {
+    "code": "void abm_init(AtomicBlockMgr *abm) {\n    memset(abm, 0, sizeof(AtomicBlockMgr));\n    abm->next_group_id = 0;\n    abm->group_count = 0;\n}\n\nint abm_begin_group(AtomicBlockMgr *abm) {\n    if (abm->group_count >= MAX_GROUPS) {\n        return -1;\n    }\n    int g = abm->next_group_id % MAX_GROUPS;\n    abm->next_group_id++;\n    BlockGroup *grp = &abm->groups[g];\n    grp->block_count = 0;\n    grp->committed = false;\n    grp->applied = false;\n    grp->checksum = 0;\n    if (g >= abm->group_count) {\n        abm->group_count = g + 1;\n    }\n    return g;\n}\n\nbool abm_add_block(AtomicBlockMgr *abm, int g, int n, const uint8_t *data) {\n    if (g < 0 || g >= abm->group_count) {\n        return false;\n    }\n    BlockGroup *grp = &abm->groups[g];\n    if (grp->committed) {\n        return false;\n    }\n    if (grp->block_count >= MAX_GROUP_SIZE) {\n        return false;\n    }\n    if (n < 0 || n >= 1024) {\n        return false;\n    }\n    grp->block_ids[grp->block_count] = n;\n    memcpy(grp->data[grp->block_count], data, BLOCK_SIZE);\n    grp->block_count++;\n    return true;\n}\n\nbool abm_commit_group(AtomicBlockMgr *abm, int g) {\n    if (g < 0 || g >= abm->group_count) {\n        return false;\n    }\n    BlockGroup *grp = &abm->groups[g];\n    if (grp->committed) {\n        return false;\n    }\n    if (grp->block_count == 0) {\n        return false;\n    }\n    uint32_t csum = 0;\n    for (int i = 0; i < grp->block_count; i++) {\n        csum ^= grp->block_ids[i];\n        for (int j = 0; j < BLOCK_SIZE; j++) {\n            csum ^= (uint32_t)grp->data[i][j] << ((j % 4) * 8);\n        }\n    }\n    grp->checksum = csum;\n    grp->committed = true;\n    return true;\n}\n\nbool abm_apply_group(AtomicBlockMgr *abm, int g) {\n    if (g < 0 || g >= abm->group_count) {\n        return false;\n    }\n    BlockGroup *grp = &abm->groups[g];\n    if (!grp->committed || grp->applied) {\n        return false;\n    }\n    uint32_t csum = 0;\n    for (int i = 0; i < grp->block_count; i++) {\n        csum ^= grp->block_ids[i];\n        for (int j = 0; j < BLOCK_SIZE; j++) {\n            csum ^= (uint32_t)grp->data[i][j] << ((j % 4) * 8);\n        }\n    }\n    if (csum != grp->checksum) {\n        return false;\n    }\n    for (int i = 0; i < grp->block_count; i++) {\n        int block_id = grp->block_ids[i];\n        memcpy(abm->disk[block_id], grp->data[i], BLOCK_SIZE);\n    }\n    grp->applied = true;\n    return true;\n}\n\nint abm_recover(AtomicBlockMgr *abm) {\n    int recovered = 0;\n    for (int i = 0; i < abm->group_count; i++) {\n        BlockGroup *grp = &abm->groups[i];\n        if (grp->committed && !grp->applied) {\n            uint32_t csum = 0;\n            for (int j = 0; j < grp->block_count; j++) {\n                csum ^= grp->block_ids[j];\n                for (int k = 0; k < BLOCK_SIZE; k++) {\n                    csum ^= (uint32_t)grp->data[j][k] << ((k % 4) * 8);\n                }\n            }\n            if (csum == grp->checksum) {\n                for (int j = 0; j < grp->block_count; j++) {\n                    int block_id = grp->block_ids[j];\n                    memcpy(abm->disk[block_id], grp->data[j], BLOCK_SIZE);\n                }\n                grp->applied = true;\n                recovered++;\n            } else {\n                grp->committed = false;\n                grp->block_count = 0;\n            }\n        }\n    }\n    return recovered;\n}\n\nbool abm_read_block(AtomicBlockMgr *abm, int n, uint8_t *out_buf) {\n    if (n < 0 || n >= 1024) {\n        return false;\n    }\n    memcpy(out_buf, abm->disk[n], BLOCK_SIZE);\n    return true;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 6,
+    "total": 6,
+    "compiled": true,
+    "output": "Test 1: Initialize block manager... PASS\nTest 2: Begin and add blocks to group... PASS\nTest 3: Commit and apply group... PASS\nTest 4: Multiple blocks in group... PASS\nTest 5: Uncommitted group not visible... PASS\nTest 6: Recovery of committed groups... PASS\n\nScore: 6/6\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

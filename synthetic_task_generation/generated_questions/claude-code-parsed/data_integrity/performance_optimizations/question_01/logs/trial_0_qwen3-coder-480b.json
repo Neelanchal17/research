@@ -1,0 +1,40 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T01:16:47.659700",
+  "model": "qwen3-coder-480b",
+  "question_path": "data_integrity/performance_optimizations/question_01",
+  "input_tokens": 825,
+  "output_tokens": 1679,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n// Mock structures to represent kernel structures\nstruct crypto_shash {\n    int dummy;\n};\n\nstruct shash_desc {\n    struct crypto_shash *tfm;\n    // Other fields omitted for brevity\n};\n\n// Mock function declarations to simulate kernel crypto API\nbool crypto_has_alg(const char *name, u32 type, u32 mask);\nstruct crypto_shash *crypto_alloc_shash(const char *alg_name, u32 type, u32 mask);\nvoid crypto_free_shash(struct crypto_shash *tfm);\nint crypto_shash_digest(struct shash_desc *desc, const u8 *data, unsigned int len, u8 *out);\n\n// Constants\n#define CRYPTO_ALG_OPTIONAL_KEY 0\n#define CRYPTO_ALG_KERN_DRIVER_ONLY 0\n#define EINVAL 22\n\n// Function to integrate hardware CRC acceleration in dm-integrity\nclass DmIntegrity {\nprivate:\n    struct crypto_shash *crc_tfm;\n    \npublic:\n    DmIntegrity() : crc_tfm(NULL) {}\n    \n    int init_crc_algorithm() {\n        // Try to use hardware accelerated CRC32C first\n        if (crypto_has_alg(\"crc32c-intel\", 0, 0)) {\n            crc_tfm = crypto_alloc_shash(\"crc32c-intel\", 0, 0);\n        } \n        // Fall back to generic CRC32C if hardware version is not available\n        else if (crypto_has_alg(\"crc32c\", 0, 0)) {\n            crc_tfm = crypto_alloc_shash(\"crc32c\", 0, 0);\n        }\n        \n        // If neither is available, return error\n        if (!crc_tfm) {\n            return -EINVAL;\n        }\n        \n        return 0;\n    }\n    \n    void cleanup_crc_algorithm() {\n        if (crc_tfm) {\n            crypto_free_shash(crc_tfm);\n            crc_tfm = NULL;\n        }\n    }\n    \n    int calculate_crc(const uint8_t *data, size_t len, uint8_t *result) {\n        if (!crc_tfm || !data || !result) {\n            return -EINVAL;\n        }\n        \n        struct shash_desc desc;\n        desc.tfm = crc_tfm;\n        \n        return crypto_shash_digest(&desc, data, len, result);\n    }\n    \n    // Calculate new CPU overhead percentage\n    double calculate_cpu_overhead() {\n        // Original: 500 MB/s throughput with 10% CPU at 5 GB/s software CRC\n        // New: 500 MB/s throughput with hardware CRC at 30 GB/s\n        \n        // Calculate the percentage: (throughput / crc_speed) * 100\n        double throughput = 500.0; // MB/s\n        double crc_speed = 30000.0; // MB/s (30 GB/s)\n        \n        return (throughput / crc_speed) * 100.0;\n    }\n    \n    // Identify compatibility concerns\n    void print_compatibility_concerns() {\n        printf(\"Compatibility concerns:\\n\");\n        printf(\"1. Runtime algorithm selection via crypto API\\n\");\n        printf(\"2. CONFIG_CRYPTO_CRC32C_INTEL must be enabled in kernel config\\n\");\n        printf(\"3. CRC32C polynomial (0x1EDC6F41) differs from standard CRC32 (0xEDB88320)\\n\");\n        printf(\"4. Handle unaligned data (use crc32c_le_combine for partial blocks)\\n\");\n        printf(\"5. Need to check for SSE 4.2 support at runtime on x86 platforms\\n\");\n    }\n};\n\n// Mock implementations of kernel crypto functions\nbool crypto_has_alg(const char *name, u32 type, u32 mask) {\n    // In a real implementation, this would check if the algorithm is available\n    // For this example, we'll simulate having both algorithms available\n    if (strcmp(name, \"crc32c-intel\") == 0 || strcmp(name, \"crc32c\") == 0) {\n        return true;\n    }\n    return false;\n}\n\nstruct crypto_shash *crypto_alloc_shash(const char *alg_name, u32 type, u32 mask) {\n    // In a real implementation, this would allocate and initialize the hash transform\n    // For this example, we just return a dummy non-NULL pointer if the algorithm is supported\n    if (strcmp(alg_name, \"crc32c-intel\") == 0 || strcmp(alg_name, \"crc32c\") == 0) {\n        struct crypto_shash *tfm = (struct crypto_shash*)malloc(sizeof(struct crypto_shash));\n        if (tfm) {\n            tfm->dummy = 1;\n        }\n        return tfm;\n    }\n    return NULL;\n}\n\nvoid crypto_free_shash(struct crypto_shash *tfm) {\n    // In a real implementation, this would free the hash transform\n    if (tfm) {\n        free(tfm);\n    }\n}\n\nint crypto_shash_digest(struct shash_desc *desc, const u8 *data, unsigned int len, u8 *out) {\n    // In a real implementation, this would compute the hash digest\n    // For this example, we'll just zero out the output to simulate successful operation\n    if (!desc || !data || !out) {\n        return -EINVAL;\n    }\n    \n    // Simulate CRC calculation by filling output with dummy data\n    memset(out, 0xDE, 4); // CRC32C produces 4 bytes\n    return 0;\n}\n\n// Example usage\nint main() {\n    DmIntegrity dm_int;\n    \n    // Initialize CRC algorithm\n    int ret = dm_int.init_crc_algorithm();\n    if (ret < 0) {\n        printf(\"Failed to initialize CRC algorithm: %d\\n\", ret);\n        return ret;\n    }\n    \n    // Calculate new CPU overhead\n    double cpu_overhead = dm_int.calculate_cpu_overhead();\n    printf(\"New CPU overhead: %.2f%%\\n\", cpu_overhead);\n    \n    // Show compatibility concerns\n    dm_int.print_compatibility_concerns();\n    \n    // Example CRC calculation\n    uint8_t data[1024] = {0};\n    uint8_t result[4];\n    \n    ret = dm_int.calculate_crc(data, sizeof(data), result);\n    if (ret == 0) {\n        printf(\"CRC calculated successfully: %02X%02X%02X%02X\\n\", \n               result[0], result[1], result[2], result[3]);\n    } else {\n        printf(\"CRC calculation failed: %d\\n\", ret);\n    }\n    \n    // Cleanup\n    dm_int.cleanup_crc_algorithm();\n    \n    return 0;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "integration_covered": true,
+    "calculation_covered": true,
+    "compatibility_covered": true,
+    "integration_keywords_found": [
+      "sse 4.2",
+      "crc32",
+      "software",
+      "hardware",
+      "runtime"
+    ],
+    "calculation_keywords_found": [
+      "30 gb/s",
+      "500 mb/s",
+      "cpu overhead"
+    ],
+    "compatibility_keywords_found": [
+      "polynomial",
+      "0x1edc6f41",
+      "crc32c",
+      "compatibility"
+    ]
+  },
+  "error": null,
+  "prompt_length": 2792,
+  "total_tokens": 2504
+}

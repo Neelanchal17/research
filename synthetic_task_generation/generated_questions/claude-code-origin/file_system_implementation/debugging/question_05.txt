@@ -1,0 +1,152 @@
+# Debugging Question 5: Links Count Not Updated on Unlink
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** File System Implementation, Debugging, Hard Links
+**Language:** C
+
+**Context:**
+Users report that disk space is never freed when they delete files.
+
+**Buggy Code:**
+\`\`\`c
+  1  #include <stdint.h>
+  2  #include <string.h>
+  3
+  4  struct inode {
+  5      uint32_t mode;
+  6      uint32_t uid;
+  7      uint32_t size;
+  8      uint32_t nlink;
+  9      uint32_t blocks[15];
+ 10  };
+ 11
+ 12  static struct inode inodes[100];
+ 13  static int freed_inodes[100];
+ 14  static int freed_count = 0;
+ 15
+ 16  struct inode* get_inode(uint32_t num) { return &inodes[num]; }
+ 17  void write_inode(struct inode* i) { }
+ 18  void free_inode_blocks(struct inode* i) { }
+ 19  void free_inode(uint32_t num) { freed_inodes[freed_count++] = num; }
+ 20
+ 21  struct dir_entry { uint32_t inode; char name[64]; };
+ 22  static struct dir_entry dir[100];
+ 23  static int dir_size = 0;
+ 24
+ 25  struct dir_entry* lookup_entry(const char* name) {
+ 26      for (int i = 0; i < dir_size; i++)
+ 27          if (dir[i].inode && strcmp(dir[i].name, name) == 0) return &dir[i];
+ 28      return NULL;
+ 29  }
+ 30
+ 31  int fs_unlink(const char* filename) {
+ 32      struct dir_entry* entry = lookup_entry(filename);
+ 33      if (!entry) return -1;
+ 34      uint32_t target_inode_num = entry->inode;
+ 35      struct inode* target = get_inode(target_inode_num);
+ 36      entry->inode = 0;
+ 37      /* BUG: Missing nlink decrement and inode freeing */
+ 38      return 0;
+ 39  }
+\`\`\`
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 37 (missing nlink decrement and conditional inode freeing)
+
+**Question 2:** Provide the corrected code.
+
+**Expected Fix:**
+\`\`\`c
+ 36      entry->inode = 0;
+ 37      target->nlink--;
+ 38      if (target->nlink == 0) {
+ 39          free_inode_blocks(target);
+ 40          free_inode(target_inode_num);
+ 41      }
+ 42      write_inode(target);
+ 43      return 0;
+\`\`\`
+
+**Test Harness:**
+\`\`\`c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+struct inode {
+    uint32_t mode;
+    uint32_t uid;
+    uint32_t size;
+    uint32_t nlink;
+    uint32_t blocks[15];
+};
+
+static struct inode inodes[100];
+static int freed_inodes[100];
+static int freed_count = 0;
+static int blocks_freed = 0;
+
+struct inode* get_inode(uint32_t num) { return &inodes[num]; }
+void write_inode(struct inode* i) { }
+void free_inode_blocks(struct inode* i) { blocks_freed++; }
+void free_inode(uint32_t num) { freed_inodes[freed_count++] = num; }
+
+struct dir_entry { uint32_t inode; char name[64]; };
+static struct dir_entry dir[100];
+static int dir_size = 0;
+
+struct dir_entry* lookup_entry(const char* name) {
+    for (int i = 0; i < dir_size; i++)
+        if (dir[i].inode && strcmp(dir[i].name, name) == 0) return &dir[i];
+    return NULL;
+}
+
+void add_file(const char* name, uint32_t inum, uint32_t nlink) {
+    strcpy(dir[dir_size].name, name);
+    dir[dir_size].inode = inum;
+    inodes[inum].nlink = nlink;
+    dir_size++;
+}
+
+void reset_test(void) {
+    memset(inodes, 0, sizeof(inodes));
+    memset(dir, 0, sizeof(dir));
+    freed_count = 0;
+    blocks_freed = 0;
+    dir_size = 0;
+}
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    reset_test();
+    add_file("file1", 10, 2);
+    fs_unlink("file1");
+    if (inodes[10].nlink == 1) { printf("Test 1 (nlink dec): PASS\n"); passed++; }
+    else { printf("Test 1 (nlink dec): FAIL\n"); }
+    reset_test();
+    add_file("file2", 20, 1);
+    fs_unlink("file2");
+    if (freed_count == 1 && freed_inodes[0] == 20) { printf("Test 2 (freed): PASS\n"); passed++; }
+    else { printf("Test 2 (freed): FAIL\n"); }
+    reset_test();
+    add_file("file3", 30, 3);
+    fs_unlink("file3");
+    if (freed_count == 0) { printf("Test 3 (no free): PASS\n"); passed++; }
+    else { printf("Test 3 (no free): FAIL\n"); }
+    reset_test();
+    add_file("file4", 40, 1);
+    fs_unlink("file4");
+    if (lookup_entry("file4") == NULL) { printf("Test 4 (entry): PASS\n"); passed++; }
+    else { printf("Test 4 (entry): FAIL\n"); }
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+\`\`\`
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

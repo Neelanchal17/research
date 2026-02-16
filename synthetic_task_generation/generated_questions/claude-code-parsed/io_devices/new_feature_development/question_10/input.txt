@@ -1,0 +1,200 @@
+# New Feature Development Question 10: Add Asynchronous I/O Completion API
+
+## Background
+
+I/O device drivers must handle various real-world conditions including device timeouts, error recovery, and varying device response times. Modern drivers often implement features like configurable timeouts, retry mechanisms, and statistics collection for monitoring and debugging. The interaction between CPU and devices follows a canonical protocol using status, command, and data registers, with communication occurring through either polling or interrupt-driven I/O. Adding new features to drivers requires careful consideration of concurrency, error handling, and maintaining compatibility with existing functionality.
+
+## Linux Kernel Reference
+This task is modeled after Linux kernel asynchronous I/O. See:
+- `fs/aio.c` - Kernel AIO implementation
+- `include/linux/aio.h` - AIO structures and interfaces
+- `drivers/nvme/host/core.c` - NVMe async command submission
+
+## Task
+
+Implement an asynchronous I/O completion notification API. The system should
+support submitting async operations, polling for completions, waiting on
+specific requests, and callback notification.
+
+## Required Implementation
+
+```c
+#include <linux/types.h>
+#include <linux/slab.h>
+
+#define MAX_PENDING 256
+#define MAX_CALLBACKS 64
+
+#define OP_READ  0
+#define OP_WRITE 1
+
+#define STATUS_PENDING   0
+#define STATUS_COMPLETED 1
+#define STATUS_ERROR     2
+#define STATUS_CANCELLED 3
+
+typedef void (*io_callback_t)(int request_id, int status, void *data, int size);
+
+struct async_request {
+    int request_id;
+    int op;
+    u64 offset;
+    u32 size;
+    int status;
+    u8 *data;
+    io_callback_t callback;
+    bool active;
+    u64 submit_time;
+    u64 complete_time;
+};
+
+struct completion {
+    int request_id;
+    int status;
+    void *data;
+    int size;
+};
+
+struct async_io_manager {
+    struct async_request requests[MAX_PENDING];
+    int next_request_id;
+    int pending_count;
+    u64 current_time;
+};
+
+/* Initialize async I/O manager */
+void async_init(struct async_io_manager *mgr mgr);
+
+/* Submit async I/O operation.
+ * op: OP_READ or OP_WRITE
+ * offset: I/O offset
+ * size: I/O size
+ * callback: optional callback on completion (can be NULL)
+ * Returns request ID (>= 0), or -1 on error.
+ */
+int async_submit(struct async_io_manager *mgr mgr, int OP_READ, int n2, int n3, io_callback_t NULL);
+
+/* Poll for completed operations.
+ * completions: output array
+ * max_completions: size of output array
+ * timeout_ms: timeout in milliseconds (0 = non-blocking)
+ * Returns number of completions.
+ */
+int async_poll(struct async_io_manager *mgr mgr, struct completion *completions completions, int n2, int n3);
+
+/* Wait for specific request to complete.
+ * request_id: request to wait for
+ * timeout_ms: timeout (0 = wait forever)
+ * out_status: output status
+ * out_data: output data pointer
+ * Returns true if completed, false on timeout.
+ */
+bool async_wait(struct async_io_manager *mgr mgr, int rid, int n2, int * status, void * * data);
+
+/* Cancel pending request.
+ * Returns true if cancelled, false if not found or already completed.
+ */
+bool async_cancel(struct async_io_manager *mgr mgr, int rid);
+
+/* Get number of pending requests */
+int async_get_pending_count(struct async_io_manager *mgr);
+
+/* Simulate completion of a request (for testing) */
+void async_complete_request(struct async_io_manager *mgr mgr, int rid, int STATUS_COMPLETED, void *data NULL, int n4);
+
+```
+
+
+**Output:** Provide complete C code implementing all required functions. Do not include explanations, only output the C function implementations.
+
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, device operations work
+2. **Throughput (30%)**: Operations per second
+3. **Latency (30%)**: Average and tail latency
+
+Different I/O scheduling approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_PENDING 256
+#define MAX_CALLBACKS 64
+#define OP_READ  0
+#define OP_WRITE 1
+#define STATUS_PENDING   0
+#define STATUS_COMPLETED 1
+#define STATUS_ERROR     2
+#define STATUS_CANCELLED 3
+
+struct async_request {
+    int request_id;
+    int op;
+    uint64_t offset;
+    uint32_t size;
+    int status;
+    uint8_t *data;
+    io_callback_t callback;
+    bool active;
+    uint64_t submit_time;
+    uint64_t complete_time;
+};
+
+struct completion {
+    int request_id;
+    int status;
+    void *data;
+    int size;
+};
+
+struct async_io_manager {
+    struct async_request requests[MAX_PENDING];
+    int next_request_id;
+    int pending_count;
+    uint64_t current_time;
+};
+
+/* Function prototypes */
+
+/* Returns: 0 on success (request cancelled),
+ *          -1 if request not found or already completed. */
+int async_cancel(struct async_io_manager * mgr, int rid);
+
+void async_complete_request(struct async_io_manager * mgr, int rid, int STATUS_COMPLETED, int NULL, int n4);
+
+/* Returns: Number of pending (not yet completed) requests. */
+int async_get_pending_count(struct async_io_manager *);
+
+void async_init(struct async_io_manager * mgr);
+
+/* Returns: Number of completions retrieved (copied to completions array). */
+int async_poll(struct async_io_manager * mgr, int completions, int n2, int n3);
+
+/* Returns: Request ID (>= 0) on success,
+ *          -1 on error (no slots available). */
+int async_submit(struct async_io_manager * mgr, int OP_READ, int n2, int n3, int NULL);
+
+/* Returns: 0 on success (completed within timeout),
+ *          -1 on timeout or request not found. */
+int async_wait(struct async_io_manager * mgr, int rid, int n2, int * status, void * * data);
+```

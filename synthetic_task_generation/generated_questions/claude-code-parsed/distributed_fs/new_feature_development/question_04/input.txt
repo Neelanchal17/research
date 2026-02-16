@@ -1,0 +1,253 @@
+# Client-Side Deduplication Implementation
+
+## Background
+Data deduplication is a technique to eliminate redundant data by identifying duplicate chunks and storing only unique copies. In distributed file systems, client-side deduplication can significantly reduce network bandwidth by avoiding transmission of data that the server already has. The client computes content hashes (fingerprints) and queries the server before sending data.
+
+## Required Implementation
+
+Implement the following functions for a client-side deduplication manager:
+
+```c
+/**
+ * Initialize the deduplication manager with chunking parameters.
+ * @param mgr Pointer to the deduplication manager structure to initialize; must not be NULL
+ * @param min_chunk_size Minimum size in bytes for content-defined chunks
+ * @param max_chunk_size Maximum size in bytes for content-defined chunks
+ * @param target_chunk_size Target average size in bytes for chunks
+ */
+void dedup_manager_init(dedup_manager_t *mgr, int min_chunk_size,
+                        int max_chunk_size, int target_chunk_size);
+
+/**
+ * Compute SHA-256 fingerprint of data as a hex string.
+ * @param data Pointer to the data to fingerprint
+ * @param len Length of the data in bytes
+ * @param fp_out Output buffer for the hex string; must be at least 65 bytes (64 hex chars + null)
+ * @return 0 on success, -1 on failure
+ */
+int compute_fingerprint(const unsigned char *data, size_t len, char *fp_out);
+
+/**
+ * Split data into content-defined chunks using rolling hash.
+ * @param mgr Pointer to the initialized deduplication manager
+ * @param data Pointer to the data to chunk
+ * @param len Length of the data in bytes
+ * @param chunks_out Output array to receive the created chunks
+ * @param max_chunks Maximum number of chunks the output array can hold
+ * @return Number of chunks created, or -1 on failure
+ */
+int chunk_data(dedup_manager_t *mgr, const unsigned char *data, size_t len,
+               chunk_t *chunks_out, int max_chunks);
+
+/**
+ * Query which fingerprints already exist in storage.
+ * @param mgr Pointer to the initialized deduplication manager
+ * @param fingerprints Array of fingerprint strings to query; each is 65 bytes
+ * @param count Number of fingerprints to query
+ * @param exists_out Output array where exists_out[i] is true if fingerprints[i] exists
+ * @return 0 on success
+ */
+int query_existing_chunks(dedup_manager_t *mgr, char fingerprints[][65],
+                          int count, bool *exists_out);
+
+/**
+ * Store chunks that don't already exist in the chunk store.
+ * @param mgr Pointer to the initialized deduplication manager
+ * @param chunks Array of chunks to store
+ * @param count Number of chunks in the array
+ * @return Count of newly stored chunks (duplicates are skipped), or -1 on failure
+ */
+int store_chunks(dedup_manager_t *mgr, chunk_t *chunks, int count);
+
+/**
+ * Store a file with deduplication by chunking and storing unique chunks.
+ * @param mgr Pointer to the initialized deduplication manager
+ * @param inode_num Inode number to associate with the file
+ * @param data Pointer to the file data
+ * @param len Length of the file data in bytes
+ * @param manifest_out Output parameter that receives the file manifest; must not be NULL
+ * @param bytes_stored_out Output parameter that receives count of new bytes stored; must not be NULL
+ * @return 0 on success, -1 on failure
+ */
+int store_file(dedup_manager_t *mgr, int inode_num,
+               const unsigned char *data, size_t len,
+               file_manifest_t *manifest_out, size_t *bytes_stored_out);
+
+/**
+ * Retrieve and reconstruct a file from its chunks.
+ * @param mgr Pointer to the initialized deduplication manager
+ * @param inode_num Inode number of the file to retrieve
+ * @param data_out Output buffer to receive the file data; must be pre-allocated
+ * @param max_len Maximum bytes that data_out can hold
+ * @param len_out Output parameter that receives the actual data length
+ * @return 0 on success, -1 if file not found
+ */
+int retrieve_file(dedup_manager_t *mgr, int inode_num,
+                  unsigned char *data_out, size_t max_len, size_t *len_out);
+
+/**
+ * Delete a file and decrement reference counts of its chunks.
+ * @param mgr Pointer to the initialized deduplication manager
+ * @param inode_num Inode number of the file to delete
+ * @return 0 on success, -1 if file not found
+ */
+int delete_file(dedup_manager_t *mgr, int inode_num);
+
+/**
+ * Get a specific chunk by its fingerprint.
+ * @param mgr Pointer to the initialized deduplication manager
+ * @param fingerprint The fingerprint string (64 hex chars) to look up
+ * @param chunk_out Output parameter that receives the chunk data; must not be NULL
+ * @return 0 on success, -1 if chunk not found
+ */
+int get_chunk(dedup_manager_t *mgr, const char *fingerprint, chunk_t *chunk_out);
+
+/**
+ * Remove chunks with zero or negative reference counts.
+ * @param mgr Pointer to the initialized deduplication manager
+ * @return Count of chunks removed
+ */
+int garbage_collect(dedup_manager_t *mgr);
+
+/**
+ * Get deduplication statistics including ratio and counts.
+ * @param mgr Pointer to the initialized deduplication manager
+ * @param stats_out Output parameter that receives the statistics; must not be NULL
+ * @return 0 on success
+ */
+int get_dedup_stats(dedup_manager_t *mgr, dedup_stats_t *stats_out);
+```
+
+## Requirements
+1. `dedup_manager_init`: Initialize manager with chunking parameters, set all counts to 0
+2. `compute_fingerprint`: Compute SHA-256 hash and return as 64-char hex string
+3. `chunk_data`: Use rolling hash to find chunk boundaries between min and max size
+4. `query_existing_chunks`: Check which fingerprints exist in the chunk store
+5. `store_chunks`: Store new chunks with reference counting, skip duplicates
+6. `store_file`: Chunk data, store unique chunks, create manifest
+7. `retrieve_file`: Reconstruct file from chunk manifest
+8. `delete_file`: Remove manifest and decrement chunk reference counts
+9. `get_chunk`: Retrieve a chunk by its fingerprint
+10. `garbage_collect`: Remove chunks with ref_count <= 0
+11. `get_dedup_stats`: Return statistics including dedup_ratio
+
+## Scoring
+
+Total 10 points, Pass threshold 5/10 (50%)
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define MAX_CHUNKS 64
+#define MAX_CHUNK_DATA 512
+#define MAX_MANIFESTS 32
+#define MAX_MANIFEST_CHUNKS 64
+#define FINGERPRINT_LEN 65
+
+/* Chunk structure */
+typedef struct {
+    char fingerprint[FINGERPRINT_LEN];  /* SHA-256 hex string + null */
+    unsigned char data[MAX_CHUNK_DATA];
+    size_t size;
+    int ref_count;
+    bool in_use;
+} chunk_t;
+
+/* File manifest structure */
+typedef struct {
+    int inode_num;
+    char chunks[MAX_MANIFEST_CHUNKS][FINGERPRINT_LEN];  /* List of chunk fingerprints */
+    int chunk_count;
+    size_t total_size;
+    double created_at;
+    bool in_use;
+} file_manifest_t;
+
+/* Deduplication statistics */
+typedef struct {
+    int total_chunks;
+    int total_files;
+    size_t total_logical_size;
+    size_t total_physical_size;
+    double dedup_ratio;
+} dedup_stats_t;
+
+/* Deduplication manager structure */
+typedef struct {
+    int min_chunk_size;
+    int max_chunk_size;
+    int target_chunk_size;
+    chunk_t chunks[MAX_CHUNKS];
+    int chunk_count;
+    file_manifest_t manifests[MAX_MANIFESTS];
+    int manifest_count;
+    size_t total_logical_bytes;
+    size_t total_physical_bytes;
+} dedup_manager_t;
+
+/* Simple SHA-256 implementation for fingerprinting */
+static void sha256_hash(const unsigned char *data, size_t len, unsigned char *hash_out) {
+    /* Simple hash function for demonstration - not cryptographically secure */
+    uint32_t h[8] = {
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+    };
+
+    for (size_t i = 0; i < len; i++) {
+        h[i % 8] ^= ((uint32_t)data[i] << ((i % 4) * 8));
+        h[i % 8] = (h[i % 8] << 5) | (h[i % 8] >> 27);
+        h[(i + 1) % 8] += h[i % 8];
+    }
+
+    for (int i = 0; i < 8; i++) {
+        hash_out[i * 4 + 0] = (h[i] >> 24) & 0xFF;
+        hash_out[i * 4 + 1] = (h[i] >> 16) & 0xFF;
+        hash_out[i * 4 + 2] = (h[i] >> 8) & 0xFF;
+        hash_out[i * 4 + 3] = h[i] & 0xFF;
+    }
+}
+
+/* Helper function to get current time as double */
+static inline double get_current_time(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, consistency maintained
+2. **Performance (30%)**: Latency, throughput
+3. **Fault Tolerance (30%)**: Handles failures gracefully
+
+Different distributed system approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

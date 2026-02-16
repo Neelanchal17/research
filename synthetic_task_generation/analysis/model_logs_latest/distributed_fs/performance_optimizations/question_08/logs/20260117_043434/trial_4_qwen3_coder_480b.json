@@ -1,0 +1,30 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T07:18:42.808940",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260117_043434",
+  "question_path": "distributed_fs/performance_optimizations/question_08",
+  "input_tokens": 1163,
+  "output_tokens": 1394,
+  "total_tokens": 2557,
+  "prompt_length": 5028,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n// Hash function for inode\nstatic inline int hash_inode(uint32_t inode, int table_size) {\n    return inode % table_size;\n}\n\n// Find the index in the hash table for a given inode\n// Returns -1 if not found\nstatic int find_entry_index(file_handle_validator_t *validator, uint32_t inode) {\n    int index = hash_inode(inode, validator->hash_table_size);\n    int start = index;\n    \n    // Linear probing\n    do {\n        if (!validator->files[index].in_use) {\n            return -1; // Not found\n        }\n        if (validator->files[index].inode == inode) {\n            return index;\n        }\n        index = (index + 1) % validator->hash_table_size;\n    } while (index != start);\n    \n    return -1; // Table is full and not found\n}\n\n// Find an empty slot for a new entry\n// Returns -1 if table is full\nstatic int find_empty_slot(file_handle_validator_t *validator, uint32_t inode) {\n    int index = hash_inode(inode, validator->hash_table_size);\n    int start = index;\n    \n    // Linear probing\n    do {\n        if (!validator->files[index].in_use) {\n            return index;\n        }\n        index = (index + 1) % validator->hash_table_size;\n    } while (index != start);\n    \n    return -1; // Table is full\n}\n\nvoid validator_init(file_handle_validator_t *validator, int hash_table_size) {\n    if (!validator) return;\n    \n    validator->hash_table_size = hash_table_size;\n    validator->validation_count = 0;\n    validator->validation_time_ms = 0.0;\n    validator->next_inode = 1; // Start from 1\n    \n    // Initialize all entries as not in use\n    for (int i = 0; i < MAX_FILES; i++) {\n        validator->files[i].in_use = false;\n    }\n}\n\nint create_file(file_handle_validator_t *validator, const char *name, int size,\n                uint32_t *inode_out, uint32_t *generation_out) {\n    if (!validator || !name || !inode_out || !generation_out) {\n        return -1;\n    }\n    \n    if (strlen(name) >= MAX_FILENAME) {\n        return -1;\n    }\n    \n    uint32_t new_inode = validator->next_inode++;\n    int index = find_empty_slot(validator, new_inode);\n    \n    if (index == -1) {\n        // Hash table is full\n        return -1;\n    }\n    \n    file_entry_t *entry = &validator->files[index];\n    entry->inode = new_inode;\n    entry->generation = 0;\n    strncpy(entry->name, name, MAX_FILENAME - 1);\n    entry->name[MAX_FILENAME - 1] = '\\0';\n    entry->size = size;\n    entry->in_use = true;\n    \n    *inode_out = entry->inode;\n    *generation_out = entry->generation;\n    \n    return 0;\n}\n\nint delete_file(file_handle_validator_t *validator, uint32_t inode, uint32_t generation) {\n    if (!validator) {\n        return -1;\n    }\n    \n    int index = find_entry_index(validator, inode);\n    \n    if (index == -1) {\n        return -1; // Not found\n    }\n    \n    file_entry_t *entry = &validator->files[index];\n    \n    if (entry->generation != generation) {\n        return -1; // Generation mismatch\n    }\n    \n    // Increment generation to invalidate old handles\n    entry->generation++;\n    // Mark as not in use\n    entry->in_use = false;\n    \n    // Optional: Clear the name and size for safety\n    memset(entry->name, 0, MAX_FILENAME);\n    entry->size = 0;\n    \n    return 0;\n}\n\nint validate_handle(file_handle_validator_t *validator, uint32_t inode, uint32_t generation,\n                    file_entry_t *entry_out) {\n    if (!validator || !entry_out) {\n        return -1;\n    }\n    \n    double start_time = get_time_ms();\n    \n    int index = find_entry_index(validator, inode);\n    \n    if (index == -1) {\n        double end_time = get_time_ms();\n        validator->validation_time_ms += (end_time - start_time);\n        validator->validation_count++;\n        return -1; // Not found\n    }\n    \n    file_entry_t *entry = &validator->files[index];\n    \n    if (entry->generation != generation) {\n        double end_time = get_time_ms();\n        validator->validation_time_ms += (end_time - start_time);\n        validator->validation_count++;\n        return -1; // Generation mismatch\n    }\n    \n    // Valid\n    *entry_out = *entry;\n    \n    double end_time = get_time_ms();\n    validator->validation_time_ms += (end_time - start_time);\n    validator->validation_count++;\n    \n    return 0;\n}\n\nvoid get_stats(file_handle_validator_t *validator, validation_stats_t *stats_out) {\n    if (!validator || !stats_out) return;\n    \n    stats_out->validation_count = validator->validation_count;\n    stats_out->total_validation_time_ms = validator->validation_time_ms;\n    if (validator->validation_count > 0) {\n        stats_out->avg_validation_time_ms = validator->validation_time_ms / validator->validation_count;\n    } else {\n        stats_out->avg_validation_time_ms = 0.0;\n    }\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "code_compiled": true,
+    "output": "Test 1 (Basic validation): PASS\nTest 2 (Generation check): PASS - Old generation rejected\nTest 3 (Invalid handle): PASS\nTest 4 (Performance): PASS - 0.0769ms for 1000 validations (76.9x of baseline)\nTest 5 (O(1) scaling): PASS - 0.7539ms vs 0.7751ms\nScore: 5/5\nPERF_TIME: 0.006311\n",
+    "tests_passed": 5,
+    "tests_total": 5,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "student_time": 0.006311,
+    "reference_time": 0.004842,
+    "performance_ratio": 1.3033870301528294
+  },
+  "error": null,
+  "error_traceback": null
+}

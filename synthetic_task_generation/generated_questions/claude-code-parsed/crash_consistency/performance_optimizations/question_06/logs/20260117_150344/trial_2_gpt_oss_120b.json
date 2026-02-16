@@ -1,0 +1,30 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T15:47:52.819606",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "crash_consistency/performance_optimizations/question_06",
+  "input_tokens": 1055,
+  "output_tokens": 2910,
+  "total_tokens": 3965,
+  "prompt_length": 4273,
+  "llm_response": {
+    "code": "/*\n * Ordered Batch Writer implementation\n * Implements write batching with barrier reduction.\n */\n\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <stddef.h>\n\n/* Pre\u2011declared structs and constants are assumed to be present:\n *   MAX_BATCH, BLOCK_SIZE, OrderedWrite, OrderedBatcher\n */\n\nvoid ob_init(OrderedBatcher *ob)\n{\n    if (!ob)\n        return;\n    ob->batch_size = 0;\n    ob->current_group = 0;\n    ob->barriers_issued = 0;\n    ob->barriers_saved = 0;\n    /* Zero the batch for safety */\n    memset(ob->batch, 0, sizeof(ob->batch));\n}\n\nvoid ob_destroy(OrderedBatcher *ob)\n{\n    if (!ob)\n        return;\n    /* No dynamic allocation was performed; just reset fields */\n    ob->batch_size = 0;\n    ob->current_group = 0;\n    ob->barriers_issued = 0;\n    ob->barriers_saved = 0;\n}\n\n/* Helper: flush current batch without caring about return value */\nstatic void __ob_flush_internal(OrderedBatcher *ob)\n{\n    if (!ob || ob->batch_size == 0)\n        return;\n\n    int groups = 0;\n    int last_group = -1;\n    for (int i = 0; i < ob->batch_size; ++i) {\n        if (ob->batch[i].order_group != last_group) {\n            groups++;\n            last_group = ob->batch[i].order_group;\n        }\n    }\n\n    int barriers_to_issue = (groups > 0) ? groups - 1 : 0;\n    ob->barriers_issued += barriers_to_issue;\n    ob->barriers_saved = ob->batch_size - groups; /* naive = batch-1, actual = groups-1 */\n\n    /* Reset for next use */\n    ob->batch_size = 0;\n    ob->current_group = 0;\n}\n\nvoid ob_add_write(OrderedBatcher *ob, uint64_t block_id,\n                  const uint8_t *data, bool needs_barrier)\n{\n    if (!ob || !data)\n        return;\n\n    /* If the batch is full, flush it first */\n    if (ob->batch_size >= MAX_BATCH) {\n        __ob_flush_internal(ob);\n    }\n\n    OrderedWrite *ow = &ob->batch[ob->batch_size];\n    ow->block_id = block_id;\n    memcpy(ow->data, data, BLOCK_SIZE);\n    ow->order_group = ob->current_group;\n\n    ob->batch_size++;\n\n    /* If this write requests a barrier, start a new group for subsequent writes */\n    if (needs_barrier) {\n        ob->current_group++;\n    }\n}\n\nint ob_flush(OrderedBatcher *ob)\n{\n    if (!ob)\n        return 0;\n    if (ob->batch_size == 0)\n        return 0;\n\n    int groups = 0;\n    int last_group = -1;\n    for (int i = 0; i < ob->batch_size; ++i) {\n        if (ob->batch[i].order_group != last_group) {\n            groups++;\n            last_group = ob->batch[i].order_group;\n        }\n    }\n\n    int barriers_to_issue = (groups > 0) ? groups - 1 : 0;\n    ob->barriers_issued += barriers_to_issue;\n    ob->barriers_saved = ob->batch_size - groups; /* naive = batch-1, actual = groups-1 */\n\n    /* Simulate the write flush \u2013 in a real kernel this would issue\n     * blkdev_issue_flush() for each barrier point.\n     */\n\n    /* Reset batch state */\n    ob->batch_size = 0;\n    ob->current_group = 0;\n\n    return barriers_to_issue;\n}\n\nvoid ob_get_stats(OrderedBatcher *ob, int *total_writes,\n                  int *barriers_issued, int *barriers_saved)\n{\n    if (!ob)\n        return;\n    if (total_writes)\n        *total_writes = ob->batch_size;\n    if (barriers_issued)\n        *barriers_issued = ob->barriers_issued;\n    if (barriers_saved)\n        *barriers_saved = ob->barriers_saved;\n}\n"
+  },
+  "score": 0.8599999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8599999999999999,
+    "correctness_score": 0.8,
+    "performance_score": 1.0,
+    "passed": 4,
+    "total": 5,
+    "compiled": true,
+    "student_time": 5.3e-05,
+    "reference_time": 5.3e-05,
+    "time_ratio": 1.0,
+    "output": "Test 1: Initialize ordered batcher... PASS\nTest 2: Add writes without barrier... PASS\nTest 3: Barrier creates new group... PASS\nTest 4: Flush issues correct barriers... PASS\nTest 5: Barriers saved tracking... FAIL\n\nScore: 4/5\nPERF_TIME: 0.000053\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

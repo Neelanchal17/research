@@ -1,0 +1,193 @@
+# New Feature Development Question 6: File Locking Support
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Medium
+**Topics:** File System Implementation, File Locking, Concurrency
+**Language:** C
+
+**Task:**
+Add advisory file locking support with shared and exclusive locks.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_LOCKS 64
+#define MAX_FILES 256
+
+typedef enum {
+    LOCK_NONE,
+    LOCK_SHARED,
+    LOCK_EXCLUSIVE
+} LockType;
+
+struct file_lock {
+    int file_id;
+    int owner;
+    LockType type;
+    bool valid;
+};
+
+struct lock_table {
+    struct file_lock locks[MAX_LOCKS];
+    int lock_count;
+};
+
+void lock_init(struct lock_table *lt);
+int lock_acquire(struct lock_table *lt, int file_id, int owner, LockType type);
+int lock_release(struct lock_table *lt, int file_id, int owner);
+bool lock_check(struct lock_table *lt, int file_id, LockType requested);
+int lock_count_holders(struct lock_table *lt, int file_id);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_LOCKS 32
+#define MAX_FILES 64
+
+typedef enum {
+    LOCK_NONE,
+    LOCK_SHARED,
+    LOCK_EXCLUSIVE
+} LockType;
+
+struct file_lock {
+    int file_id;
+    int owner;
+    LockType type;
+    bool valid;
+};
+
+struct lock_table {
+    struct file_lock locks[MAX_LOCKS];
+    int lock_count;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct lock_table lt;
+    int passed = 0;
+
+    lock_init(&lt);
+
+    /* Test 1: Acquire shared lock */
+    int ret = lock_acquire(&lt, 10, 100, LOCK_SHARED);
+    if (ret == 0) {
+        printf("Test 1 (shared lock): PASS\n"); passed++;
+    } else { printf("Test 1 (shared lock): FAIL\n"); }
+
+    /* Test 2: Multiple shared locks allowed */
+    ret = lock_acquire(&lt, 10, 200, LOCK_SHARED);
+    if (ret == 0 && lock_count_holders(&lt, 10) == 2) {
+        printf("Test 2 (multi shared): PASS\n"); passed++;
+    } else { printf("Test 2 (multi shared): FAIL\n"); }
+
+    /* Test 3: Exclusive lock blocked by shared */
+    ret = lock_acquire(&lt, 10, 300, LOCK_EXCLUSIVE);
+    if (ret != 0) {
+        printf("Test 3 (excl blocked): PASS\n"); passed++;
+    } else { printf("Test 3 (excl blocked): FAIL\n"); }
+
+    /* Test 4: Release and acquire exclusive */
+    lock_release(&lt, 10, 100);
+    lock_release(&lt, 10, 200);
+    ret = lock_acquire(&lt, 10, 300, LOCK_EXCLUSIVE);
+    if (ret == 0 && lock_count_holders(&lt, 10) == 1) {
+        printf("Test 4 (exclusive): PASS\n"); passed++;
+    } else { printf("Test 4 (exclusive): FAIL\n"); }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void lock_init(struct lock_table *lt) {
+    memset(lt, 0, sizeof(struct lock_table));
+    lt->lock_count = 0;
+}
+
+int lock_acquire(struct lock_table *lt, int file_id, int owner, LockType type) {
+    /* Check for conflicts */
+    bool has_exclusive = false;
+    bool has_shared = false;
+
+    for (int i = 0; i < MAX_LOCKS; i++) {
+        if (lt->locks[i].valid && lt->locks[i].file_id == file_id) {
+            if (lt->locks[i].type == LOCK_EXCLUSIVE) {
+                has_exclusive = true;
+            } else if (lt->locks[i].type == LOCK_SHARED) {
+                has_shared = true;
+            }
+        }
+    }
+
+    /* Exclusive lock conflicts with any existing lock */
+    if (type == LOCK_EXCLUSIVE && (has_exclusive || has_shared)) {
+        return -1;
+    }
+
+    /* Shared lock conflicts with exclusive */
+    if (type == LOCK_SHARED && has_exclusive) {
+        return -1;
+    }
+
+    /* Find empty slot */
+    for (int i = 0; i < MAX_LOCKS; i++) {
+        if (!lt->locks[i].valid) {
+            lt->locks[i].file_id = file_id;
+            lt->locks[i].owner = owner;
+            lt->locks[i].type = type;
+            lt->locks[i].valid = true;
+            lt->lock_count++;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+int lock_release(struct lock_table *lt, int file_id, int owner) {
+    for (int i = 0; i < MAX_LOCKS; i++) {
+        if (lt->locks[i].valid &&
+            lt->locks[i].file_id == file_id &&
+            lt->locks[i].owner == owner) {
+            lt->locks[i].valid = false;
+            lt->lock_count--;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+bool lock_check(struct lock_table *lt, int file_id, LockType requested) {
+    for (int i = 0; i < MAX_LOCKS; i++) {
+        if (lt->locks[i].valid && lt->locks[i].file_id == file_id) {
+            if (requested == LOCK_EXCLUSIVE) return false;
+            if (lt->locks[i].type == LOCK_EXCLUSIVE) return false;
+        }
+    }
+    return true;
+}
+
+int lock_count_holders(struct lock_table *lt, int file_id) {
+    int count = 0;
+    for (int i = 0; i < MAX_LOCKS; i++) {
+        if (lt->locks[i].valid && lt->locks[i].file_id == file_id) {
+            count++;
+        }
+    }
+    return count;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 4 points

@@ -1,0 +1,107 @@
+# Task: FTL Mapping Persistence Issue (Linux Kernel Module)
+
+**Language:** C (Linux Kernel Module)
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** Flash SSD, FTL, Mapping Table, Kernel Development
+
+## Background
+SSDs must maintain consistent mapping information even after power failures. The FTL's logical-to-physical mapping table typically resides in volatile DRAM for fast access, but changes must be persisted to flash to survive power loss. Common approaches include logging mapping changes to a dedicated area of flash, storing mapping information in page out-of-band (OOB) areas, or periodically checkpointing the entire table. Understanding these persistence mechanisms is crucial for SSD reliability.
+
+This implementation follows Linux kernel coding conventions similar to the NVMe power management code.
+
+## Linux Source Files Reference
+- drivers/nvme/host/core.c - NVMe command handling
+- drivers/nvme/host/pci.c - NVMe PCI driver
+- fs/jbd2/journal.c - Journaling concepts
+
+## Context
+After an unexpected power loss, the SSD loses track of recently written data. Logical addresses that were written before power loss return old or garbage data.
+
+
+## Buggy Code
+
+```c
+ 1  #include <linux/types.h>
+ 2  #include <linux/slab.h>
+ 3  #define INVALID_PPA -1
+ 4  struct ftl {
+ 5      s64 *l2p_map;
+ 6      s64 next_free_page;
+ 7  };
+ 8  s64 get_free_page(struct ftl *ftl) {
+ 9      return ftl->next_free_page++;
+10  }
+11  void nand_write_with_metadata(s64 ppa, void *data) { }
+12  void mark_invalid(struct ftl *ftl, s64 ppa) { }
+13  int ftl_write(struct ftl *ftl, u64 lba, void *data) {
+14      s64 old_ppa = ftl->l2p_map[lba];
+15      s64 new_ppa = get_free_page(ftl);
+16      nand_write_with_metadata(new_ppa, data);
+17      ftl->l2p_map[lba] = new_ppa;
+18      if (old_ppa != INVALID_PPA) {
+19          mark_invalid(ftl, old_ppa);
+20      }
+21      return 0;
+22  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Wear leveling calculation error at line 8
+B) FTL mapping persistence error at lines 13-22 in ftl_write()
+C) Block erase count overflow at line 22
+D) Page state machine error at line 11
+
+## Part 2 - FIX_IMPLEMENTATION
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define NUM_PAGES 100
+
+typedef struct ftl {
+int64_t *l2p_map;
+    int64_t next_free_page;
+    int64_t *log_entries;
+    int log_count;
+    bool power_lost;
+} ftl_t;
+
+/* Helper functions available */
+void nand_write_with_metadata(int64_t ppa, void *data, uint64_t lba);
+void log_mapping_change(ftl_t *ftl, uint64_t lba, int64_t old_ppa, int64_t new_ppa);
+void mark_invalid(ftl_t *ftl, int64_t ppa);
+
+/* Function prototypes */
+
+/**
+ * ftl_write - Write data to a logical block address with logging for power-loss protection.
+ * @param ftl: Pointer to initialized ftl_t structure
+ * @param lba: Logical block address to write (valid range: 0 to NUM_PAGES-1)
+ * @param data: Pointer to data buffer to write
+ * @return 0 on success
+ */
+int ftl_write(struct ftl *ftl, uint64_t lba, void *data);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.

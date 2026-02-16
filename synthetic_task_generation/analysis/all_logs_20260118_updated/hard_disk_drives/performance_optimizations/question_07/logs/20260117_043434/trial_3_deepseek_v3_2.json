@@ -1,0 +1,30 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T06:16:14.288448",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "hard_disk_drives/performance_optimizations/question_07",
+  "input_tokens": 1066,
+  "output_tokens": 3623,
+  "total_tokens": 4689,
+  "prompt_length": 4489,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <limits.h>\n\nvoid mq_init(struct multi_queue_scheduler *sched, const char *names[], const int weights[], const int max_latencies[], int num_queues) {\n    if (num_queues > MAX_QUEUES) {\n        num_queues = MAX_QUEUES;\n    }\n    sched->queue_count = num_queues;\n    sched->current_time = 0;\n    sched->request_counter = 0;\n    for (int i = 0; i < num_queues; i++) {\n        strncpy(sched->queues[i].name, names[i], sizeof(sched->queues[i].name) - 1);\n        sched->queues[i].name[sizeof(sched->queues[i].name) - 1] = '\\0';\n        sched->queues[i].weight = weights[i];\n        sched->queues[i].max_latency_ms = max_latencies[i];\n        sched->queues[i].request_count = 0;\n        sched->queues[i].requests_served = 0;\n        sched->queues[i].total_latency = 0;\n        sched->queues[i].deadline_misses = 0;\n    }\n}\n\nvoid mq_add_request(struct multi_queue_scheduler *sched, int track, const char *queue_name) {\n    for (int i = 0; i < sched->queue_count; i++) {\n        if (strcmp(sched->queues[i].name, queue_name) == 0) {\n            if (sched->queues[i].request_count >= MAX_REQUESTS) {\n                return;\n            }\n            struct io_request *req = &sched->queues[i].requests[sched->queues[i].request_count];\n            req->track = track;\n            req->arrival_time = sched->current_time;\n            req->id = sched->request_counter++;\n            sched->queues[i].request_count++;\n            break;\n        }\n    }\n}\n\nstatic int find_nearest_request(struct priority_queue *q, int current_track, int *request_index) {\n    int min_distance = INT_MAX;\n    int selected_index = -1;\n    for (int i = 0; i < q->request_count; i++) {\n        int distance = abs(q->requests[i].track - current_track);\n        if (distance < min_distance) {\n            min_distance = distance;\n            selected_index = i;\n        }\n    }\n    *request_index = selected_index;\n    if (selected_index == -1) {\n        return -1;\n    }\n    return q->requests[selected_index].track;\n}\n\nstatic struct priority_queue *select_queue(struct multi_queue_scheduler *sched) {\n    int total_weight = 0;\n    int non_empty_count = 0;\n    int non_empty_indices[MAX_QUEUES];\n    for (int i = 0; i < sched->queue_count; i++) {\n        if (sched->queues[i].request_count > 0) {\n            non_empty_indices[non_empty_count++] = i;\n            total_weight += sched->queues[i].weight;\n        }\n    }\n    if (non_empty_count == 0) {\n        return NULL;\n    }\n    int selected_queue_index = -1;\n    if (non_empty_count == 1) {\n        selected_queue_index = non_empty_indices[0];\n    } else {\n        int current_weights[MAX_QUEUES];\n        int cumulative = 0;\n        for (int i = 0; i < non_empty_count; i++) {\n            int idx = non_empty_indices[i];\n            current_weights[i] = sched->queues[idx].weight;\n        }\n        int max_weight = -1;\n        for (int i = 0; i < non_empty_count; i++) {\n            if (current_weights[i] > max_weight) {\n                max_weight = current_weights[i];\n                selected_queue_index = non_empty_indices[i];\n            }\n        }\n        for (int i = 0; i < non_empty_count; i++) {\n            int idx = non_empty_indices[i];\n            if (current_weights[i] == max_weight) {\n                if (sched->queues[idx].requests_served < sched->queues[selected_queue_index].requests_served) {\n                    selected_queue_index = idx;\n                }\n            }\n        }\n    }\n    return &sched->queues[selected_queue_index];\n}\n\nint mq_get_next_request(struct multi_queue_scheduler *sched, int current_track, char *out_queue_name) {\n    struct priority_queue *q = select_queue(sched);\n    if (q == NULL) {\n        out_queue_name[0] = '\\0';\n        return -1;\n    }\n    int req_index;\n    int track = find_nearest_request(q, current_track, &req_index);\n    if (req_index == -1) {\n        out_queue_name[0] = '\\0';\n        return -1;\n    }\n    int latency = sched->current_time - q->requests[req_index].arrival_time;\n    q->total_latency += latency;\n    q->requests_served++;\n    if (latency > q->max_latency_ms) {\n        q->deadline_misses++;\n    }\n    for (int i = req_index; i < q->request_count - 1; i++) {\n        q->requests[i] = q->requests[i + 1];\n    }\n    q->request_count--;\n    strcpy(out_queue_name, q->name);\n    return track;\n}\n\nint mq_get_requests_served(struct multi_queue_scheduler *sched, const char *queue_name) {\n    for (int i = 0; i < sched->queue_count; i++) {\n        if (strcmp(sched->queues[i].name, queue_name) == 0) {\n            return sched->queues[i].requests_served;\n        }\n    }\n    return 0;\n}\n\ndouble mq_get_avg_latency(struct multi_queue_scheduler *sched, const char *queue_name) {\n    for (int i = 0; i < sched->queue_count; i++) {\n        if (strcmp(sched->queues[i].name, queue_name) == 0) {\n            if (sched->queues[i].requests_served == 0) {\n                return 0.0;\n            }\n            return (double)sched->queues[i].total_latency / sched->queues[i].requests_served;\n        }\n    }\n    return 0.0;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "passed": 3,
+    "total": 3,
+    "compiled": true,
+    "output": "Test 1 (realtime priority): PASS\nTest 2 (batch served 2): PASS\nTest 3 (avg latency 0.0): PASS\nScore: 3/3\nPERF_TIME: 0.002603\n",
+    "student_time": 0.002603,
+    "reference_time": 0.004713,
+    "time_ratio": 0.5523021430086993
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,25 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-16T05:56:15.862230",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "hard_disk_drives/basic_implementation/question_11",
+  "input_tokens": 692,
+  "output_tokens": 4780,
+  "total_tokens": 5472,
+  "prompt_length": 2862,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n\ntypedef uint64_t sector_t;\ntypedef unsigned int u32;\n\nstatic inline sector_t blk_rq_pos(DiskRequest *rq) {\n    return (sector_t)rq->start_sector;\n}\n\nstatic inline sector_t blk_rq_sectors(DiskRequest *rq) {\n    return (sector_t)rq->num_sectors;\n}\n\nstatic bool blk_rq_merge_ok(DiskRequest *prev, DiskRequest *next, int max_merge_sectors) {\n    if (!prev || !next) return false;\n    \n    sector_t prev_end = blk_rq_pos(prev) + blk_rq_sectors(prev);\n    \n    if (prev_end != blk_rq_pos(next))\n        return false;\n    \n    if (blk_rq_sectors(prev) + blk_rq_sectors(next) > max_merge_sectors)\n        return false;\n        \n    return true;\n}\n\nvoid merger_init(DiskRequestMerger *merger, int max_merge_size_sectors) {\n    if (!merger) return;\n    \n    merger->request_count = 0;\n    merger->max_merge_size_sectors = max_merge_size_sectors;\n}\n\nvoid merger_add_request(DiskRequestMerger *merger, int start_sector, int num_sectors) {\n    if (!merger || merger->request_count >= MAX_REQUESTS) return;\n    \n    DiskRequest *req = &merger->requests[merger->request_count];\n    req->start_sector = start_sector;\n    req->num_sectors = num_sectors;\n    merger->request_count++;\n}\n\nint merger_merge_requests(DiskRequestMerger *merger, DiskRequest *merged) {\n    if (!merger || !merged || merger->request_count < 2)\n        return 0;\n    \n    int merged_count = 0;\n    int best_i = -1, best_j = -1;\n    sector_t best_end = 0;\n    \n    for (int i = 0; i < merger->request_count; i++) {\n        for (int j = i + 1; j < merger->request_count; j++) {\n            if (blk_rq_merge_ok(&merger->requests[i], &merger->requests[j], \n                               merger->max_merge_size_sectors)) {\n                sector_t end = blk_rq_pos(&merger->requests[i]) + \n                             blk_rq_sectors(&merger->requests[i]) + \n                             blk_rq_sectors(&merger->requests[j]);\n                \n                if (end > best_end) {\n                    best_end = end;\n                    best_i = i;\n                    best_j = j;\n                }\n            }\n        }\n    }\n    \n    if (best_i != -1 && best_j != -1) {\n        DiskRequest *rq1 = &merger->requests[best_i];\n        DiskRequest *rq2 = &merger->requests[best_j];\n        \n        merged->start_sector = rq1->start_sector;\n        merged->num_sectors = rq1->num_sectors + rq2->num_sectors;\n        \n        merger->request_count -= 2;\n        \n        for (int k = best_i; k < merger->request_count; k++) {\n            merger->requests[k] = merger->requests[k + 1];\n        }\n        \n        for (int k = best_j - 1; k < merger->request_count; k++) {\n            merger->requests[k] = merger->requests[k + 1];\n        }\n        \n        merger->requests[merger->request_count] = *merged;\n        merger->request_count++;\n        \n        merged_count = 2;\n    }\n    \n    return merged_count;\n}\n\nvoid merger_get_stats(DiskRequestMerger *merger, void *orig, void *mrgd, double *ratio) {\n    if (!merger || !orig || !mrgd || !ratio) return;\n    \n    DiskRequestMerger temp;\n    memcpy(&temp, merger, sizeof(DiskRequestMerger));\n    \n    int *original = (int *)orig;\n    int *merged = (int *)mrgd;\n    \n    *original = 0;\n    for (int i = 0; i < temp.request_count; i++) {\n        *original += temp.requests[i].num_sectors;\n    }\n    \n    DiskRequest dummy;\n    while (merger_merge_requests(&temp, &dummy) > 0) {\n        continue;\n    }\n    \n    *merged = 0;\n    for (int i = 0; i < temp.request_count; i++) {\n        *merged += temp.requests[i].num_sectors;\n    }\n    \n    *ratio = (*original > 0) ? (double)*merged / *original : 0.0;\n}\n"
+  },
+  "score": 0.5,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5,
+    "passed": 2,
+    "total": 4,
+    "compiled": true,
+    "output": "Test 1 (Basic merging): PASS\nTest 2 (Original count): FAIL (got=40, expected=5)\nTest 3 (Max merge size limit): PASS\nTest 4 (Non-adjacent not merged): FAIL (got=0, expected=2)\n\nScore: 2/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

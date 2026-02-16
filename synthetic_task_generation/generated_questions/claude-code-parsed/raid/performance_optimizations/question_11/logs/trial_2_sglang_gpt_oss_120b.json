@@ -1,0 +1,19 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-12T13:48:47.194236",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "raid/performance_optimizations/question_11",
+  "input_tokens": 805,
+  "output_tokens": 957,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define NUM_DATA_DISKS 4\n#define BLOCK_SIZE 64\n#define MAX_BATCH 16\n\nstruct pending_write {\n    int stripe;\n    int disk;\n    uint8_t data[BLOCK_SIZE];\n    bool valid;\n};\n\nstruct write_batcher {\n    struct pending_write batch[MAX_BATCH];\n    int batch_count;\n    int logical_writes;\n    int parity_calcs;\n    int flushes;\n};\n\nstatic void compute_parity(const struct pending_write *writes, int count, uint8_t *parity_out) {\n    // Simple XOR parity across all data blocks in the batch for the same stripe\n    memset(parity_out, 0, BLOCK_SIZE);\n    for (int i = 0; i < count; ++i) {\n        if (!writes[i].valid) continue;\n        for (int b = 0; b < BLOCK_SIZE; ++b) {\n            parity_out[b] ^= writes[i].data[b];\n        }\n    }\n}\n\nvoid batcher_flush(struct write_batcher *wb) {\n    if (!wb) return;\n    if (wb->batch_count == 0) {\n        wb->flushes++;\n        return;\n    }\n    // Group writes by stripe\n    int i = 0;\n    while (i < wb->batch_count) {\n        int cur_stripe = wb->batch[i].stripe;\n        // gather all writes for this stripe\n        struct pending_write stripe_writes[MAX_BATCH];\n        int sw_cnt = 0;\n        for (int j = i; j < wb->batch_count; ++j) {\n            if (wb->batch[j].stripe == cur_stripe && wb->batch[j].valid) {\n                stripe_writes[sw_cnt++] = wb->batch[j];\n                wb->batch[j].valid = false; // consume\n            }\n        }\n        // compute parity once for this stripe batch\n        uint8_t parity[BLOCK_SIZE];\n        compute_parity(stripe_writes, sw_cnt, parity);\n        // In real kernel code we would write data blocks and parity block to disks.\n        // Here we just count the parity calculation.\n        wb->parity_calcs++;\n        i++;\n    }\n    // Reset batch\n    wb->batch_count = 0;\n    wb->flushes++;\n}\n\nvoid batcher_init(struct write_batcher *wb) {\n    if (!wb) return;\n    memset(wb, 0, sizeof(*wb));\n    for (int i = 0; i < MAX_BATCH; ++i) {\n        wb->batch[i].valid = false;\n    }\n}\n\nvoid batcher_write(struct write_batcher *wb, int n, int d, uint8_t *data) {\n    if (!wb || !data) return;\n    if (wb->batch_count >= MAX_BATCH) {\n        // Flush automatically if full\n        batcher_flush(wb);\n    }\n    // Add new write to batch\n    struct pending_write *pw = &wb->batch[wb->batch_count];\n    pw->stripe = n;\n    pw->disk = d;\n    memcpy(pw->data, data, BLOCK_SIZE);\n    pw->valid = true;\n    wb->batch_count++;\n    wb->logical_writes++;\n    // If we filled the batch exactly, flush now to simulate immediate processing\n    if (wb->batch_count == MAX_BATCH) {\n        batcher_flush(wb);\n    }\n}\n\nint get_parity_efficiency(struct write_batcher *wb) {\n    if (!wb) return 0;\n    if (wb->logical_writes == 0) return 0;\n    // Efficiency = (writes - parity_calcs) / writes * 100 percent (as integer)\n    int saved = wb->logical_writes - wb->parity_calcs;\n    if (saved < 0) saved = 0;\n    return (saved * 100) / wb->logical_writes;\n}\n"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0
+  },
+  "error": null,
+  "prompt_length": 2894,
+  "total_tokens": 1762
+}

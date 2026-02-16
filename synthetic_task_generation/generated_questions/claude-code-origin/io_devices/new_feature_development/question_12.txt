@@ -1,0 +1,265 @@
+# New Feature Development Question 12: Add I/O Prioritization Framework
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** I/O Devices, Prioritization, Scheduling
+**Language:** C
+
+**Task:**
+Implement an I/O prioritization framework with multiple priority classes. The
+system should support per-process priorities, priority queues, weighted fair
+queuing, and priority-based statistics.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+
+#define MAX_PRIORITY_LEVELS 8
+#define MAX_QUEUED_IOS 256
+#define MAX_PROCESSES 64
+
+struct io_request {
+    int request_id;
+    int pid;
+    int priority;
+    char data[64];
+    bool valid;
+};
+
+struct priority_queue {
+    struct io_request requests[MAX_QUEUED_IOS];
+    int head;
+    int tail;
+    int count;
+};
+
+struct process_priority {
+    int pid;
+    int default_priority;
+    bool active;
+};
+
+struct priority_stats {
+    int submitted;
+    int completed;
+    uint64_t total_latency_us;
+};
+
+struct priority_manager {
+    int num_levels;
+    struct priority_queue queues[MAX_PRIORITY_LEVELS];
+    struct process_priority processes[MAX_PROCESSES];
+    int process_count;
+    int next_request_id;
+    struct priority_stats stats[MAX_PRIORITY_LEVELS];
+    int weights[MAX_PRIORITY_LEVELS];
+    int weight_counters[MAX_PRIORITY_LEVELS];
+};
+
+/* Initialize priority manager with given number of priority levels.
+ * Priority 0 = highest, num_levels-1 = lowest.
+ */
+void priomgr_init(struct priority_manager *pm, int num_levels);
+
+/* Set default priority for a process */
+bool priomgr_set_process_priority(struct priority_manager *pm, int pid,
+                                  int priority);
+
+/* Submit I/O with optional explicit priority.
+ * priority: -1 means use process default
+ * Returns request ID (>= 0), or -1 on error.
+ */
+int priomgr_submit_io(struct priority_manager *pm, int pid,
+                      const char *data, int priority);
+
+/* Get next I/O to dispatch based on priority.
+ * out_request: output request structure
+ * Returns true if request found, false if all queues empty.
+ */
+bool priomgr_get_next_io(struct priority_manager *pm,
+                         struct io_request *out_request);
+
+/* Get queue depth per priority level.
+ * out_depths: output array (size = num_levels)
+ */
+void priomgr_get_queue_depths(struct priority_manager *pm, int *out_depths);
+
+/* Set weight for weighted fair queuing.
+ * weight: higher = more I/O from this priority level.
+ */
+void priomgr_set_priority_weight(struct priority_manager *pm, int priority,
+                                 int weight);
+
+/* Get I/O statistics grouped by priority.
+ * out_stats: output array (size = num_levels)
+ */
+void priomgr_get_stats_by_priority(struct priority_manager *pm,
+                                   struct priority_stats *out_stats);
+
+/* Mark request as completed (for stats) */
+void priomgr_complete_io(struct priority_manager *pm, int request_id,
+                         uint64_t latency_us);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_PRIORITY_LEVELS 8
+#define MAX_QUEUED_IOS 256
+#define MAX_PROCESSES 64
+
+struct io_request {
+    int request_id;
+    int pid;
+    int priority;
+    char data[64];
+    bool valid;
+};
+
+struct priority_queue {
+    struct io_request requests[MAX_QUEUED_IOS];
+    int head;
+    int tail;
+    int count;
+};
+
+struct process_priority {
+    int pid;
+    int default_priority;
+    bool active;
+};
+
+struct priority_stats {
+    int submitted;
+    int completed;
+    uint64_t total_latency_us;
+};
+
+struct priority_manager {
+    int num_levels;
+    struct priority_queue queues[MAX_PRIORITY_LEVELS];
+    struct process_priority processes[MAX_PROCESSES];
+    int process_count;
+    int next_request_id;
+    struct priority_stats stats[MAX_PRIORITY_LEVELS];
+    int weights[MAX_PRIORITY_LEVELS];
+    int weight_counters[MAX_PRIORITY_LEVELS];
+};
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct priority_manager pm;
+
+    /* Test 1: Priority ordering - highest priority first */
+    priomgr_init(&pm, 4);
+    priomgr_submit_io(&pm, 1, "LOW", 3);
+    priomgr_submit_io(&pm, 2, "HIGH", 0);
+    priomgr_submit_io(&pm, 3, "MED", 1);
+    struct io_request req;
+    bool found = priomgr_get_next_io(&pm, &req);
+    if (found && strcmp(req.data, "HIGH") == 0) {
+        printf("Test 1 (priority ordering): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (priority ordering): FAIL (data=%s)\n",
+               found ? req.data : "none");
+    }
+
+    /* Test 2: Process default priority */
+    priomgr_init(&pm, 4);
+    priomgr_set_process_priority(&pm, 1, 0);
+    priomgr_submit_io(&pm, 1, "REQ", -1);  /* Use default */
+    int depths[4];
+    priomgr_get_queue_depths(&pm, depths);
+    if (depths[0] == 1) {
+        printf("Test 2 (process default): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (process default): FAIL (depth[0]=%d)\n", depths[0]);
+    }
+
+    /* Test 3: Queue depths tracking */
+    priomgr_init(&pm, 4);
+    for (int i = 0; i < 10; i++) {
+        priomgr_submit_io(&pm, 1, "REQ", i % 4);
+    }
+    priomgr_get_queue_depths(&pm, depths);
+    bool all_present = true;
+    for (int i = 0; i < 4; i++) {
+        if (depths[i] == 0) all_present = false;
+    }
+    if (all_present) {
+        printf("Test 3 (queue depths): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (queue depths): FAIL\n");
+    }
+
+    /* Test 4: Stats by priority */
+    priomgr_init(&pm, 4);
+    priomgr_submit_io(&pm, 1, "REQ", 0);
+    struct priority_stats stats[4];
+    priomgr_get_stats_by_priority(&pm, stats);
+    if (stats[0].submitted == 1) {
+        printf("Test 4 (priority stats): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (priority stats): FAIL (submitted=%d)\n", stats[0].submitted);
+    }
+
+    /* Test 5: Empty queue returns false */
+    priomgr_init(&pm, 4);
+    found = priomgr_get_next_io(&pm, &req);
+    if (!found) {
+        printf("Test 5 (empty queue): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (empty queue): FAIL\n");
+    }
+
+    /* Test 6: Strict priority - process all high before low */
+    priomgr_init(&pm, 4);
+    priomgr_submit_io(&pm, 1, "LOW1", 3);
+    priomgr_submit_io(&pm, 1, "LOW2", 3);
+    priomgr_submit_io(&pm, 1, "HIGH1", 0);
+    priomgr_submit_io(&pm, 1, "HIGH2", 0);
+    char first_two[2][64];
+    priomgr_get_next_io(&pm, &req);
+    strcpy(first_two[0], req.data);
+    priomgr_get_next_io(&pm, &req);
+    strcpy(first_two[1], req.data);
+    if (strncmp(first_two[0], "HIGH", 4) == 0 &&
+        strncmp(first_two[1], "HIGH", 4) == 0) {
+        printf("Test 6 (strict priority): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (strict priority): FAIL (%s, %s)\n",
+               first_two[0], first_two[1]);
+    }
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 6/6 (100%)

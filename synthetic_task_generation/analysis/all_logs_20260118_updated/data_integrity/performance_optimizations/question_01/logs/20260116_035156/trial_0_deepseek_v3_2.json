@@ -1,0 +1,38 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-16T04:18:17.566677",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "data_integrity/performance_optimizations/question_01",
+  "input_tokens": 747,
+  "output_tokens": 3830,
+  "total_tokens": 4577,
+  "prompt_length": 2792,
+  "llm_response": {
+    "code": "/* Hardware-accelerated CRC integration for dm-integrity */\n#include <stdbool.h>\n#include <string.h>\n#include <stdint.h>\n\n/* Test harness pre-declared structs */\nextern struct crypto_shash;\nextern struct shash_desc;\nextern struct dm_integrity_c;\n\n/* Pre-declared kernel functions */\nextern struct crypto_shash *crypto_alloc_shash(const char *alg_name, u32 type, u32 mask);\nextern int crypto_shash_update(struct shash_desc *desc, const u8 *data, unsigned int len);\nextern int crypto_shash_final(struct shash_desc *desc, u8 *out);\nextern void crypto_free_shash(struct crypto_shash *tfm);\nextern int crypto_has_alg(const char *name, u32 type, u32 mask);\n\ntypedef uint32_t __le32;\n\ntypedef u32 (*crc32c_func_t)(u32 crc, const void *data, unsigned int length);\n\n/* Modified initialization in dm-integrity */\nstatic int dm_integrity_init_crypto(struct dm_integrity_c *ic)\n{\n    struct crypto_shash *tfm = NULL;\n    \n    /* Prefer hardware-accelerated CRC32C if available */\n    if (crypto_has_alg(\"crc32c-intel\", 0, 0)) {\n        tfm = crypto_alloc_shash(\"crc32c-intel\", 0, 0);\n    }\n    \n    /* Fall back to generic software implementation */\n    if (!tfm) {\n        tfm = crypto_alloc_shash(\"crc32c\", 0, 0);\n    }\n    \n    if (!tfm) {\n        return -EINVAL;  /* Algorithm not available */\n    }\n    \n    ic->tfm = tfm;\n    return 0;\n}\n\n/* Helper for unaligned data handling */\nstatic u32 dm_integrity_crc32c(struct dm_integrity_c *ic, const void *data, size_t len)\n{\n    struct shash_desc *desc;\n    u8 digest[4];\n    u32 crc;\n    \n    desc = (struct shash_desc *)((char *)ic->desc + crypto_shash_descsize(ic->tfm));\n    desc->tfm = ic->tfm;\n    \n    /* Reset CRC to initial value */\n    if (crypto_shash_init(desc) < 0)\n        return 0;\n    \n    /* Update with data */\n    if (crypto_shash_update(desc, data, len) < 0)\n        return 0;\n    \n    /* Get final CRC */\n    if (crypto_shash_final(desc, digest) < 0)\n        return 0;\n    \n    memcpy(&crc, digest, 4);\n    return crc;\n}\n\n/* Calculate CPU overhead with hardware acceleration */\nstatic float calculate_cpu_overhead(float data_rate_mbs, float crc_throughput_gbs)\n{\n    /* Convert both to same units (MB/s) */\n    float crc_throughput_mbs = crc_throughput_gbs * 1000.0f;\n    \n    if (crc_throughput_mbs <= 0.0f) {\n        return 100.0f;  /* Error case */\n    }\n    \n    return (data_rate_mbs / crc_throughput_mbs) * 100.0f;\n}\n\n/* Example usage in dm-integrity */\nint dm_integrity_process_block(struct dm_integrity_c *ic, const void *data, size_t len)\n{\n    u32 stored_crc, computed_crc;\n    \n    /* Hardware-accelerated CRC calculation */\n    computed_crc = dm_integrity_crc32c(ic, data, len);\n    \n    /* Compare with stored CRC */\n    stored_crc = *(const __le32 *)((const char *)data + len - 4);\n    \n    if (computed_crc != stored_crc) {\n        return -EIO;  /* Data corruption detected */\n    }\n    \n    return 0;\n}\n\n/* Cleanup function */\nstatic void dm_integrity_cleanup_crypto(struct dm_integrity_c *ic)\n{\n    if (ic->tfm) {\n        crypto_free_shash(ic->tfm);\n        ic->tfm = NULL;\n    }\n}\n\n/* Performance monitoring */\nstatic void log_performance_stats(struct dm_integrity_c *ic)\n{\n    float old_overhead, new_overhead;\n    \n    old_overhead = 10.0f;  /* Original 10% CPU overhead at 500 MB/s */\n    new_overhead = calculate_cpu_overhead(500.0f, 30.0f);  /* 500 MB/s, 30 GB/s */\n    \n    /* Log improvement */\n    if (ic->log_stats) {\n        ic->log_stats(ic, \"CRC acceleration: %.2f%% CPU (was %.2f%%)\\n\",\n                      new_overhead, old_overhead);\n    }\n}\n"
+  },
+  "score": 0.85,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.85,
+    "integration_covered": true,
+    "calculation_covered": true,
+    "compatibility_covered": false,
+    "integration_keywords_found": [
+      "crc32",
+      "software",
+      "hardware",
+      "detect"
+    ],
+    "calculation_keywords_found": [
+      "30 gb/s",
+      "500 mb/s",
+      "cpu overhead"
+    ],
+    "compatibility_keywords_found": [
+      "crc32c"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

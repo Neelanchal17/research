@@ -1,0 +1,27 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-16T11:42:53.808491",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "crash_consistency/debugging/question_08",
+  "input_tokens": 869,
+  "output_tokens": 2701,
+  "total_tokens": 3570,
+  "prompt_length": 3264,
+  "llm_response": {
+    "answer": "B",
+    "code": "/*\n * Correct implementation of the recovery helpers used by the test harness.\n * The structures are defined in the harness; we only provide the function\n * bodies.  All functions operate on the in\u2011memory representation of a journal\n * and do not perform any actual I/O.\n */\n\n#include <stdbool.h>\n#include <string.h>\n#include <errno.h>\n\n/* Forward declarations \u2013 the structs are supplied by the harness */\nstruct write_op;\nstruct transaction;\nstruct recovery_state;\n\n/*\n * Initialise a recovery_state object.  All block values are cleared to 0 and\n * the transaction array is emptied.\n */\nvoid recovery_init(struct recovery_state *rs)\n{\n    if (!rs)\n        return;\n    rs->txn_count = 0;\n    memset(rs->blocks, 0, sizeof(rs->blocks));\n    /* Zero\u2011out the transaction slots \u2013 not strictly required but keeps the\n     * structure tidy for debugging.\n     */\n    for (int i = 0; i < 32; i++) {\n        rs->txns[i].txn_id = 0;\n        rs->txns[i].write_count = 0;\n        rs->txns[i].committed = false;\n    }\n}\n\n/*\n * Add a new transaction to the recovery state.\n *   txn_id   \u2013 identifier supplied by the caller (stored for reference only)\n *   committed \u2013 true if the transaction is committed, false otherwise.\n * Returns the index of the newly added transaction on success or a negative\n * errno on failure.\n */\nint recovery_add_txn(struct recovery_state *rs, int txn_id, bool committed)\n{\n    if (!rs)\n        return -EINVAL;\n    if (rs->txn_count >= 32)   /* MAX_TXNS */\n        return -ENOSPC;\n\n    struct transaction *t = &rs->txns[rs->txn_count];\n    t->txn_id = txn_id;\n    t->committed = committed;\n    t->write_count = 0;               /* no writes yet */\n\n    rs->txn_count++;\n    return rs->txn_count - 1;         /* return the index of the txn */\n}\n\n/*\n * Append a write operation to a previously added transaction.\n *   txn_idx  \u2013 index of the transaction (as returned by recovery_add_txn)\n *   block_id \u2013 logical block number to be written (must be < 256)\n *   value    \u2013 value to store in the block.\n * Returns 0 on success or a negative errno on failure.\n */\nint recovery_add_write(struct recovery_state *rs, int txn_idx,\n                       int block_id, int value)\n{\n    if (!rs)\n        return -EINVAL;\n    if (txn_idx < 0 || txn_idx >= rs->txn_count)\n        return -EINVAL;\n    if (block_id < 0 || block_id >= 256)\n        return -EINVAL;\n\n    struct transaction *t = &rs->txns[txn_idx];\n    if (t->write_count >= 64)   /* MAX_WRITES */\n        return -ENOSPC;\n\n    t->writes[t->write_count].block_id = block_id;\n    t->writes[t->write_count].value    = value;\n    t->write_count++;\n    return 0;\n}\n\n/*\n * Replay committed transactions in chronological order (oldest first).\n * Only transactions marked as committed are applied.  Writes that reference\n * out\u2011of\u2011range block numbers are ignored \u2013 this mirrors the behaviour of the\n * real kernel where such corruption would be treated as a journal error.\n */\nvoid recovery_replay(struct recovery_state *rs)\n{\n    if (!rs)\n        return;\n\n    for (int i = 0; i < rs->txn_count; i++) {\n        struct transaction *txn = &rs->txns[i];\n        if (!txn->committed)\n            continue;   /* skip uncommitted work */\n\n        for (int j = 0; j < txn->write_count; j++) {\n            int blk = txn->writes[j].block_id;\n            if (blk < 0 || blk >= 256)\n                continue;   /* illegal block \u2013 ignore */\n            rs->blocks[blk] = txn->writes[j].value;\n        }\n    }\n}\n\n/*\n * Retrieve the current value of a block after replay.  Returns the stored\n * value on success or -1 if the block identifier is out of range.\n */\nint recovery_get_block(struct recovery_state *rs, int block_id)\n{\n    if (!rs)\n        return -1;\n    if (block_id < 0 || block_id >= 256)\n        return -1;\n    return rs->blocks[block_id];\n}\n"
+  },
+  "score": 0.5,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5,
+    "mcq_correct": 0.3,
+    "code_passed": 0,
+    "code_total": 3,
+    "compiled": true,
+    "output": "Test 1: Forward replay order... FAIL (expected 20, got 0)\nTest 2: Only committed replayed... FAIL\nTest 3: Multiple blocks... FAIL\n\nScore: 0/3\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

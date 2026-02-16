@@ -1,0 +1,25 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T05:11:01.976829",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "data_integrity/basic_implementation/question_10",
+  "input_tokens": 1266,
+  "output_tokens": 4644,
+  "total_tokens": 5910,
+  "prompt_length": 4920,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n\nvoid raid_init(struct raid_lse_recovery *raid, int num_disks) {\n    // Validate input parameters\n    if (!raid || num_disks < 2 || num_disks > MAX_DISKS) {\n        return;  // Invalid parameters, do nothing (as per kernel style)\n    }\n    raid->num_disks = num_disks;\n    // Clear disk data and LSE map\n    memset(raid->disks, 0, sizeof(raid->disks));\n    memset(raid->lse_map, 0, sizeof(raid->lse_map));\n}\n\nbool raid_write_stripe(struct raid_lse_recovery *raid, int stripe_num,\n                       u8 data_blocks[][BLOCK_SIZE], int num_data_blocks) {\n    // Validate inputs\n    if (!raid || !data_blocks || stripe_num < 0 || stripe_num >= MAX_STRIPES) {\n        return false;\n    }\n    if (num_data_blocks != raid->num_disks - 1) {\n        return false;  // Must match number of data disks\n    }\n    // Write data blocks\n    for (int i = 0; i < num_data_blocks; i++) {\n        memcpy(&raid->disks[i][stripe_num * BLOCK_SIZE],\n               data_blocks[i], BLOCK_SIZE);\n        // Clear LSE on write (successful write repairs the sector)\n        raid->lse_map[i][stripe_num] = false;\n    }\n    // Compute parity via XOR\n    int parity_disk = raid->num_disks - 1;\n    for (int byte = 0; byte < BLOCK_SIZE; byte++) {\n        u8 parity = 0;\n        for (int disk = 0; disk < num_data_blocks; disk++) {\n            parity ^= data_blocks[disk][byte];\n        }\n        raid->disks[parity_disk][stripe_num * BLOCK_SIZE + byte] = parity;\n        // Clear LSE on parity disk after write\n        raid->lse_map[parity_disk][stripe_num] = false;\n    }\n    return true;\n}\n\nbool raid_read_block(struct raid_lse_recovery *raid, int disk, int stripe,\n                     u8 *buffer) {\n    // Validate inputs\n    if (!raid || !buffer) {\n        return false;\n    }\n    if (disk < 0 || disk >= raid->num_disks ||\n        stripe < 0 || stripe >= MAX_STRIPES) {\n        return false;\n    }\n    // Check for LSE\n    if (raid->lse_map[disk][stripe]) {\n        return false;  // LSE detected, data unreadable\n    }\n    // Copy data\n    memcpy(buffer, &raid->disks[disk][stripe * BLOCK_SIZE], BLOCK_SIZE);\n    return true;\n}\n\nvoid raid_inject_lse(struct raid_lse_recovery *raid, int disk, int stripe) {\n    if (!raid) {\n        return;\n    }\n    if (disk < 0 || disk >= raid->num_disks ||\n        stripe < 0 || stripe >= MAX_STRIPES) {\n        return;  // Out of bounds, ignore\n    }\n    raid->lse_map[disk][stripe] = true;\n}\n\nbool raid_recover_from_lse(struct raid_lse_recovery *raid, int failed_disk,\n                           int stripe, u8 *buffer) {\n    // Validate inputs\n    if (!raid || !buffer) {\n        return false;\n    }\n    if (failed_disk < 0 || failed_disk >= raid->num_disks ||\n        stripe < 0 || stripe >= MAX_STRIPES) {\n        return false;\n    }\n    // Check if the specified location actually has an LSE\n    if (!raid->lse_map[failed_disk][stripe]) {\n        return false;\n    }\n    // Count LSEs in this stripe\n    int lse_count = 0;\n    for (int disk = 0; disk < raid->num_disks; disk++) {\n        if (raid->lse_map[disk][stripe]) {\n            lse_count++;\n        }\n    }\n    if (lse_count > 1) {\n        return false;  // Multiple LSEs, cannot recover\n    }\n    // Reconstruct data via XOR of all other disks\n    memset(buffer, 0, BLOCK_SIZE);\n    for (int disk = 0; disk < raid->num_disks; disk++) {\n        if (disk == failed_disk) {\n            continue;  // Skip the failed disk\n        }\n        // Read from other disks (assume no other LSEs)\n        for (int byte = 0; byte < BLOCK_SIZE; byte++) {\n            buffer[byte] ^= raid->disks[disk][stripe * BLOCK_SIZE + byte];\n        }\n    }\n    return true;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 4,
+    "total": 4,
+    "compiled": true,
+    "output": "Test 1 (write stripe): PASS\nTest 2 (normal read): PASS\nTest 3 (LSE detected): PASS\nTest 4 (recovery): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

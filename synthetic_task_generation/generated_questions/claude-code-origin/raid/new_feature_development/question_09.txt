@@ -1,0 +1,269 @@
+# New Feature Development Question 9: RAID Tiered Storage Support
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** RAID, Tiered Storage, Hot/Cold Data, Data Migration
+**Language:** C
+
+**Task:**
+Implement tiered storage support for a RAID array with SSD (fast) and HDD (slow)
+tiers. Hot data should be migrated to SSD while cold data moves to HDD based
+on access frequency tracking.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define BLOCK_SIZE 64
+#define SSD_BLOCKS 32
+#define HDD_BLOCKS 128
+#define HOT_THRESHOLD 5
+#define COLD_THRESHOLD 2
+
+typedef struct {
+    uint8_t data[BLOCK_SIZE];
+    int access_count;
+    int last_access;
+} TieredBlock;
+
+typedef struct {
+    TieredBlock ssd[SSD_BLOCKS];
+    TieredBlock hdd[HDD_BLOCKS];
+    int ssd_used;
+    int hdd_used;
+    int current_time;
+    int promotions;
+    int demotions;
+} TieredRAID;
+
+/* Initialize tiered storage */
+void tier_init(TieredRAID *array);
+
+/* Write to array (auto-places in appropriate tier) */
+int tier_write(TieredRAID *array, int block_id, uint8_t *data);
+
+/* Read from array (updates access stats) */
+int tier_read(TieredRAID *array, int block_id, uint8_t *output);
+
+/* Check if block is on SSD tier */
+bool tier_is_on_ssd(TieredRAID *array, int block_id);
+
+/* Run one migration cycle (promote hot, demote cold) */
+int tier_migrate(TieredRAID *array);
+
+/* Get promotion count */
+int tier_promotions(TieredRAID *array);
+
+/* Advance time (for aging access counts) */
+void tier_advance_time(TieredRAID *array);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define BLOCK_SIZE 8
+#define SSD_BLOCKS 4
+#define HDD_BLOCKS 16
+#define HOT_THRESHOLD 3
+#define COLD_THRESHOLD 1
+
+typedef struct {
+    uint8_t data[BLOCK_SIZE];
+    int access_count;
+    int last_access;
+} TieredBlock;
+
+typedef struct {
+    TieredBlock ssd[SSD_BLOCKS];
+    TieredBlock hdd[HDD_BLOCKS];
+    int ssd_used;
+    int hdd_used;
+    int current_time;
+    int promotions;
+    int demotions;
+} TieredRAID;
+
+__STUDENT_CODE__
+
+int main() {
+    TieredRAID array;
+    uint8_t data[BLOCK_SIZE];
+    uint8_t output[BLOCK_SIZE];
+    int passed = 0;
+
+    /* Test 1: New writes go to HDD by default */
+    tier_init(&array);
+    memset(data, 0xAA, BLOCK_SIZE);
+    tier_write(&array, 0, data);
+
+    if (!tier_is_on_ssd(&array, 0)) {
+        printf("Test 1 (write to HDD): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (write to HDD): FAIL\n");
+    }
+
+    /* Test 2: Frequent access promotes to SSD */
+    tier_init(&array);
+    memset(data, 0xBB, BLOCK_SIZE);
+    tier_write(&array, 0, data);
+
+    /* Access multiple times */
+    for (int i = 0; i < HOT_THRESHOLD + 1; i++) {
+        tier_read(&array, 0, output);
+    }
+    tier_migrate(&array);
+
+    if (tier_is_on_ssd(&array, 0)) {
+        printf("Test 2 (hot promotion): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (hot promotion): FAIL\n");
+    }
+
+    /* Test 3: Data integrity after migration */
+    memset(data, 0xBB, BLOCK_SIZE);
+    tier_read(&array, 0, output);
+
+    if (memcmp(output, data, BLOCK_SIZE) == 0) {
+        printf("Test 3 (data integrity): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (data integrity): FAIL\n");
+    }
+
+    /* Test 4: Promotion count tracked */
+    if (tier_promotions(&array) >= 1) {
+        printf("Test 4 (promotion count): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (promotion count): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void tier_init(TieredRAID *array) {
+    memset(array, 0, sizeof(TieredRAID));
+    array->ssd_used = 0;
+    array->hdd_used = 0;
+    array->current_time = 0;
+    array->promotions = 0;
+    array->demotions = 0;
+
+    /* Mark all blocks as unused with negative access count */
+    for (int i = 0; i < SSD_BLOCKS; i++) {
+        array->ssd[i].access_count = -1;
+    }
+    for (int i = 0; i < HDD_BLOCKS; i++) {
+        array->hdd[i].access_count = -1;
+    }
+}
+
+static int find_in_ssd(TieredRAID *array, int block_id) {
+    for (int i = 0; i < SSD_BLOCKS; i++) {
+        if (array->ssd[i].access_count >= 0 && i == block_id % SSD_BLOCKS) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int find_in_hdd(TieredRAID *array, int block_id) {
+    if (block_id < HDD_BLOCKS && array->hdd[block_id].access_count >= 0) {
+        return block_id;
+    }
+    return -1;
+}
+
+int tier_write(TieredRAID *array, int block_id, uint8_t *data) {
+    if (block_id < 0 || block_id >= HDD_BLOCKS) {
+        return -1;
+    }
+
+    /* New writes go to HDD */
+    array->hdd[block_id].access_count = 0;
+    array->hdd[block_id].last_access = array->current_time;
+    memcpy(array->hdd[block_id].data, data, BLOCK_SIZE);
+    array->hdd_used++;
+
+    return 0;
+}
+
+int tier_read(TieredRAID *array, int block_id, uint8_t *output) {
+    /* Check SSD first */
+    int ssd_idx = find_in_ssd(array, block_id);
+    if (ssd_idx >= 0) {
+        array->ssd[ssd_idx].access_count++;
+        array->ssd[ssd_idx].last_access = array->current_time;
+        memcpy(output, array->ssd[ssd_idx].data, BLOCK_SIZE);
+        return 0;
+    }
+
+    /* Check HDD */
+    int hdd_idx = find_in_hdd(array, block_id);
+    if (hdd_idx >= 0) {
+        array->hdd[hdd_idx].access_count++;
+        array->hdd[hdd_idx].last_access = array->current_time;
+        memcpy(output, array->hdd[hdd_idx].data, BLOCK_SIZE);
+        return 0;
+    }
+
+    return -1;  /* Not found */
+}
+
+bool tier_is_on_ssd(TieredRAID *array, int block_id) {
+    return find_in_ssd(array, block_id) >= 0;
+}
+
+int tier_migrate(TieredRAID *array) {
+    /* Find hot blocks on HDD to promote */
+    for (int i = 0; i < HDD_BLOCKS; i++) {
+        if (array->hdd[i].access_count >= HOT_THRESHOLD) {
+            /* Find free SSD slot */
+            int ssd_slot = i % SSD_BLOCKS;
+            if (array->ssd[ssd_slot].access_count < 0 ||
+                array->ssd[ssd_slot].access_count <= COLD_THRESHOLD) {
+
+                /* Demote existing SSD block if needed */
+                if (array->ssd[ssd_slot].access_count >= 0) {
+                    /* Would need to move back to HDD */
+                    array->demotions++;
+                }
+
+                /* Promote HDD block to SSD */
+                memcpy(array->ssd[ssd_slot].data, array->hdd[i].data,
+                       BLOCK_SIZE);
+                array->ssd[ssd_slot].access_count = array->hdd[i].access_count;
+                array->ssd[ssd_slot].last_access = array->hdd[i].last_access;
+                array->hdd[i].access_count = -1;  /* Mark as moved */
+                array->promotions++;
+            }
+        }
+    }
+
+    return array->promotions;
+}
+
+int tier_promotions(TieredRAID *array) {
+    return array->promotions;
+}
+
+void tier_advance_time(TieredRAID *array) {
+    array->current_time++;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 4 points
+- Pass threshold: 4/4 (100%)

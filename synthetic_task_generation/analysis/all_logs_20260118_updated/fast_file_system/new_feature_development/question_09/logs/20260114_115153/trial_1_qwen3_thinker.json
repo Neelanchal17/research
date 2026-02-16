@@ -1,0 +1,39 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-14T16:03:23.958617",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "fast_file_system/new_feature_development/question_09",
+  "input_tokens": 786,
+  "output_tokens": 1570,
+  "total_tokens": 2356,
+  "prompt_length": 3359,
+  "llm_response": {
+    "design": "/* Implementation of cross-directory locality tracking for ext4 */\n\nvoid ext4_record_access(struct ext4_locality_tracker *lt, u32 inode)\n{\n    /* Record access event in circular buffer */\n    lt->recent[lt->recent_head].inode = inode;\n    lt->recent[lt->recent_head].timestamp = jiffies;\n    lt->recent_head = (lt->recent_head + 1) % ARRAY_SIZE(lt->recent);\n\n    /* Process all recent events within correlation window */\n    u64 window_start = jiffies - lt->correlation_window;\n    for (int i = 0; i < ARRAY_SIZE(lt->recent); i++) {\n        int idx = (lt->recent_head + i) % ARRAY_SIZE(lt->recent);\n        if (lt->recent[idx].timestamp >= window_start) {\n            if (lt->recent[idx].inode != inode) {\n                ext4_update_correlation(lt, inode, lt->recent[idx].inode);\n            }\n        } else {\n            break;\n        }\n    }\n}\n\nvoid ext4_update_correlation(struct ext4_locality_tracker *lt,\n                             u32 inode1, u32 inode2)\n{\n    /* Ensure inode1 < inode2 to avoid duplicate entries */\n    if (inode1 == inode2)\n        return;\n    if (inode1 > inode2) {\n        u32 tmp = inode1;\n        inode1 = inode2;\n        inode2 = tmp;\n    }\n\n    /* Find existing correlation entry */\n    int idx;\n    for (idx = 0; idx < lt->correlation_count; idx++) {\n        if (lt->correlations[idx].inode1 == inode1 &&\n            lt->correlations[idx].inode2 == inode2) {\n            break;\n        }\n    }\n\n    /* If not found, create new entry */\n    if (idx == lt->correlation_count) {\n        if (lt->correlation_count >= EXT4_MAX_CORRELATIONS)\n            return;\n        lt->correlations[idx].inode1 = inode1;\n        lt->correlations[idx].inode2 = inode2;\n        lt->correlations[idx].score = 0;\n        lt->correlation_count++;\n    }\n\n    /* Update score - exponential decay with new access */\n    lt->correlations[idx].score = min(100U, lt->correlations[idx].score + 5);\n}\n\nu32 ext4_find_correlated_group(struct ext4_locality_tracker *lt, u32 inode)\n{\n    /* Find best correlated inode that has high enough score */\n    u32 best_correlated_inode = 0;\n    u32 max_score = EXT4_CORRELATION_THRESHOLD;\n\n    for (int i = 0; i < lt->correlation_count; i++) {\n        struct ext4_inode_correlation *corr = &lt->correlations[i];\n        if (corr->score < max_score)\n            continue;\n\n        if (corr->inode1 == inode && corr->score > max_score) {\n            max_score = corr->score;\n            best_correlated_inode = corr->inode2;\n        } else if (corr->inode2 == inode && corr->score > max_score) {\n            max_score = corr->score;\n            best_correlated_inode = corr->inode1;\n        }\n    }\n\n    /* If no strong correlation found, return 0 (no suggestion) */\n    if (!best_correlated_inode)\n        return 0;\n\n    /* In real implementation, would call ext4_inode_to_goal_group()\n     * to find block group of correlated inode. Here we return inode\n     * directly as a placeholder for the actual block group number */\n    return best_correlated_inode;\n}\n\nint ext4_build_correlation_clusters(struct ext4_locality_tracker *lt)\n{\n    /* Simple clustering using union-find approach */\n    #define MAX_CLUSTERS 64\n    u32 cluster_head[MAX_CLUSTERS] = {0};\n    int cluster_size[MAX_CLUSTERS] = {0};\n    int cluster_count = 0;\n\n    /* First pass: find strong correlations */\n    for (int i = 0; i < lt->correlation_count; i++) {\n        if (lt->correlations[i].score < EXT4_CORRELATION_THRESHOLD)\n            continue;\n\n        u32 inode1 = lt->correlations[i].inode1;\n        u32 inode2 = lt->correlations[i].inode2;\n\n        /* Find existing clusters for both inodes */\n        int c1 = -1, c2 = -1;\n        for (int c = 0; c < cluster_count; c++) {\n            if (cluster_head[c] == inode1) {\n                c1 = c;\n            } else if (cluster_head[c] == inode2) {\n                c2 = c;\n            }\n        }\n\n        /* Case 1: neither inode in a cluster */\n        if (c1 == -1 && c2 == -1) {\n            if (cluster_count >= MAX_CLUSTERS)\n                continue;\n            cluster_head[cluster_count] = inode1;\n            cluster_size[cluster_count] = 2;\n            c1 = cluster_count++;\n        }\n        /* Case 2: inode1 in cluster, inode2 not */\n        else if (c1 != -1 && c2 == -1) {\n            cluster_size[c1]++;\n        }\n        /* Case 3: inode2 in cluster, inode1 not */\n        else if (c1 == -1 && c2 != -1) {\n            cluster_head[c2] = inode1;  /* Make inode1 new cluster head */\n            cluster_size[c2]++;\n        }\n        /* Case 4: both in different clusters - merge */\n        else if (c1 != c2) {\n            /* Move smaller cluster into larger one */\n            if (cluster_size[c1] < cluster_size[c2]) {\n                int tmp = c1;\n                c1 = c2;\n                c2 = tmp;\n            }\n            cluster_size[c1] += cluster_size[c2];\n            /* Replace cluster c2 with last cluster */\n            cluster_head[c2] = cluster_head[--cluster_count];\n            cluster_size[c2] = cluster_size[cluster_count];\n        }\n    }\n\n    /* In real implementation, would use clusters for file relocation */\n    return cluster_count;\n}\n\n/* Helper function to get current jiffies - in kernel this would be\n * a macro, but for this implementation we'll define a placeholder */\nstatic u64 jiffies = 0;\nstatic void update_jiffies(void)\n{\n    jiffies++;\n}"
+  },
+  "score": 0.625,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.625,
+    "concepts_found": [
+      "correlation",
+      "cross-directory",
+      "locality",
+      "cluster",
+      "window"
+    ],
+    "concepts_expected": [
+      "correlation",
+      "cross-directory",
+      "locality",
+      "access pattern",
+      "cluster",
+      "colocation",
+      "temporal",
+      "window"
+    ],
+    "coverage": "5/8"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,40 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-16T11:05:39.759523",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "data_integrity/performance_optimizations/question_11",
+  "input_tokens": 1023,
+  "output_tokens": 1387,
+  "total_tokens": 2410,
+  "prompt_length": 4216,
+  "llm_response": {
+    "code": "/*\n * Probabilistic verification implementation \u2013 kernel\u2011style API\n * Adapted for a userspace test harness (no kernel headers).\n * Uses C11 atomics and standard library functions only.\n */\n\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <stdatomic.h>\n\n/* Constants \u2013 can be overridden by caller */\n#ifndef SAMPLE_RATE_PERCENT\n#define SAMPLE_RATE_PERCENT 10\n#endif\n#ifndef BURST_VERIFY_COUNT\n#define BURST_VERIFY_COUNT 100\n#endif\n\n/* Forward declaration of the structure \u2013 the real definition is provided\n * by the test harness.  We only need to know the member names.\n */\nstruct probabilistic_verifier {\n    atomic_int sample_rate;            /* 0\u2011100 percent */\n    atomic_int consecutive_failures;  /* burst counter */\n    uint64_t *critical_sectors;        /* always\u2011verify list */\n    size_t critical_count;             /* number of entries */\n    /* spinlock not needed for this simple implementation */\n};\n\n/* Helper: simple bounded PRNG using the C library.  The kernel uses\n * prandom_u32_max(n) which returns a uniformly distributed value in\n * [0, n).  We emulate the same behaviour with rand().  The caller must\n * ensure that srand() has been seeded once (e.g. in test setup).\n */\nstatic inline uint32_t prandom_u32_max(uint32_t max)\n{\n    return (uint32_t)(rand() % max);\n}\n\n/* prob_verifier_init - Initialise the verifier structure.\n * The caller supplies the desired sample rate (0\u2011100).  All atomic\n * counters are set to a known state and the critical\u2011sector list is\n * cleared.\n */\nstatic void prob_verifier_init(struct probabilistic_verifier *pv,\n                               int sample_rate)\n{\n    if (!pv)\n        return;\n\n    if (sample_rate < 0)\n        sample_rate = 0;\n    if (sample_rate > 100)\n        sample_rate = 100;\n\n    atomic_store(&pv->sample_rate, sample_rate);\n    atomic_store(&pv->consecutive_failures, 0);\n    pv->critical_sectors = NULL;\n    pv->critical_count = 0;\n    /* No explicit spin\u2011lock initialisation \u2013 the harness provides one\n     * if required.\n     */\n}\n\n/* prob_should_verify - Decide whether the current read should be\n * integrity\u2011checked.\n *   1. If a burst verification is active (consecutive_failures > 0),\n *      consume one token and return true.\n *   2. If the sector is in the critical list, always verify.\n *   3. Otherwise perform random sampling based on the configured rate.\n */\nstatic bool prob_should_verify(struct probabilistic_verifier *pv,\n                               uint64_t sector)\n{\n    int failures;\n\n    if (!pv)\n        return false;\n\n    /* 1. Burst\u2011verify mode after a failure */\n    failures = atomic_load(&pv->consecutive_failures);\n    if (failures > 0) {\n        /* Decrement atomically \u2013 a simple fetch_sub is sufficient */\n        atomic_fetch_sub(&pv->consecutive_failures, 1);\n        return true;\n    }\n\n    /* 2. Critical\u2011sector shortcut */\n    if (pv->critical_sectors) {\n        for (size_t i = 0; i < pv->critical_count; ++i) {\n            if (pv->critical_sectors[i] == sector)\n                return true;\n        }\n    }\n\n    /* 3. Random sampling */\n    return prandom_u32_max(100) < (uint32_t)atomic_load(&pv->sample_rate);\n}\n\n/* prob_record_failure - Called when a verification check discovers\n * corruption.  It triggers a burst of full\u2011verify reads to quickly\n * isolate the problem.\n */\nstatic void prob_record_failure(struct probabilistic_verifier *pv)\n{\n    if (!pv)\n        return;\n\n    atomic_store(&pv->consecutive_failures, BURST_VERIFY_COUNT);\n    /* In kernel code pr_warn() would be used; here we fall back to\n     * stderr output so the behaviour is observable in tests.\n     */\n    fprintf(stderr, \"dm-integrity: corruption detected, entering full verify mode\\n\");\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "sampling_covered": true,
+    "adaptive_covered": true,
+    "risk_covered": true,
+    "sampling_keywords_found": [
+      "sample",
+      "probabilistic",
+      "random",
+      "rate"
+    ],
+    "adaptive_keywords_found": [
+      "failure",
+      "consecutive",
+      "critical",
+      "always verify"
+    ],
+    "risk_keywords_found": [
+      "corrupt",
+      "use"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,33 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T21:28:04.223679",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_212347",
+  "question_path": "data_integrity/performance_optimizations/question_06",
+  "input_tokens": 1028,
+  "output_tokens": 1598,
+  "total_tokens": 2626,
+  "prompt_length": 4053,
+  "llm_response": {
+    "code": "/*\n * Batch verification implementation for dm\u2011integrity (user\u2011space mock).\n * The surrounding test harness supplies the kernel\u2011like structures\n * (list_head, spinlock_t, workqueue_struct, work_struct) and helper macros\n * (INIT_LIST_HEAD, INIT_WORK, container_of, etc.).  This file only provides\n * the functional bodies required by the question \u2013 no redefinition of any\n * struct or kernel header inclusion.\n */\n\n#include <stdlib.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <string.h>\n\n/* Forward declarations of kernel\u2011like helpers that the harness provides. */\nextern void spin_lock(spinlock_t *lock);\nextern void spin_unlock(spinlock_t *lock);\nextern struct workqueue_struct *alloc_workqueue(const char *name,\n                                                unsigned int flags,\n                                                int max_active);\nextern bool queue_work(struct workqueue_struct *wq, struct work_struct *work);\nextern void INIT_WORK(struct work_struct *work,\n                      void (*func)(struct work_struct *));\nextern void INIT_LIST_HEAD(struct list_head *list);\nextern void list_add_tail(struct list_head *new, struct list_head *head);\nextern void list_splice_init(struct list_head *list, struct list_head *head);\nextern void list_for_each_entry_safe(struct verify_item *,\n                                      struct verify_item *,\n                                      struct list_head *, list);\nextern uint32_t crc32(uint32_t crc, const void *buf, size_t size);\n\n/* The structures are declared in the harness; we only refer to them. */\nstruct verify_item {\n    struct list_head list;\n    uint64_t sector;\n    void *data;\n    uint32_t stored_checksum;\n    bool valid;\n};\n\nstruct batch_verifier {\n    struct list_head pending;\n    spinlock_t lock;\n    int count;\n    int batch_size;\n    struct workqueue_struct *verify_wq;\n    struct work_struct verify_work;\n};\n\n/* Forward declaration of the work handler \u2013 defined later. */\nstatic void do_batch_verify(struct work_struct *work);\n\n/* Initialise a batch_verifier instance.\n *   bv          \u2013 pointer to the verifier object (allocated by the caller)\n *   batch_size  \u2013 number of items to accumulate before dispatch.\n */\nstatic void batch_verify_init(struct batch_verifier *bv, int batch_size)\n{\n    INIT_LIST_HEAD(&bv->pending);\n    spin_lock_init(&bv->lock);\n    bv->count = 0;\n    bv->batch_size = batch_size;\n    bv->verify_wq = alloc_workqueue(\"dm-integrity-batch\",\n                                    /* WQ_UNBOUND | WQ_HIGHPRI */ 0,\n                                    0);\n    INIT_WORK(&bv->verify_work, do_batch_verify);\n}\n\n/* Queue a single verification request.\n * Returns 0 on success or -ENOMEM on allocation failure.\n */\nstatic int queue_verification(struct batch_verifier *bv,\n                              uint64_t sector,\n                              void *data,\n                              uint32_t stored_cs)\n{\n    struct verify_item *item;\n\n    item = malloc(sizeof(*item));\n    if (!item)\n        return -ENOMEM;\n\n    item->sector = sector;\n    item->data = data;\n    item->stored_checksum = stored_cs;\n    item->valid = false;\n    INIT_LIST_HEAD(&item->list);\n\n    spin_lock(&bv->lock);\n    list_add_tail(&item->list, &bv->pending);\n    bv->count++;\n\n    if (bv->count >= bv->batch_size) {\n        /* Dispatch the batch to the dedicated workqueue. */\n        queue_work(bv->verify_wq, &bv->verify_work);\n    }\n    spin_unlock(&bv->lock);\n\n    return 0;\n}\n\n/* Work\u2011queue handler that processes a full batch.\n * The pending list is atomically spliced into a local list so that new\n * requests can continue to be queued while this batch is processed.\n */\nstatic void do_batch_verify(struct work_struct *work)\n{\n    struct batch_verifier *bv = container_of(work, struct batch_verifier, verify_work);\n    struct verify_item *item, *tmp;\n    LIST_HEAD(batch);\n\n    /* Grab the current batch under lock. */\n    spin_lock(&bv->lock);\n    list_splice_init(&bv->pending, &batch);\n    bv->count = 0;\n    spin_unlock(&bv->lock);\n\n    /* Walk the batch and verify each entry. */\n    list_for_each_entry_safe(item, tmp, &batch, list) {\n        uint32_t computed;\n\n        if (!item->data) {\n            item->valid = false;\n            goto free_item;\n        }\n\n        computed = crc32(0, item->data, (size_t)PAGE_SIZE);\n        item->valid = (computed == item->stored_checksum);\n\n    free_item:\n        /* In a real kernel driver this would signal completion to the\n         * requester.  For the user\u2011space mock we simply free the item.\n         */\n        free(item);\n    }\n}\n"
+  },
+  "score": 0.4,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.4,
+    "batching_covered": true,
+    "async_covered": false,
+    "tradeoff_covered": false,
+    "batching_keywords_found": [
+      "batch",
+      "queue",
+      "pending",
+      "batch_size",
+      "accumulate"
+    ],
+    "async_keywords_found": [],
+    "tradeoff_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

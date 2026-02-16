@@ -1,0 +1,140 @@
+# Debugging Question 4: Scrubber Race Condition
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** Scrubbing, Concurrency
+**Language:** C
+
+**Context:**
+Why does the scrubber report false corruptions?
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3  #include <pthread.h>
+  4
+  5  struct scrubber {
+  6      pthread_mutex_t lock;
+  7  };
+  8
+  9  bool scrub_block(struct scrubber *s, uint32_t block_id) {
+ 10      /* Read block */
+ 11      uint8_t *data = storage_read(block_id);
+ 12      uint32_t stored_cs = checksum_store_get(block_id);
+ 13
+ 14      /* BUG: Block might be modified between read and verification */
+ 15      /* No lock held during this window */
+ 16
+ 17      uint32_t computed_cs = compute_checksum(data);
+ 18      if (computed_cs != stored_cs) {
+ 19          report_corruption(block_id);
+ 20          return false;
+ 21      }
+ 22      return true;
+ 23  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 11-12 (race condition - block may be modified between read and checksum verification)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+bool scrub_block(struct scrubber *s, uint32_t block_id) {
+    pthread_mutex_lock(&s->lock);
+
+    /* Read block and checksum atomically */
+    uint8_t *data = storage_read(block_id);
+    uint32_t stored_cs = checksum_store_get(block_id);
+    uint32_t computed_cs = compute_checksum(data);
+
+    pthread_mutex_unlock(&s->lock);
+
+    if (computed_cs != stored_cs) {
+        report_corruption(block_id);
+        return false;
+    }
+    return true;
+}
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <pthread.h>
+
+static uint8_t block_data[1024][64];
+static uint32_t block_checksums[1024];
+
+uint8_t *storage_read(uint32_t block_id) {
+    return block_data[block_id];
+}
+
+uint32_t checksum_store_get(uint32_t block_id) {
+    return block_checksums[block_id];
+}
+
+uint32_t compute_checksum(const uint8_t *data) {
+    uint32_t sum = 0;
+    for (int i = 0; i < 64; i++) sum += data[i];
+    return sum;
+}
+
+void report_corruption(uint32_t block_id) {}
+
+struct scrubber {
+    pthread_mutex_t lock;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct scrubber s;
+    pthread_mutex_init(&s.lock, NULL);
+
+    /* Setup test block */
+    memset(block_data[0], 'A', 64);
+    block_checksums[0] = compute_checksum(block_data[0]);
+
+    /* Test 1: Valid block passes */
+    if (scrub_block(&s, 0)) {
+        printf("Test 1 (valid block): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (valid block): FAIL\n");
+    }
+
+    /* Test 2: Corrupted block detected */
+    block_data[1][0] = 'X';
+    block_checksums[1] = compute_checksum(block_data[0]);  /* Wrong checksum */
+    if (!scrub_block(&s, 1)) {
+        printf("Test 2 (corruption detected): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (corruption detected): FAIL\n");
+    }
+
+    /* Test 3: Lock is used */
+    if (pthread_mutex_trylock(&s.lock) == 0) {
+        pthread_mutex_unlock(&s.lock);
+        printf("Test 3 (lock available): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (lock available): FAIL\n");
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed == 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

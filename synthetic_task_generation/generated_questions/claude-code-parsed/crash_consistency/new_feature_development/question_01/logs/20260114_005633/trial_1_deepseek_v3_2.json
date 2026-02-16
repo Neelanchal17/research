@@ -1,0 +1,24 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-14T06:35:07.861534",
+  "model": "sglang-deepseek-v3.2",
+  "run_timestamp": "20260114_005633",
+  "question_path": "crash_consistency/new_feature_development/question_01",
+  "input_tokens": 940,
+  "output_tokens": 1344,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\nvoid jfs_init(JournaledFS *jfs) {\n    if (!jfs) return;\n    memset(jfs->entries, 0, sizeof(jfs->entries));\n    jfs->entry_count = 0;\n    jfs->next_lsn = 1;\n    memset(jfs->disk, 0, sizeof(jfs->disk));\n    jfs->next_txn_id = 1;\n}\n\nint jfs_begin_txn(JournaledFS *jfs) {\n    if (!jfs) return -1;\n    int txn_id = jfs->next_txn_id++;\n    return txn_id;\n}\n\nbool jfs_write(JournaledFS *jfs, int txn, int block_id, const uint8_t *data) {\n    if (!jfs || block_id < 0 || block_id >= MAX_BLOCKS || !data || txn < 0) return false;\n    if (jfs->entry_count >= MAX_JOURNAL_ENTRIES) return false;\n    JournalEntry *entry = &jfs->entries[jfs->entry_count];\n    entry->lsn = jfs->next_lsn++;\n    entry->txn_id = txn;\n    entry->block_id = block_id;\n    memcpy(entry->old_data, jfs->disk[block_id], BLOCK_SIZE);\n    memcpy(entry->new_data, data, BLOCK_SIZE);\n    entry->state = TXN_ACTIVE;\n    jfs->entry_count++;\n    return true;\n}\n\nbool jfs_commit(JournaledFS *jfs, int txn) {\n    if (!jfs || txn < 0) return false;\n    bool found = false;\n    for (int i = 0; i < jfs->entry_count; i++) {\n        if (jfs->entries[i].txn_id == txn && jfs->entries[i].state == TXN_ACTIVE) {\n            jfs->entries[i].state = TXN_COMMITTED;\n            found = true;\n        }\n    }\n    return found;\n}\n\nbool jfs_abort(JournaledFS *jfs, int txn) {\n    if (!jfs || txn < 0) return false;\n    bool found = false;\n    for (int i = jfs->entry_count - 1; i >= 0; i--) {\n        if (jfs->entries[i].txn_id == txn && jfs->entries[i].state == TXN_ACTIVE) {\n            jfs->entries[i].state = TXN_ABORTED;\n            memmove(&jfs->entries[i], &jfs->entries[i + 1], (jfs->entry_count - i - 1) * sizeof(JournalEntry));\n            jfs->entry_count--;\n            found = true;\n        }\n    }\n    return found;\n}\n\nint jfs_checkpoint(JournaledFS *jfs) {\n    if (!jfs) return -1;\n    int count = 0;\n    for (int i = 0; i < jfs->entry_count; i++) {\n        if (jfs->entries[i].state == TXN_COMMITTED) {\n            int block_id = jfs->entries[i].block_id;\n            memcpy(jfs->disk[block_id], jfs->entries[i].new_data, BLOCK_SIZE);\n            jfs->entries[i].state = TXN_CHECKPOINTED;\n            count++;\n        }\n    }\n    int idx = 0;\n    for (int i = 0; i < jfs->entry_count; i++) {\n        if (jfs->entries[i].state != TXN_CHECKPOINTED) {\n            if (i != idx) {\n                jfs->entries[idx] = jfs->entries[i];\n            }\n            idx++;\n        }\n    }\n    jfs->entry_count = idx;\n    return count;\n}\n\nint jfs_recover(JournaledFS *jfs) {\n    if (!jfs) return -1;\n    int count = 0;\n    for (int i = 0; i < jfs->entry_count; i++) {\n        if (jfs->entries[i].state == TXN_COMMITTED) {\n            int block_id = jfs->entries[i].block_id;\n            memcpy(jfs->disk[block_id], jfs->entries[i].new_data, BLOCK_SIZE);\n            jfs->entries[i].state = TXN_CHECKPOINTED;\n            count++;\n        } else if (jfs->entries[i].state == TXN_ACTIVE) {\n            jfs->entries[i].state = TXN_ABORTED;\n        }\n    }\n    int idx = 0;\n    for (int i = 0; i < jfs->entry_count; i++) {\n        if (jfs->entries[i].state != TXN_ABORTED) {\n            if (i != idx) {\n                jfs->entries[idx] = jfs->entries[i];\n            }\n            idx++;\n        }\n    }\n    jfs->entry_count = idx;\n    return count;\n}\n\nbool jfs_read_block(JournaledFS *jfs, int block_id, uint8_t *read_buf) {\n    if (!jfs || block_id < 0 || block_id >= MAX_BLOCKS || !read_buf) return false;\n    memcpy(read_buf, jfs->disk[block_id], BLOCK_SIZE);\n    return true;\n}\n"
+  },
+  "score": 0.6666666666666666,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6666666666666666,
+    "passed": 4,
+    "total": 6,
+    "compiled": true,
+    "output": "Test 1: Initialize journaled filesystem... FAIL\nTest 2: Begin transaction... PASS\nTest 3: Write and commit transaction... PASS\nTest 4: Read after commit... FAIL\nTest 5: Abort discards changes... PASS\nTest 6: Recovery replays committed... PASS\n\nScore: 4/6\n"
+  },
+  "error": null,
+  "prompt_length": 3450,
+  "total_tokens": 2284
+}

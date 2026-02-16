@@ -1,0 +1,51 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-16T00:32:09.548805",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_002959",
+  "question_path": "data_integrity/new_feature_development/question_04",
+  "input_tokens": 1403,
+  "output_tokens": 2577,
+  "total_tokens": 3980,
+  "prompt_length": 5450,
+  "llm_response": {
+    "code": "/*\n * dm-integrity corruption forensics implementation (user-space version)\n * This file provides the core analysis functions required by the test harness.\n * It deliberately avoids any kernel-specific headers and uses only standard C\n * library facilities as mandated by the problem statement.\n */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <stddef.h>\n\n/* Minimal helpers that mimic kernel macros */\n#ifndef MIN\n# define MIN(a,b) ((a) < (b) ? (a) : (b))\n#endif\n\n/* Assume list_head and related list primitives are defined by the harness */\n/* extern struct list_head { struct list_head *next, *prev; }; */\n/* extern void INIT_LIST_HEAD(struct list_head *list); */\n/* extern void list_add_tail(struct list_head *new, struct list_head *head); */\n/* extern void spin_lock_init(void *lock); */\n/* extern void spin_lock(void *lock); */\n/* extern void spin_unlock(void *lock); */\n/* extern void pr_warn(const char *fmt, ...); */\n/* extern unsigned long jiffies; */\n/* extern int atomic_inc(int *v); */\n/* extern int atomic_set(int *v, int val); */\n/* extern int atomic_read(const int *v); */\n\n/* Helper to count bits set in a byte \u2013 equivalent to kernel's hweight8 */\nstatic inline int hweight8(uint8_t x)\n{\n    return __builtin_popcount((unsigned int)x);\n}\n\n/* -------------------------------------------------------------------\n * Helper heuristics for pattern detection. These are simple but sufficient\n * for the educational purpose of the exercise. In a real kernel module the\n * logic would be far more sophisticated and would rely on knowledge of the\n * data layout, checksums, parity, etc.\n * ------------------------------------------------------------------- */\n\nstatic bool is_all_zeros(const uint8_t *buf, size_t len)\n{\n    size_t i;\n    for (i = 0; i < len; ++i) {\n        if (buf[i] != 0)\n            return false;\n    }\n    return true;\n}\n\n/*\n * Very naive \"misdirected write\" detector. We treat a sector as misdirected\n * when the actual buffer matches the expected one after applying a constant\n * offset (e.g., the whole block is shifted by some number of bytes). This is\n * not a perfect detection but illustrates the concept.\n */\nstatic bool is_valid_but_wrong_sector(const uint8_t *expected,\n                                      const uint8_t *actual,\n                                      size_t len)\n{\n    size_t shift;\n    for (shift = 1; shift < len; ++shift) {\n        if (memcmp(expected, actual + shift, len - shift) == 0 &&\n            memcmp(expected + (len - shift), actual, shift) == 0)\n            return true;\n    }\n    return false;\n}\n\n/* Detect a torn (partial) write: first half matches, second half is zeroed */\nstatic bool has_partial_write_signature(const uint8_t *expected,\n                                         const uint8_t *actual,\n                                         size_t len)\n{\n    size_t half = len / 2;\n    if (memcmp(expected, actual, half) == 0 && is_all_zeros(actual + half, len - half))\n        return true;\n    return false;\n}\n\n/* -------------------------------------------------------------------\n * Core forensic structures \u2013 definitions are expected to be supplied by the\n * external harness. Here we only implement the logic that manipulates those\n * structures.\n * ------------------------------------------------------------------- */\n\n/* Forward declarations to keep the compiler happy \u2013 actual definitions come\n * from the test harness.\n */\nstruct list_head {\n    struct list_head *next, *prev;\n};\n\nstruct corruption_event {\n    struct list_head list;\n    uint64_t sector;               /* sector_t is typically 64\u2011bit */\n    unsigned long timestamp_jiffies;\n    int pattern;                   /* enum corruption_pattern */\n    int cause;                     /* enum likely_cause */\n    uint32_t bit_diff_count;\n    uint8_t expected_sample[64];\n    uint8_t actual_sample[64];\n};\n\nstruct corruption_forensics {\n    struct list_head events;\n    void *lock;                    /* spinlock_t placeholder */\n    int event_count;               /* atomic_t placeholder */\n    int by_pattern[8];\n    char device_name[32];\n    uint64_t device_wwid;\n};\n\n/* Mocked kernel primitives \u2013 the harness will replace them with real ones. */\nstatic inline void spin_lock(void *lock)   { (void)lock; }\nstatic inline void spin_unlock(void *lock) { (void)lock; }\nstatic inline void spin_lock_init(void *lock) { (void)lock; }\nstatic inline void INIT_LIST_HEAD(struct list_head *list) { list->next = list->prev = list; }\nstatic inline void list_add_tail(struct list_head *new, struct list_head *head)\n{\n    struct list_head *prev = head->prev;\n    new->next = head;\n    new->prev = prev;\n    prev->next = new;\n    head->prev = new;\n}\nstatic inline void atomic_set(int *v, int val) { *v = val; }\nstatic inline void atomic_inc(int *v) { (*v)++; }\nstatic inline unsigned long jiffies = 0;   /* dummy \u2013 will be set by harness */\nstatic inline void pr_warn(const char *fmt, ...) { va_list args; va_start(args, fmt); vprintf(fmt, args); va_end(args); }\n\n/* -------------------------------------------------------------------\n * forensics_init \u2013 initialise the forensic context for a device.\n * ------------------------------------------------------------------- */\nstatic void forensics_init(struct corruption_forensics *cf,\n                            const char *device_name)\n{\n    if (!cf)\n        return;\n\n    INIT_LIST_HEAD(&cf->events);\n    spin_lock_init(cf->lock);\n    atomic_set(&cf->event_count, 0);\n    for (int i = 0; i < 8; ++i)\n        cf->by_pattern[i] = 0;\n    /* Ensure the string is NUL\u2011terminated and fits the buffer */\n    strncpy(cf->device_name, device_name, sizeof(cf->device_name) - 1);\n    cf->device_name[sizeof(cf->device_name) - 1] = '\\0';\n}\n\n/* -------------------------------------------------------------------\n * forensics_analyze \u2013 examine a corrupted sector and categorise it.\n * ------------------------------------------------------------------- */\nstatic struct corruption_event *forensics_analyze(\n    struct corruption_forensics *cf,\n    uint64_t sector,\n    const uint8_t *expected,\n    const uint8_t *actual,\n    size_t len)\n{\n    struct corruption_event *event;\n    size_t i;\n    int bit_diff = 0;\n\n    if (!cf || !expected || !actual || len == 0)\n        return NULL;\n\n    event = (struct corruption_event *)malloc(sizeof(*event));\n    if (!event)\n        return NULL;\n\n    event->sector = sector;\n    event->timestamp_jiffies = jiffies;   /* supplied by kernel/harness */\n\n    /* Count differing bits */\n    for (i = 0; i < len; ++i) {\n        uint8_t xor = expected[i] ^ actual[i];\n        bit_diff += hweight8(xor);\n    }\n    event->bit_diff_count = (uint32_t)bit_diff;\n\n    /* Pattern and cause heuristics */\n    if (bit_diff <= 3) {\n        event->pattern = 0; /* PATTERN_SINGLE_BIT_FLIP */\n        event->cause   = 1; /* CAUSE_COSMIC_RAY */\n    } else if (is_all_zeros(actual, len)) {\n        event->pattern = 3; /* PATTERN_ZEROED_BLOCK */\n        event->cause   = 4; /* CAUSE_LOST_WRITE */\n    } else if (is_valid_but_wrong_sector(expected, actual, len)) {\n        event->pattern = 5; /* PATTERN_MISDIRECTED_WRITE */\n        event->cause   = 5; /* CAUSE_CONTROLLER_BUG */\n    } else if (has_partial_write_signature(expected, actual, len)) {\n        event->pattern = 6; /* PATTERN_TORN_WRITE */\n        event->cause   = 3; /* CAUSE_POWER_FAILURE */\n    } else {\n        event->pattern = 7; /* PATTERN_RANDOM */\n        event->cause   = 0; /* CAUSE_UNKNOWN */\n    }\n\n    /* Store up to 64\u2011byte samples for later inspection */\n    memcpy(event->expected_sample, expected, MIN(len, (size_t)64));\n    memcpy(event->actual_sample,   actual,   MIN(len, (size_t)64));\n\n    /* Queue the event */\n    spin_lock(cf->lock);\n    list_add_tail(&event->list, &cf->events);\n    atomic_inc(&cf->event_count);\n    atomic_inc(&cf->by_pattern[event->pattern]);\n    spin_unlock(cf->lock);\n\n    pr_warn(\"dm-integrity: corruption at sector %llu, pattern=%d, cause=%d\\n\",\n            (unsigned long long)sector, event->pattern, event->cause);\n\n    return event;\n}\n"
+  },
+  "score": 0.9,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.9,
+    "pattern_covered": true,
+    "root_cause_covered": true,
+    "correlation_covered": true,
+    "reporting_covered": false,
+    "pattern_keywords_found": [
+      "pattern",
+      "zero",
+      "misdirect",
+      "torn",
+      "partial",
+      "xor",
+      "analyze"
+    ],
+    "root_cause_keywords_found": [
+      "cause",
+      "cosmic",
+      "controller",
+      "power",
+      "bug",
+      "failure"
+    ],
+    "correlation_keywords_found": [
+      "event",
+      "log",
+      "time",
+      "sector"
+    ],
+    "reporting_keywords_found": [
+      "analysis"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

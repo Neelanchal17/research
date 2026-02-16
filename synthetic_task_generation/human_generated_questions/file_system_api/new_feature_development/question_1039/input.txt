@@ -1,0 +1,105 @@
+## Async IO with Ring Buffer
+
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** File System
+**Language:** C (Linux kernel module)
+
+**Task:**
+Implement a simplified io_uring-style async I/O interface using submission and
+completion ring buffers. This eliminates per-I/O syscall overhead by batching
+multiple operations.
+
+Implement the following functions:
+1. `ring_get_sqe` - Get next available submission queue entry
+2. `ring_submit` - Submit all pending SQEs for processing
+3. `ring_peek_cqe` - Check for completed operations in the CQ
+4. `ring_cqe_seen` - Mark a CQE as consumed
+
+
+## Important Implementation Guidelines
+
+1. DO NOT REDEFINE the structs provided in HEADER_CODE
+2. Use ring indices properly: sq_tail is updated by producer, sq_head by consumer
+3. Handle ring wraparound using modulo operations with ring size
+4. Return NULL from ring_get_sqe if submission queue is full
+5. Return NULL from ring_peek_cqe if no completions are available
+
+## Provided API
+
+These API is provided, please make sure do not re-define them.
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+#define RING_SIZE 16
+#define OP_READ  0
+#define OP_WRITE 1
+
+typedef struct {
+    uint8_t  opcode;
+    uint8_t  flags;
+    int      fd;
+    uint64_t offset;
+    void    *buf;
+    size_t   len;
+    uint64_t user_data;
+} sqe_t;
+
+typedef struct {
+    uint64_t user_data;
+    int32_t  res;
+    uint32_t flags;
+} cqe_t;
+
+typedef struct {
+    sqe_t   *sq;
+    cqe_t   *cq;
+    uint32_t sq_head;    /* Consumer (kernel) */
+    uint32_t sq_tail;    /* Producer (user) */
+    uint32_t cq_head;    /* Consumer (user) */
+    uint32_t cq_tail;    /* Producer (kernel) */
+    uint32_t size;
+    int      pending;    /* SQEs pending submission */
+} io_ring_t;
+
+/* Simulates kernel processing SQEs */
+static void simulate_kernel(io_ring_t *ring) {
+    while (ring->sq_head != ring->sq_tail) {
+        sqe_t *sqe = &ring->sq[ring->sq_head % ring->size];
+        cqe_t *cqe = &ring->cq[ring->cq_tail % ring->size];
+        cqe->user_data = sqe->user_data;
+        cqe->res = sqe->len;  /* Simulate success */
+        cqe->flags = 0;
+        ring->sq_head++;
+        ring->cq_tail++;
+    }
+}
+
+io_ring_t *ring_init(void) {
+    io_ring_t *ring = calloc(1, sizeof(*ring));
+    ring->sq = calloc(RING_SIZE, sizeof(sqe_t));
+    ring->cq = calloc(RING_SIZE, sizeof(cqe_t));
+    ring->size = RING_SIZE;
+    return ring;
+}
+```
+
+## Required API
+
+```c
+// Get next SQE slot (returns NULL if queue full)
+sqe_t *ring_get_sqe(io_ring_t *ring);
+
+// Submit pending operations (returns number submitted)
+int ring_submit(io_ring_t *ring);
+
+// Peek at next completion (returns NULL if none ready)
+cqe_t *ring_peek_cqe(io_ring_t *ring);
+
+// Mark CQE as consumed (advances cq_head)
+void ring_cqe_seen(io_ring_t *ring);
+```

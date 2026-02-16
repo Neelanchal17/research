@@ -1,0 +1,25 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T22:42:05.165160",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "crash_consistency/new_feature_development/question_10",
+  "input_tokens": 830,
+  "output_tokens": 1798,
+  "total_tokens": 2628,
+  "prompt_length": 3198,
+  "llm_response": {
+    "code": "/*\n * Ordered Journal Writer implementation following jbd2 ordering patterns.\n * The functions operate on a pre\u2011declared OrderedJournalWriter structure.\n */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Forward declaration of helper used internally */\nstatic JournalEntry *find_entry_by_id(OrderedJournalWriter *ojw, int entry_id)\n{\n    for (int i = 0; i < ojw->entry_count; i++) {\n        if (ojw->entries[i].entry_id == entry_id)\n            return &ojw->entries[i];\n    }\n    return NULL;\n}\n\nvoid ojw_init(OrderedJournalWriter *ojw)\n{\n    if (!ojw)\n        return;\n    memset(ojw, 0, sizeof(*ojw));\n    ojw->current_group = 0;\n    ojw->next_entry_id = 1;   /* start IDs from 1 */\n    ojw->writes_performed = 0;\n    ojw->flushes_performed = 0;\n    ojw->entry_count = 0;\n}\n\nint ojw_add_entry(OrderedJournalWriter *ojw, int block_id,\n                  const uint8_t *data, int depends_on)\n{\n    if (!ojw || !data)\n        return -EINVAL;\n\n    if (ojw->entry_count >= MAX_ENTRIES)\n        return -ENOSPC;\n\n    /* Validate dependency if supplied (non\u2011zero) */\n    if (depends_on != 0) {\n        JournalEntry *dep = find_entry_by_id(ojw, depends_on);\n        if (!dep)\n            return -EINVAL;   /* unknown dependency */\n    }\n\n    JournalEntry *ent = &ojw->entries[ojw->entry_count];\n    ent->entry_id = ojw->next_entry_id++;\n    ent->block_id = block_id;\n    memcpy(ent->data, data, BLOCK_SIZE);\n    ent->depends_on = depends_on;\n    ent->written = false;\n    ent->order_group = ojw->current_group;\n\n    ojw->entry_count++;\n    return ent->entry_id;\n}\n\nvoid ojw_insert_barrier(OrderedJournalWriter *ojw)\n{\n    if (!ojw)\n        return;\n    ojw->current_group++;\n}\n\nint ojw_flush(OrderedJournalWriter *ojw)\n{\n    if (!ojw)\n        return -EINVAL;\n\n    bool progress;\n    do {\n        progress = false;\n        for (int i = 0; i < ojw->entry_count; i++) {\n            JournalEntry *ent = &ojw->entries[i];\n            if (ent->written)\n                continue;\n\n            /* Respect order groups \u2013 an entry may be written only when its\n             * group is the current one or an earlier one that has already been\n             * flushed. Since current_group always points to the latest group,\n             * we only need to ensure we do not write entries whose group is\n             * greater than the earliest unfinished group. For simplicity we\n             * allow writing any entry whose group <= current_group.\n             */\n            if (ent->order_group > ojw->current_group)\n                continue;   /* should not happen, but guard */\n\n            /* Dependency check */\n            if (ent->depends_on != 0) {\n                JournalEntry *dep = find_entry_by_id(ojw, ent->depends_on);\n                if (!dep)\n                    return -EINVAL;   /* corrupted state */\n                if (!dep->written)\n                    continue;   /* dependency not satisfied yet */\n            }\n\n            /* \"Write\" the entry */\n            ent->written = true;\n            ojw->writes_performed++;\n            progress = true;\n        }\n    } while (progress);\n\n    ojw->flushes_performed++;\n    return 0;\n}\n\nbool ojw_is_written(OrderedJournalWriter *ojw, int entry_id)\n{\n    if (!ojw)\n        return false;\n    JournalEntry *ent = find_entry_by_id(ojw, entry_id);\n    return ent ? ent->written : false;\n}\n\nvoid ojw_get_stats(OrderedJournalWriter *ojw, int *entries, int *writes, int *flushes)\n{\n    if (!ojw)\n        return;\n    if (entries)\n        *entries = ojw->entry_count;\n    if (writes)\n        *writes = ojw->writes_performed;\n    if (flushes)\n        *flushes = ojw->flushes_performed;\n}\n"
+  },
+  "score": 0.2,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.2,
+    "passed": 1,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Initialize ordered writer... PASS\nTest 2: Add entries... FAIL\nTest 3: Barrier creates new group... FAIL\nTest 4: Flush writes entries... FAIL\nTest 5: Dependencies respected... FAIL\n\nScore: 1/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

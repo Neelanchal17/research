@@ -1,0 +1,101 @@
+## Inconsistency in LFS
+
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** LFS
+**Language:** C (Linux kernel)
+
+**Context:**
+LFS checkpoint recovery involves reading checkpoint regions and restoring the
+inode map. Multiple bugs can cause inconsistency: not validating checksums,
+not handling the case where newer checkpoint is corrupted, missing roll-forward
+recovery for updates written after the last checkpoint.
+
+**Buggy Code:**
+```c
+ 1: #define MAX_INODES 1024
+ 2:
+ 3: typedef struct {
+ 4:     uint64_t cp_timestamp;
+ 5:     uint64_t cp_imap_addr;
+ 6:     uint64_t cp_segment_usage;
+ 7:     uint32_t cp_checksum;
+ 8: } checkpoint_t;
+ 9:
+10: typedef struct {
+11:     uint64_t im_inode_addr[MAX_INODES];
+12: } imap_t;
+13:
+14: typedef struct lfs {
+15:     imap_t *imap;
+16:     void *segment_usage;
+17: } lfs_t;
+18:
+19: int lfs_recover(lfs_t *lfs) {
+20:     checkpoint_t cp1, cp2;
+21:     read_checkpoint(lfs, 0, &cp1);
+22:     read_checkpoint(lfs, 1, &cp2);
+23:
+24:     checkpoint_t *valid_cp;
+25:     if (cp1.cp_timestamp > cp2.cp_timestamp) {
+26:         valid_cp = &cp1;
+27:     } else {
+28:         valid_cp = &cp2;
+29:     }
+30:
+31:     imap_t *imap = read_block(lfs, valid_cp->cp_imap_addr);
+32:
+33:     lfs->imap = imap;
+34:     return 0;
+35: }
+```
+## Part 1 - LINE_IDENTIFICATION
+
+Which of the following bugs is MOST CRITICAL for data integrity during crash recovery?
+
+A) Lines 20-22 - Not validating checkpoint checksums before use
+B) Lines 24-29 - Using timestamp alone to select checkpoint (may use corrupted one)
+C) Line 31 - Not scanning log for updates after checkpoint
+D) Line 33 - Not updating segment usage table
+
+## Part 2 - FIX_IMPLEMENTATION
+
+Provide a corrected implementation of the `lfs_recover` function that:
+1. Validates checkpoint checksums before using them
+2. Properly selects the valid checkpoint (handles corrupted newer checkpoint)
+3. Verifies the imap was loaded successfully
+
+## Important Implementation Guidelines
+
+1. **DO NOT REDEFINE** the structs `checkpoint_t`, `imap_t`, `lfs_t` - they are pre-defined
+2. Provide a COMPLETE implementation of the corrected recovery function
+3. Use mock functions: `read_checkpoint()`, `read_block()`, `verify_checksum()`
+4. Return -1 on error, 0 on success
+
+## Required API
+
+**Pre-defined (DO NOT REDEFINE):**
+```c
+#define MAX_INODES 1024
+
+typedef struct {
+    uint64_t cp_timestamp;
+    uint64_t cp_imap_addr;
+    uint64_t cp_segment_usage;
+    uint32_t cp_checksum;
+} checkpoint_t;
+
+typedef struct {
+    uint64_t im_inode_addr[MAX_INODES];
+} imap_t;
+
+typedef struct lfs {
+    imap_t *imap;
+    void *segment_usage;
+} lfs_t;
+```
+
+**Mock functions available:**
+- `void read_checkpoint(lfs_t *lfs, int idx, checkpoint_t *cp)` - reads checkpoint
+- `void *read_block(lfs_t *lfs, uint64_t addr)` - reads block from address
+- `int verify_checksum(checkpoint_t *cp)` - returns 0 if valid, -1 if corrupted

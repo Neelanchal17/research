@@ -1,0 +1,21 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-15T11:51:41.494289",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "raid/performance_optimizations/question_11",
+  "input_tokens": 707,
+  "output_tokens": 2834,
+  "total_tokens": 3541,
+  "prompt_length": 2894,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n\nvoid batcher_init(struct write_batcher *wb) {\n    if (!wb) return;\n    \n    wb->batch_count = 0;\n    wb->logical_writes = 0;\n    wb->parity_calcs = 0;\n    wb->flushes = 0;\n    \n    for (int i = 0; i < MAX_BATCH; i++) {\n        wb->batch[i].valid = false;\n    }\n}\n\nstatic int find_pending_write(struct write_batcher *wb, int stripe, int disk) {\n    for (int i = 0; i < wb->batch_count; i++) {\n        if (wb->batch[i].valid && wb->batch[i].stripe == stripe && wb->batch[i].disk == disk) {\n            return i;\n        }\n    }\n    return -1;\n}\n\nstatic void compute_stripe_parity(struct write_batcher *wb, int stripe) {\n    int count = 0;\n    for (int i = 0; i < wb->batch_count; i++) {\n        if (wb->batch[i].valid && wb->batch[i].stripe == stripe) {\n            count++;\n        }\n    }\n    if (count > 0) {\n        wb->parity_calcs++;\n    }\n}\n\nstatic void flush_stripe(struct write_batcher *wb, int stripe) {\n    compute_stripe_parity(wb, stripe);\n    \n    for (int i = 0; i < wb->batch_count; i++) {\n        if (wb->batch[i].valid && wb->batch[i].stripe == stripe) {\n            wb->batch[i].valid = false;\n        }\n    }\n    \n    int new_idx = 0;\n    for (int i = 0; i < wb->batch_count; i++) {\n        if (wb->batch[i].valid) {\n            if (i != new_idx) {\n                memcpy(&wb->batch[new_idx], &wb->batch[i], sizeof(struct pending_write));\n                wb->batch[i].valid = false;\n            }\n            new_idx++;\n        }\n    }\n    wb->batch_count = new_idx;\n    wb->flushes++;\n}\n\nvoid batcher_write(struct write_batcher *wb, int stripe, int disk, uint8_t *data) {\n    if (!wb || !data || disk < 0 || disk >= NUM_DATA_DISKS) return;\n    \n    wb->logical_writes++;\n    \n    int existing_idx = find_pending_write(wb, stripe, disk);\n    if (existing_idx >= 0) {\n        memcpy(wb->batch[existing_idx].data, data, BLOCK_SIZE);\n        return;\n    }\n    \n    if (wb->batch_count == MAX_BATCH) {\n        if (wb->batch_count > 0 && wb->batch[0].valid) {\n            flush_stripe(wb, wb->batch[0].stripe);\n        }\n    }\n    \n    if (wb->batch_count == MAX_BATCH) {\n        return;\n    }\n    \n    for (int i = 0; i < wb->batch_count; i++) {\n        if (!wb->batch[i].valid) {\n            wb->batch[i].stripe = stripe;\n            wb->batch[i].disk = disk;\n            memcpy(wb->batch[i].data, data, BLOCK_SIZE);\n            wb->batch[i].valid = true;\n            return;\n        }\n    }\n    \n    wb->batch[wb->batch_count].stripe = stripe;\n    wb->batch[wb->batch_count].disk = disk;\n    memcpy(wb->batch[wb->batch_count].data, data, BLOCK_SIZE);\n    wb->batch[wb->batch_count].valid = true;\n    wb->batch_count++;\n}\n\nvoid batcher_flush(struct write_batcher *wb) {\n    if (!wb) return;\n    \n    while (wb->batch_count > 0) {\n        if (wb->batch[0].valid) {\n            flush_stripe(wb, wb->batch[0].stripe);\n        } else {\n            break;\n        }\n    }\n}\n\nint get_parity_efficiency(struct write_batcher *wb) {\n    if (!wb || wb->parity_calcs == 0) return 0;\n    return (wb->logical_writes * 100) / wb->parity_calcs;\n}"
+  },
+  "score": 0.6666666666666666,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6666666666666666
+  },
+  "error": null,
+  "error_traceback": null
+}

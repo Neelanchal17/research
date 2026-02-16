@@ -1,0 +1,25 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-16T12:01:25.148061",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "file_system_implementation/performance_optimizations/question_09",
+  "input_tokens": 775,
+  "output_tokens": 2216,
+  "total_tokens": 2991,
+  "prompt_length": 2775,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <limits.h>\n\n#ifndef MIN\n# define MIN(a,b) ((a) < (b) ? (a) : (b))\n#endif\n\n/* Forward declarations \u2013 structs are provided by the harness */\nstruct readahead_state;\nstruct ra_cache;\n\n/* Initialise a readahead_state instance.\n *  file_id \u2013 identifier for the file the state belongs to.\n *  max_ra   \u2013 maximum number of blocks we may pre\u2011fetch at once.\n *            It is bounded by the compile\u2011time constant MAX_READAHEAD.\n */\nvoid ra_init(struct readahead_state *ras, uint32_t file_id, uint32_t max_ra)\n{\n    if (!ras)\n        return;\n\n    ras->file_id          = file_id;\n    ras->last_block       = UINT32_MAX;          /* sentinel \u2013 no block seen yet */\n    ras->ra_start         = 0;\n    ras->ra_size          = 0;\n    ras->ra_max           = MIN(max_ra, (uint32_t)MAX_READAHEAD);\n    ras->sequential_count= 0;\n    ras->active           = false;\n}\n\n/* Reset the state \u2013 used when a random access pattern is detected. */\nvoid ra_reset(struct readahead_state *ras)\n{\n    if (!ras)\n        return;\n    ras->ra_start         = 0;\n    ras->ra_size          = 0;\n    ras->sequential_count= 0;\n    ras->active           = false;\n    ras->last_block       = UINT32_MAX;          /* keep the sentinel */\n}\n\n/* Determine whether the supplied block lies inside the current pre\u2011fetch window.\n * Returns true if the state is active and the block is within [ra_start,\n * ra_start + ra_size).  This mirrors the kernel's \"should we issue a\n * pre\u2011fetch?\" predicate.\n */\nbool ra_should_prefetch(struct readahead_state *ras, uint32_t block)\n{\n    if (!ras)\n        return false;\n    if (!ras->active)\n        return false;\n    return (block >= ras->ra_start &&\n            block <  ras->ra_start + ras->ra_size);\n}\n\n/* Submit a newly accessed block to the readahead state machine.\n * The function updates the adaptive algorithm and, if appropriate,\n * populates the supplied ra_cache with blocks that should be prefetched.\n *\n * The return value is the number of entries added to *cache*.\n */\nint ra_submit(struct readahead_state *ras, struct ra_cache *cache, uint32_t block)\n{\n    int added = 0;\n    bool sequential = false;\n\n    if (!ras || !cache)\n        return -1;               /* invalid arguments */\n\n    /* First access \u2013 just record it. */\n    if (ras->last_block == UINT32_MAX) {\n        ras->last_block = block;\n        ras->sequential_count = 1;\n        return 0;\n    }\n\n    /* Detect sequential access (strictly forward by one block). */\n    if (block == ras->last_block + 1)\n        sequential = true;\n\n    if (sequential) {\n        ras->sequential_count++;\n    } else {\n        /* Random access \u2013 reset the adaptive window. */\n        ra_reset(ras);\n        ras->sequential_count = 1;   /* current block starts a new sequence */\n    }\n\n    /* Activate read\u2011ahead once we have observed at least two consecutive\n     * sequential blocks.  We start with a small window (2 blocks) and let it\n     * grow later.\n     */\n    if (!ras->active && ras->sequential_count >= 2) {\n        ras->active   = true;\n        ras->ra_start = block + 1;               /* first block to pre\u2011fetch */\n        ras->ra_size  = MIN(ras->ra_max, (uint32_t)2);\n    }\n\n    /* If we are already active, possibly enlarge the window based on the\n     * current sequential length.  The algorithm mimics the kernel's behaviour:\n     *   - after each successful sequential access we double the window size\n     *     up to ra_max.\n     */\n    if (ras->active && sequential) {\n        uint32_t new_size = ras->ra_size * 2;\n        if (new_size > ras->ra_max)\n            new_size = ras->ra_max;\n        ras->ra_size = new_size;\n    }\n\n    /* Emit the pre\u2011fetch blocks into the cache if we are active.  The cache is\n     * bounded by MAX_READAHEAD \u2013 we stop once it is full.\n     */\n    if (ras->active) {\n        uint32_t i;\n        for (i = 0; i < ras->ra_size && cache->count < MAX_READAHEAD; ++i) {\n            cache->blocks[cache->count++] = ras->ra_start + i;\n            added++;\n        }\n        /* Advance the window start for the next round. */\n        ras->ra_start += ras->ra_size;\n    }\n\n    /* Finally, update the last accessed block. */\n    ras->last_block = block;\n    return added;\n}\n"
+  },
+  "score": 0.5,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5,
+    "compiled": true,
+    "passed": 2,
+    "total": 4,
+    "output": "Test 1 (init): FAIL\nTest 2 (readahead triggered): FAIL\nTest 3 (random reset): PASS\nTest 4 (window growth): PASS\nScore: 2/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,195 @@
+# Debugging Question 9: Missing Null Terminator
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Easy
+**Topics:** File System API, String Handling, Buffer Overflow
+**Language:** C
+
+**Context:**
+The following function reads a filename but doesn't properly null-terminate
+the result in all cases.
+
+**Buggy Code:**
+```c
+  1  #include <stdio.h>
+  2  #include <string.h>
+  3  #include <unistd.h>
+  4
+  5  #define MAX_NAME 255
+  6
+  7  int read_filename(int fd, char *name, size_t max_len) {
+  8      ssize_t n = read(fd, name, max_len);
+  9
+ 10      if (n < 0) {
+ 11          return -1;
+ 12      }
+ 13
+ 14      if (n == 0) {
+ 15          name[0] = '\0';
+ 16          return 0;
+ 17      }
+ 18
+ 19      /* Remove trailing newline if present */
+ 20      if (name[n-1] == '\n') {
+ 21          name[n-1] = '\0';
+ 22      }
+ 23      /* BUG: If no newline, string is not null-terminated! */
+ 24
+ 25      return n;
+ 26  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 23 (missing null terminator when no newline), also line 8 should read max_len-1
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+  7  int read_filename(int fd, char *name, size_t max_len) {
+  8      if (max_len == 0) return -1;
+  9
+ 10      ssize_t n = read(fd, name, max_len - 1);  /* Leave room for null */
+ 11
+ 12      if (n < 0) {
+ 13          name[0] = '\0';
+ 14          return -1;
+ 15      }
+ 16
+ 17      if (n == 0) {
+ 18          name[0] = '\0';
+ 19          return 0;
+ 20      }
+ 21
+ 22      /* Always null-terminate */
+ 23      name[n] = '\0';
+ 24
+ 25      /* Remove trailing newline if present */
+ 26      if (n > 0 && name[n-1] == '\n') {
+ 27          name[n-1] = '\0';
+ 28          n--;
+ 29      }
+ 30
+ 31      return n;
+ 32  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <unistd.h>
+
+#define MAX_NAME 255
+
+static const char *read_data = NULL;
+static size_t read_len = 0;
+
+ssize_t mock_read(int fd, void *buf, size_t count) {
+    if (read_data == NULL) return 0;
+    size_t to_copy = read_len < count ? read_len : count;
+    memcpy(buf, read_data, to_copy);
+    return to_copy;
+}
+
+#define read mock_read
+
+__STUDENT_CODE__
+
+#undef read
+
+int main() {
+    int passed = 0;
+    char name[MAX_NAME + 1];
+
+    /* Test 1: Normal filename with newline */
+    read_data = "hello.txt\n";
+    read_len = 10;
+    memset(name, 'X', sizeof(name));
+    int ret = read_filename(0, name, MAX_NAME);
+    if (strcmp(name, "hello.txt") == 0) {
+        printf("Test 1 (with newline): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (with newline): FAIL (name=%s)\n", name);
+    }
+
+    /* Test 2: Filename without newline - CRITICAL TEST */
+    read_data = "noNewline";
+    read_len = 9;
+    memset(name, 'X', sizeof(name));
+    ret = read_filename(0, name, MAX_NAME);
+    if (name[9] == '\0' && strcmp(name, "noNewline") == 0) {
+        printf("Test 2 (no newline): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (no newline): FAIL (name not null-terminated)\n");
+    }
+
+    /* Test 3: Empty read */
+    read_data = NULL;
+    read_len = 0;
+    memset(name, 'X', sizeof(name));
+    ret = read_filename(0, name, MAX_NAME);
+    if (ret == 0 && name[0] == '\0') {
+        printf("Test 3 (empty read): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (empty read): FAIL\n");
+    }
+
+    /* Test 4: Full buffer without overflow */
+    char full_name[20];
+    memset(full_name, 'Y', sizeof(full_name));
+    read_data = "verylongfilename.txt";
+    read_len = 20;
+    ret = read_filename(0, full_name, 10);
+    /* Should read at most 9 chars + null */
+    if (strlen(full_name) <= 9) {
+        printf("Test 4 (buffer limit): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (buffer limit): FAIL (len=%zu)\n", strlen(full_name));
+    }
+
+    /* Test 5: Single character */
+    read_data = "a";
+    read_len = 1;
+    memset(name, 'X', sizeof(name));
+    ret = read_filename(0, name, MAX_NAME);
+    if (strcmp(name, "a") == 0) {
+        printf("Test 5 (single char): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (single char): FAIL\n");
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed == 5 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+
+    # Check line identification (30%)
+    if "23" in line_answer or "8" in line_answer:
+        score += 0.3
+
+    # Compile and run (70%)
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+
+    return {"score": score}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

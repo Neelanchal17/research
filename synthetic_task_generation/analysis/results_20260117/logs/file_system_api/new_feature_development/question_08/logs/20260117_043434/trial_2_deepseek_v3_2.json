@@ -1,0 +1,45 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T06:46:08.292049",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "file_system_api/new_feature_development/question_08",
+  "input_tokens": 1696,
+  "output_tokens": 6627,
+  "total_tokens": 8323,
+  "prompt_length": 6464,
+  "llm_response": {
+    "code": "#include <string.h>\n#include <errno.h>\n\n/* Hash computation using a simple XOR-based hash for demonstration.\n   In a real system, this would use cryptographic hash like SHA-256. */\nvoid compute_hash(const void *data, size_t size, u8 *hash) {\n    /* Simple deterministic hash for testing */\n    memset(hash, 0, HASH_SIZE);\n    const u8 *bytes = (const u8 *)data;\n    for (size_t i = 0; i < size; i++) {\n        hash[i % HASH_SIZE] ^= bytes[i];\n    }\n}\n\nvoid dedup_init(dedup_system_t *ds) {\n    memset(ds, 0, sizeof(dedup_system_t));\n    for (int i = 0; i < MAX_FILES; i++) {\n        for (int j = 0; j < MAX_BLOCKS_PER_FILE; j++) {\n            ds->files[i].block_refs[j] = -1;\n        }\n    }\n}\n\nint dedup_write_block(dedup_system_t *ds, u32 inode, u32 block_num, const void *data) {\n    if (block_num >= MAX_BLOCKS_PER_FILE) return -ENOSPC;\n    \n    /* Find or create file */\n    dedup_file_t *file = NULL;\n    int file_index = -1;\n    for (int i = 0; i < MAX_FILES; i++) {\n        if (ds->files[i].in_use && ds->files[i].inode == inode) {\n            file = &ds->files[i];\n            file_index = i;\n            break;\n        }\n    }\n    if (!file) {\n        for (int i = 0; i < MAX_FILES; i++) {\n            if (!ds->files[i].in_use) {\n                file = &ds->files[i];\n                file_index = i;\n                file->inode = inode;\n                file->in_use = true;\n                file->block_count = 0;\n                break;\n            }\n        }\n        if (!file) return -ENOSPC;\n    }\n    \n    /* Compute hash */\n    u8 hash[HASH_SIZE];\n    compute_hash(data, BLOCK_SIZE, hash);\n    \n    /* Check for existing identical block */\n    int existing_index = -1;\n    for (int i = 0; i < MAX_UNIQUE_BLOCKS; i++) {\n        if (ds->blocks[i].in_use && \n            memcmp(ds->blocks[i].hash, hash, HASH_SIZE) == 0 &&\n            memcmp(ds->blocks[i].data, data, BLOCK_SIZE) == 0) {\n            existing_index = i;\n            break;\n        }\n    }\n    \n    int block_index;\n    if (existing_index >= 0) {\n        block_index = existing_index;\n    } else {\n        /* Find free unique block slot */\n        int free_index = -1;\n        for (int i = 0; i < MAX_UNIQUE_BLOCKS; i++) {\n            if (!ds->blocks[i].in_use) {\n                free_index = i;\n                break;\n            }\n        }\n        if (free_index == -1) return -ENOSPC;\n        \n        /* Initialize new unique block */\n        memcpy(ds->blocks[free_index].hash, hash, HASH_SIZE);\n        memcpy(ds->blocks[free_index].data, data, BLOCK_SIZE);\n        ds->blocks[free_index].ref_count = 0;\n        ds->blocks[free_index].in_use = true;\n        ds->unique_block_count++;\n        block_index = free_index;\n    }\n    \n    /* Handle previous block reference for this file position */\n    int old_ref = file->block_refs[block_num];\n    if (old_ref >= 0 && old_ref != block_index) {\n        ds->blocks[old_ref].ref_count--;\n        if (ds->blocks[old_ref].ref_count == 0) {\n            ds->blocks[old_ref].in_use = false;\n            ds->unique_block_count--;\n        }\n    }\n    \n    /* Update block reference */\n    if (old_ref != block_index) {\n        if (old_ref == -1) {\n            ds->total_logical_blocks++;\n        }\n        file->block_refs[block_num] = block_index;\n        ds->blocks[block_index].ref_count++;\n        \n        /* Update file block count if extending */\n        if (block_num >= file->block_count) {\n            file->block_count = block_num + 1;\n        }\n    }\n    \n    return 0;\n}\n\nint dedup_read_block(dedup_system_t *ds, u32 inode, u32 block_num, void *buf) {\n    if (block_num >= MAX_BLOCKS_PER_FILE) return -ENOENT;\n    \n    /* Find file */\n    dedup_file_t *file = NULL;\n    for (int i = 0; i < MAX_FILES; i++) {\n        if (ds->files[i].in_use && ds->files[i].inode == inode) {\n            file = &ds->files[i];\n            break;\n        }\n    }\n    if (!file || block_num >= file->block_count) return -ENOENT;\n    \n    int block_ref = file->block_refs[block_num];\n    if (block_ref < 0) return -ENOENT;\n    \n    memcpy(buf, ds->blocks[block_ref].data, BLOCK_SIZE);\n    return 0;\n}\n\nint dedup_delete_file(dedup_system_t *ds, u32 inode) {\n    /* Find file */\n    dedup_file_t *file = NULL;\n    int file_index = -1;\n    for (int i = 0; i < MAX_FILES; i++) {\n        if (ds->files[i].in_use && ds->files[i].inode == inode) {\n            file = &ds->files[i];\n            file_index = i;\n            break;\n        }\n    }\n    if (!file) return -ENOENT;\n    \n    /* Decrement references for all blocks in file */\n    for (u32 i = 0; i < file->block_count; i++) {\n        int block_ref = file->block_refs[i];\n        if (block_ref >= 0) {\n            ds->blocks[block_ref].ref_count--;\n            if (ds->blocks[block_ref].ref_count == 0) {\n                ds->blocks[block_ref].in_use = false;\n                ds->unique_block_count--;\n            }\n            ds->total_logical_blocks--;\n        }\n    }\n    \n    /* Mark file as free */\n    file->in_use = false;\n    return 0;\n}\n\ndouble dedup_get_ratio(dedup_system_t *ds) {\n    if (ds->unique_block_count == 0) return 1.0;\n    return (double)ds->total_logical_blocks / (double)ds->unique_block_count;\n}\n\nu32 dedup_unique_count(dedup_system_t *ds) {\n    return ds->unique_block_count;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "tests_passed": 12,
+    "tests_total": 12,
+    "passed_tests": [
+      "unique blocks",
+      "deduplication",
+      "read data",
+      "cross-file dedup",
+      "dedup ratio 2.0",
+      "delete preserves refs",
+      "full delete",
+      "stress 500 ops",
+      "ref counting",
+      "overwrite dedup",
+      "ratio accuracy",
+      "read after overwrite"
+    ],
+    "failed_tests": [],
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "student_time": 2.181585,
+    "reference_time": 1.847231,
+    "performance_ratio": 1.1810028090693585,
+    "output": "Test 1 (unique blocks): PASS\nTest 2 (deduplication): PASS\nTest 3 (read data): PASS\nTest 4 (cross-file dedup): PASS\nTest 5 (dedup ratio 2.0): PASS\nTest 6 (delete preserves refs): PASS\nTest 7 (full delete): PASS\nTest 8 (stress 500 ops): PASS\nTest 9 (ref counting): PASS\nTest 10 (overwrite dedup): PASS\nTest 11 (ratio accuracy): PASS\nTest 12 (read after overwrite): PASS\nScore: 12/12\nPERF_TIME: 2.181585\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,182 @@
+# Debugging Question 2: Interrupt Handler Race Condition
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** I/O Devices, Interrupts, Race Condition
+**Language:** C
+
+**Context:**
+This code submits a request to a device and waits for completion via interrupt.
+There is a race condition that can cause the code to wait forever.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3
+  4  volatile int request_pending = 0;
+  5  volatile int request_complete = 0;
+  6
+  7  /* Called by hardware when device completes request */
+  8  void interrupt_handler(void) {
+  9      request_complete = 1;
+ 10  }
+ 11
+ 12  void write_command(void *dev, void *req);
+ 13  void disable_interrupts(void);
+ 14  void enable_interrupts(void);
+ 15
+ 16  int submit_request(void *dev, void *req) {
+ 17      request_pending = 1;
+ 18      request_complete = 0;
+ 19      write_command(dev, req);
+ 20
+ 21      while (!request_complete) {
+ 22          /* Wait for interrupt */
+ 23      }
+ 24      request_pending = 0;
+ 25      return 0;
+ 26  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 17-19 (interrupt can fire between line 18 setting
+request_complete=0 and the device actually receiving the command, causing the
+flag to be cleared AFTER the interrupt sets it to 1)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 16  int submit_request(void *dev, void *req) {
+ 17      disable_interrupts();
+ 18      request_pending = 1;
+ 19      request_complete = 0;
+ 20      write_command(dev, req);
+ 21      enable_interrupts();
+ 22
+ 23      while (!request_complete) {
+ 24          /* Wait for interrupt */
+ 25      }
+ 26      request_pending = 0;
+ 27      return 0;
+ 28  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <pthread.h>
+#include <unistd.h>
+
+volatile int request_pending = 0;
+volatile int request_complete = 0;
+static int interrupts_enabled = 1;
+static int interrupt_fired = 0;
+static pthread_mutex_t irq_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void disable_interrupts(void) {
+    pthread_mutex_lock(&irq_lock);
+    interrupts_enabled = 0;
+    pthread_mutex_unlock(&irq_lock);
+}
+
+void enable_interrupts(void) {
+    pthread_mutex_lock(&irq_lock);
+    interrupts_enabled = 1;
+    /* Deliver pending interrupt */
+    if (interrupt_fired && !request_complete) {
+        request_complete = 1;
+    }
+    pthread_mutex_unlock(&irq_lock);
+}
+
+void write_command(void *dev, void *req) {
+    /* Simulate very fast device - interrupt fires immediately */
+    pthread_mutex_lock(&irq_lock);
+    interrupt_fired = 1;
+    if (interrupts_enabled) {
+        request_complete = 1;
+    }
+    pthread_mutex_unlock(&irq_lock);
+}
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+
+    /* Test 1: Normal operation */
+    request_complete = 0;
+    interrupt_fired = 0;
+    interrupts_enabled = 1;
+    int ret = submit_request(NULL, NULL);
+    if (ret == 0 && request_complete == 1) {
+        printf("Test 1 (normal operation): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (normal operation): FAIL\n");
+    }
+
+    /* Test 2: Race condition scenario - fast device */
+    request_complete = 0;
+    interrupt_fired = 0;
+    interrupts_enabled = 1;
+    ret = submit_request(NULL, NULL);
+    if (ret == 0) {
+        printf("Test 2 (fast device): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (fast device): FAIL (hung or wrong return)\n");
+    }
+
+    /* Test 3: Multiple requests */
+    for (int i = 0; i < 5; i++) {
+        request_complete = 0;
+        interrupt_fired = 0;
+        ret = submit_request(NULL, NULL);
+        if (ret != 0) break;
+    }
+    if (ret == 0) {
+        printf("Test 3 (multiple requests): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (multiple requests): FAIL\n");
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed == 3 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+
+    # Check line identification (30%)
+    if any(x in line_answer for x in ["17", "18", "19"]):
+        score += 0.3
+
+    # Compile and run (70%)
+    result = compile_and_run_c(fixed_code, test_harness, "-pthread")
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+
+    return {
+        "score": score,
+        "line_correct": any(x in line_answer for x in ["17", "18", "19"]),
+        "compiled": result.success,
+        "tests_passed": result.passed,
+        "tests_total": result.total
+    }
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

@@ -1,0 +1,41 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-16T04:28:00.791814",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "data_integrity/basic_implementation/question_03",
+  "input_tokens": 1511,
+  "output_tokens": 4128,
+  "total_tokens": 5639,
+  "prompt_length": 5532,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <string.h>\n#include <errno.h>\n\n/* Error codes for compatibility */\n#define EINVAL 22\n#define EBADMSG 74\n#define ENOENT 2\n\n/* Simplified versions of kernel structures for implementation */\ntruct crypto_shash {\n    int dummy;\n};\n\ntruct versioned_checksum {\n    uint8_t version;\n    uint8_t reserved[3];\n    union {\n        uint32_t crc32c;\n        uint64_t xxhash;\n        uint8_t blake2b[32];\n    } value;\n};\n\ntruct versioned_checksum_ctx {\n    uint8_t default_version;\n    struct crypto_shash *tfm_crc32c;\n    struct crypto_shash *tfm_xxhash;\n    struct crypto_shash *tfm_blake2b;\n};\n\n/* Simple CRC32C implementation for demo */\nstatic uint32_t simple_crc32c(const void *data, size_t len) {\n    const uint8_t *bytes = (const uint8_t *)data;\n    uint32_t crc = 0xFFFFFFFF;\n    static const uint32_t table[256] = {\n        0x00000000, 0xF26B8303, 0xE13B70F7, 0x1350F3F4, /* truncated for brevity */\n    };\n    for (size_t i = 0; i < len; i++) {\n        crc = table[(crc ^ bytes[i]) & 0xFF] ^ (crc >> 8);\n    }\n    return crc ^ 0xFFFFFFFF;\n}\n\n/* Simple xxhash64 implementation for demo */\nstatic uint64_t simple_xxhash64(const void *data, size_t len) {\n    const uint8_t *bytes = (const uint8_t *)data;\n    uint64_t hash = 0;\n    const uint64_t prime = 0x9E3779B185EBCA87ULL;\n    for (size_t i = 0; i < len; i++) {\n        hash ^= bytes[i];\n        hash *= prime;\n    }\n    return hash;\n}\n\n/* Simple blake2b-256 implementation for demo */\nstatic void simple_blake2b256(const void *data, size_t len, uint8_t out[32]) {\n    const uint8_t *bytes = (const uint8_t *)data;\n    uint8_t hash[32] = {0};\n    for (size_t i = 0; i < len; i++) {\n        hash[i % 32] ^= bytes[i];\n        hash[(i + 7) % 32] += hash[i % 32];\n    }\n    memcpy(out, hash, 32);\n}\n\n/* Initialize versioned checksum context */\nstatic int versioned_cs_init(struct versioned_checksum_ctx *ctx,\n                              uint8_t default_version) {\n    if (!ctx || default_version == 0) {\n        return -EINVAL;\n    }\n    \n    ctx->default_version = default_version;\n    ctx->tfm_crc32c = (struct crypto_shash *)1;  /* Dummy non-NULL */\n    ctx->tfm_xxhash = (struct crypto_shash *)2;   /* Dummy non-NULL */\n    ctx->tfm_blake2b = (struct crypto_shash *)3;  /* Dummy non-NULL */\n    return 0;\n}\n\n/* Compute checksum with version tag */\nstatic int versioned_cs_compute(struct versioned_checksum_ctx *ctx,\n                                 const void *data, size_t len,\n                                 uint8_t version, struct versioned_checksum *out) {\n    if (!ctx || !data || !out || len == 0) {\n        return -EINVAL;\n    }\n    \n    uint8_t v = version ? version : ctx->default_version;\n    out->version = v;\n    memset(out->reserved, 0, sizeof(out->reserved));\n\n    switch (v) {\n    case CS_VERSION_CRC32C:\n        if (!ctx->tfm_crc32c) {\n            return -ENOENT;\n        }\n        out->value.crc32c = simple_crc32c(data, len);\n        break;\n        \n    case CS_VERSION_XXHASH:\n        if (!ctx->tfm_xxhash) {\n            return -ENOENT;\n        }\n        out->value.xxhash = simple_xxhash64(data, len);\n        break;\n        \n    case CS_VERSION_BLAKE2B:\n        if (!ctx->tfm_blake2b) {\n            return -ENOENT;\n        }\n        simple_blake2b256(data, len, out->value.blake2b);\n        break;\n        \n    default:\n        return -EINVAL;\n    }\n    \n    return 0;\n}\n\n/* Verify checksum using stored version */\nstatic int versioned_cs_verify(struct versioned_checksum_ctx *ctx,\n                                const void *data, size_t len,\n                                const struct versioned_checksum *stored) {\n    if (!ctx || !data || !stored || len == 0) {\n        return -EINVAL;\n    }\n    \n    struct versioned_checksum computed;\n    int ret = versioned_cs_compute(ctx, data, len, stored->version, &computed);\n    if (ret) {\n        return ret;\n    }\n    \n    switch (stored->version) {\n    case CS_VERSION_CRC32C:\n        if (computed.value.crc32c != stored->value.crc32c) {\n            return -EBADMSG;\n        }\n        break;\n        \n    case CS_VERSION_XXHASH:\n        if (computed.value.xxhash != stored->value.xxhash) {\n            return -EBADMSG;\n        }\n        break;\n        \n    case CS_VERSION_BLAKE2B:\n        if (memcmp(computed.value.blake2b, stored->value.blake2b, 32) != 0) {\n            return -EBADMSG;\n        }\n        break;\n        \n    default:\n        return -EINVAL;\n    }\n    \n    return 0;\n}\n\n/* Migrate block to current checksum version */\nstatic int versioned_cs_migrate(struct versioned_checksum_ctx *ctx,\n                                 const void *data, size_t len,\n                                 const struct versioned_checksum *old_cs,\n                                 struct versioned_checksum *new_cs) {\n    if (!ctx || !data || !old_cs || !new_cs || len == 0) {\n        return -EINVAL;\n    }\n    \n    int ret = versioned_cs_verify(ctx, data, len, old_cs);\n    if (ret) {\n        return ret;\n    }\n    \n    return versioned_cs_compute(ctx, data, len, 0, new_cs);\n}"
+  },
+  "score": 0.75,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.75,
+    "version_tagging_covered": true,
+    "migration_covered": false,
+    "backward_compat_covered": false,
+    "extensibility_covered": true,
+    "version_keywords_found": [
+      "version",
+      "tag",
+      "crc",
+      "xxhash",
+      "blake"
+    ],
+    "migration_keywords_found": [
+      "migrat"
+    ],
+    "backward_keywords_found": [
+      "old"
+    ],
+    "extensibility_keywords_found": [
+      "new"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

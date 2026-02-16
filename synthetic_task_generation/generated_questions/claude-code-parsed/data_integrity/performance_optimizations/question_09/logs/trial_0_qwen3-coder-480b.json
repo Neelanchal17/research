@@ -1,0 +1,34 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T01:23:39.752849",
+  "model": "qwen3-coder-480b",
+  "question_path": "data_integrity/performance_optimizations/question_09",
+  "input_tokens": 1028,
+  "output_tokens": 968,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n// Mock definitions for kernel types and functions used in the original code\nstruct page {\n    char data[4096]; // Assuming PAGE_SIZE is 4096\n};\n\nstruct bio;\n\ntypedef void (bio_end_io_t)(struct bio *);\n\nstruct dm_integrity_c;\n\n// Mock CRC32 function\nuint32_t crc32(uint32_t crc, const void *buf, size_t len) {\n    // This is a placeholder implementation\n    // In real kernel code, this would be a proper CRC32 implementation\n    uint32_t result = crc;\n    const unsigned char *p = (const unsigned char *)buf;\n    for (size_t i = 0; i < len; i++) {\n        result ^= p[i];\n    }\n    return result;\n}\n\n// Mock kmalloc and kfree\n#define GFP_NOIO 0\n#define PAGE_SIZE 4096\n\nstatic inline void *kmap_atomic(struct page *page) {\n    return page->data;\n}\n\nstatic inline void kunmap_atomic(void *addr) {\n    // Nothing to do in this mock implementation\n}\n\n#define spinlock_t int\n#define spin_lock_init(lock) do { *(lock) = 0; } while (0)\n#define spin_lock_irqsave(lock, flags) do { flags = 0; } while (0)\n#define spin_unlock_irqrestore(lock, flags) do { } while (0)\n\nvoid *kmalloc(size_t size, int flags) {\n    return malloc(size);\n}\n\nvoid kfree(void *ptr) {\n    free(ptr);\n}\n\nstruct lazy_verified_block {\n    struct page *page;\n    uint32_t stored_checksum;\n    bool verified;\n    bool valid;\n    spinlock_t lock;\n};\n\nstruct lazy_read_ctx {\n    struct dm_integrity_c *ic;\n    struct bio *bio;\n    struct lazy_verified_block *block;\n    bio_end_io_t *original_bi_end_io;\n    void *original_bi_private;\n};\n\n/*\n * lazy_block_alloc - Allocate lazy verification wrapper\n * @page: page containing data\n * @checksum: stored checksum value\n *\n * Data is not verified until explicitly requested\n */\nstatic struct lazy_verified_block *lazy_block_alloc(struct page *page,\n                                                     uint32_t checksum)\n{\n    struct lazy_verified_block *block;\n\n    block = kmalloc(sizeof(*block), GFP_NOIO);\n    if (!block)\n        return NULL;\n\n    block->page = page;\n    block->stored_checksum = checksum;\n    block->verified = false;\n    block->valid = false;\n    spin_lock_init(&block->lock);\n\n    return block;\n}\n\n/*\n * lazy_block_verify - Verify checksum on demand\n * @block: lazy block to verify\n *\n * Thread-safe verification - only computed once\n */\nstatic bool lazy_block_verify(struct lazy_verified_block *block)\n{\n    unsigned long flags;\n    bool result;\n\n    spin_lock_irqsave(&block->lock, flags);\n    if (!block->verified) {\n        void *data = kmap_atomic(block->page);\n        uint32_t computed = crc32(0, data, PAGE_SIZE);\n        kunmap_atomic(data);\n\n        block->valid = (computed == block->stored_checksum);\n        block->verified = true;\n    }\n    result = block->valid;\n    spin_unlock_irqrestore(&block->lock, flags);\n\n    return result;\n}\n\n/*\n * lazy_block_get_data - Get data with optional verification\n * @block: lazy block\n * @force_verify: if true, verify before returning\n *\n * Returns page or NULL if verification fails\n */\nstatic struct page *lazy_block_get_data(struct lazy_verified_block *block,\n                                         bool force_verify)\n{\n    if (force_verify && !block->verified) {\n        if (!lazy_block_verify(block))\n            return NULL;  /* Corruption detected */\n    }\n    return block->page;\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "lazy_pattern_covered": true,
+    "security_covered": true,
+    "performance_covered": false,
+    "lazy_keywords_found": [
+      "lazy",
+      "on demand",
+      "verify",
+      "_verified",
+      "get_data"
+    ],
+    "security_keywords_found": [
+      "before",
+      "use"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "prompt_length": 4197,
+  "total_tokens": 1996
+}

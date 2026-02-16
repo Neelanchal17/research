@@ -1,0 +1,29 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-20T12:28:18.358354",
+  "model": "claude-opus-4.5",
+  "run_timestamp": "20260120_122710",
+  "question_path": "hard_disk_drives/performance_optimizations/question_08",
+  "input_tokens": 0,
+  "output_tokens": 0,
+  "total_tokens": 0,
+  "llm_response": {
+    "code": "\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\nvoid ncq_init(struct ncq_optimizer *ncq, int queue_depth, int rpm) {\n    if (!ncq) return;\n    \n    memset(ncq, 0, sizeof(struct ncq_optimizer));\n    \n    /* Clamp queue depth to maximum */\n    if (queue_depth > NCQ_DEPTH) {\n        queue_depth = NCQ_DEPTH;\n    }\n    if (queue_depth < 1) {\n        queue_depth = 1;\n    }\n    \n    ncq->queue_depth = queue_depth;\n    ncq->rpm = rpm;\n    ncq->submission_counter = 0;\n    ncq->commands_reordered = 0;\n    ncq->total_seek_naive = 0;\n    ncq->total_seek_optimized = 0;\n    \n    /* Initialize all command slots as inactive */\n    for (int i = 0; i < NCQ_DEPTH; i++) {\n        ncq->queue[i].active = false;\n    }\n}\n\nint ncq_enqueue(struct ncq_optimizer *ncq, int lba, int num_sectors, bool is_read) {\n    if (!ncq) return -1;\n    \n    /* Find first available slot */\n    for (int i = 0; i < ncq->queue_depth; i++) {\n        if (!ncq->queue[i].active) {\n            ncq->queue[i].lba = lba;\n            ncq->queue[i].num_sectors = num_sectors;\n            ncq->queue[i].is_read = is_read;\n            ncq->queue[i].submission_order = ncq->submission_counter++;\n            ncq->queue[i].active = true;\n            return i; /* Return tag (slot index) */\n        }\n    }\n    \n    /* Queue is full */\n    return -1;\n}\n\nint ncq_get_optimal_order(struct ncq_optimizer *ncq, int current_lba, int *out_tags, int max_tags) {\n    if (!ncq || !out_tags || max_tags <= 0) return 0;\n    \n    /* Count active commands and build list of active tags */\n    int active_tags[NCQ_DEPTH];\n    int active_count = 0;\n    \n    for (int i = 0; i < ncq->queue_depth; i++) {\n        if (ncq->queue[i].active) {\n            active_tags[active_count++] = i;\n        }\n    }\n    \n    if (active_count == 0) return 0;\n    \n    /* Calculate naive seek distance (submission order) */\n    int naive_seek = 0;\n    int pos = current_lba;\n    \n    /* Sort active_tags by submission_order for naive calculation */\n    int sorted_by_submission[NCQ_DEPTH];\n    memcpy(sorted_by_submission, active_tags, active_count * sizeof(int));\n    \n    for (int i = 0; i < active_count - 1; i++) {\n        for (int j = i + 1; j < active_count; j++) {\n            if (ncq->queue[sorted_by_submission[i]].submission_order > \n                ncq->queue[sorted_by_submission[j]].submission_order) {\n                int temp = sorted_by_submission[i];\n                sorted_by_submission[i] = sorted_by_submission[j];\n                sorted_by_submission[j] = temp;\n            }\n        }\n    }\n    \n    pos = current_lba;\n    for (int i = 0; i < active_count; i++) {\n        int tag = sorted_by_submission[i];\n        int diff = ncq->queue[tag].lba - pos;\n        if (diff < 0) diff = -diff;\n        naive_seek += diff;\n        pos = ncq->queue[tag].lba;\n    }\n    \n    /* Use SSTF (Shortest Seek Time First) to find optimal order */\n    bool used[NCQ_DEPTH];\n    memset(used, false, sizeof(used));\n    \n    int optimized_order[NCQ_DEPTH];\n    int optimized_count = 0;\n    int optimized_seek = 0;\n    \n    pos = current_lba;\n    \n    while (optimized_count < active_count) {\n        int best_idx = -1;\n        int best_seek = INT32_MAX;\n        \n        for (int i = 0; i < active_count; i++) {\n            if (!used[i]) {\n                int tag = active_tags[i];\n                int seek = ncq->queue[tag].lba - pos;\n                if (seek < 0) seek = -seek;\n                \n                if (seek < best_seek) {\n                    best_seek = seek;\n                    best_idx = i;\n                }\n            }\n        }\n        \n        if (best_idx < 0) break;\n        \n        used[best_idx] = true;\n        int tag = active_tags[best_idx];\n        optimized_order[optimized_count++] = tag;\n        optimized_seek += best_seek;\n        pos = ncq->queue[tag].lba;\n    }\n    \n    /* Update statistics */\n    ncq->total_seek_naive += naive_seek;\n    ncq->total_seek_optimized += optimized_seek;\n    \n    /* Count reordered commands */\n    for (int i = 0; i < optimized_count && i < active_count; i++) {\n        if (optimized_order[i] != sorted_by_submission[i]) {\n            ncq->commands_reordered++;\n        }\n    }\n    \n    /* Copy results to output array */\n    int result_count = optimized_count;\n    if (result_count > max_tags) {\n        result_count = max_tags;\n    }\n    \n    for (int i = 0; i < result_count; i++) {\n        out_tags[i] = optimized_order[i];\n    }\n    \n    return result_count;\n}\n\nvoid ncq_complete(struct ncq_optimizer *ncq, int tag) {\n    if (!ncq) return;\n    if (tag < 0 || tag >= ncq->queue_depth) return;\n    \n    ncq->queue[tag].active = false;\n}\n\nint ncq_get_commands_reordered(struct ncq_optimizer *ncq) {\n    if (!ncq) return 0;\n    return ncq->commands_reordered;\n}\n\nint ncq_get_seek_savings(struct ncq_optimizer *ncq) {\n    if (!ncq) return 0;\n    return ncq->total_seek_naive - ncq->total_seek_optimized;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "passed": 3,
+    "total": 3,
+    "compiled": true,
+    "output": "Test 1 (near LBAs first): PASS\nTest 2 (reordered 4): PASS\nTest 3 (seek savings 2998400): PASS\nScore: 3/3\nPERF_TIME: 0.000947\n",
+    "student_time": 0.000947,
+    "reference_time": 0.000799,
+    "time_ratio": 1.1852315394242803
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,142 @@
+# Debugging Question 7: Fragment Allocator Implementation Issue
+
+## Background
+The ext2/ext4 superblock contains critical filesystem metadata that must be protected from corruption. Fragment allocators manage sub-block allocations for small files. Proper tracking of fragment usage and availability is essential for accurate free space reporting.
+
+## Linux Source Files to Reference
+- `fs/ext2/super.c` - ext2_fill_super(), superblock operations
+- `fs/ext4/super.c` - ext4_superblock_csum(), checksum verification
+- `include/linux/ext2_fs.h` - struct ext2_super_block
+- `fs/ext4/ext4.h` - EXT4_SB(), superblock access macros
+
+## Context
+The free block count in the superblock doesn't match the sum of free blocks across all cylinder groups. fsck reports inconsistency.
+
+
+## Buggy Code
+
+The following code contains a bug:
+
+```c
+ 1  #include <stdio.h>
+ 2  #include <stdint.h>
+ 3  #include <stdlib.h>
+ 4
+ 5  #define MAX_FRAGMENTS 8
+ 6
+ 7  struct fragment {
+ 8      uint32_t block;
+ 9      uint16_t offset;
+10      uint16_t size;
+11  };
+12
+13  struct fragment_allocator {
+14      struct fragment fragments[MAX_FRAGMENTS];
+15      int count;
+16      uint32_t block_size;
+17  };
+18
+19  struct fragment* frag_alloc(struct fragment_allocator *alloc, uint16_t size) {
+20      for (int i = 0; i < alloc->count; i++) {
+21          if (alloc->fragments[i].size == 0) {
+22              alloc->fragments[i].size = size;
+23              alloc->fragments[i].block = i;
+24              alloc->fragments[i].offset = 0;
+25              return &alloc->fragments[i];
+26          }
+27      }
+28
+29      if (alloc->count < MAX_FRAGMENTS) {
+30          alloc->fragments[alloc->count].size = size;
+31          alloc->fragments[alloc->count].block = alloc->count;
+32          alloc->fragments[alloc->count].offset = 0;
+33          return &alloc->fragments[alloc->count++];
+34      }
+35      return NULL;
+36  }
+37
+38  void frag_free(struct fragment_allocator *alloc, struct fragment *frag) {
+39      frag->size = 0;
+40  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Superblock sync timing error at line 19
+B) Free count not tracked during allocation at lines 19-34 - allocator doesn't maintain a running count of available fragments
+C) Cylinder group bitmap caching error at line 20
+D) Transaction commit ordering at line 29
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+## Required API
+
+The following types and structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined types and structs (DO NOT REDEFINE):**
+
+```c
+/* Standard includes already provided */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+/* Kernel-style type aliases */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+/* Constants */
+#define MAX_FRAGMENTS 8
+
+/* Structs */
+struct fragment {
+    uint32_t block;
+    uint16_t offset;
+    uint16_t size;
+};
+
+struct fragment_allocator {
+    struct fragment fragments[MAX_FRAGMENTS];
+    int count;
+    uint32_t block_size;
+};
+
+/**
+ * Allocate a fragment of the requested size from the pool.
+ * @param alloc Pointer to the fragment allocator structure. Must not be NULL.
+ * @param size Size of the fragment to allocate in bytes.
+ * @return Pointer to allocated fragment on success, NULL if no space available.
+ */
+struct fragment* frag_alloc(struct fragment_allocator *alloc, uint16_t size);
+
+/**
+ * Free a previously allocated fragment.
+ * @param alloc Pointer to the fragment allocator structure. Must not be NULL.
+ * @param frag Pointer to the fragment to free. Must not be NULL.
+ */
+void frag_free(struct fragment_allocator *alloc, struct fragment *frag);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

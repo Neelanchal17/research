@@ -1,0 +1,44 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T01:14:45.463298",
+  "model": "qwen3-coder-480b",
+  "question_path": "data_integrity/new_feature_development/question_01",
+  "input_tokens": 1432,
+  "output_tokens": 3416,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/*\n * T10 Protection Information format (8 bytes per 512B sector)\n */\nstruct t10_pi_tuple {\n    uint16_t guard_tag;      /* CRC16 of data */\n    uint16_t app_tag;        /* Application tag */\n    uint32_t ref_tag;        /* Reference tag (sector number) */\n};\n\n/*\n * dm-integrity context structure\n */\nstruct dm_integrity_c {\n    void *dummy;\n};\n\n/*\n * dm_target structure\n */\nstruct dm_target {\n    struct {\n        struct {\n            struct {\n                void *bdev;\n            } *dev;\n        } *private;\n    };\n};\n\n/*\n * request_queue structure\n */\nstruct request_queue {\n    struct {\n        bool initialized;\n    } integrity;\n};\n\n/*\n * e2e_integrity context structure\n */\nstruct e2e_integrity_ctx {\n    struct dm_integrity_c *dm_ic;\n    bool dif_enabled;\n    unsigned int pi_type;  /* TYPE1, TYPE2, or TYPE3 */\n    uint16_t app_tag;      /* Application tag value */\n};\n\n/* Forward declarations */\nstatic struct request_queue *bdev_get_queue(void *bdev);\nstatic bool blk_integrity_is_initialized(struct request_queue *q);\nstatic void pr_info(const char *fmt, ...);\nstatic uint16_t crc_t10dif(uint16_t crc, const unsigned char *data, size_t len);\nstatic uint16_t cpu_to_be16(uint16_t val);\nstatic uint32_t cpu_to_be32(uint32_t val);\n\n/*\n * e2e_integrity_init - Initialize end-to-end integrity\n * @ctx: integrity context\n * @ti: dm-integrity target\n * @pi_type: T10 PI type (1, 2, or 3)\n */\nint e2e_integrity_init(struct e2e_integrity_ctx *ctx,\n                       struct dm_target *ti,\n                       unsigned int pi_type)\n{\n    struct request_queue *q;\n\n    ctx->pi_type = pi_type;\n    ctx->dif_enabled = false;\n\n    /* Check if underlying device supports DIF */\n    q = bdev_get_queue(ti->private->dev->bdev);\n    if (blk_integrity_is_initialized(q)) {\n        ctx->dif_enabled = true;\n        pr_info(\"dm-integrity: T10 DIF Type %d enabled\\n\", pi_type);\n    }\n\n    return 0;\n}\n\n/*\n * e2e_generate_pi - Generate protection information for sector\n * @pi: output PI tuple\n * @data: sector data (512 bytes)\n * @sector: logical sector number\n * @app_tag: application tag value\n */\nvoid e2e_generate_pi(struct t10_pi_tuple *pi,\n                     const void *data,\n                     uint64_t sector,\n                     uint16_t app_tag)\n{\n    /* Guard tag: CRC16 of data */\n    pi->guard_tag = cpu_to_be16(crc_t10dif(0, (const unsigned char *)data, 512));\n\n    /* Application tag: caller-provided */\n    pi->app_tag = cpu_to_be16(app_tag);\n\n    /* Reference tag: lower 32 bits of sector number */\n    pi->ref_tag = cpu_to_be32((uint32_t)(sector & 0xFFFFFFFF));\n}\n\n/*\n * e2e_verify_pi - Verify protection information\n * @pi: PI tuple from disk\n * @data: sector data\n * @sector: expected sector number\n *\n * Returns 0 on success, -EIO on mismatch\n */\nint e2e_verify_pi(const struct t10_pi_tuple *pi,\n                  const void *data,\n                  uint64_t sector)\n{\n    uint16_t computed_crc;\n    uint32_t expected_ref;\n\n    /* Verify guard tag */\n    computed_crc = crc_t10dif(0, (const unsigned char *)data, 512);\n    if (pi->guard_tag != cpu_to_be16(computed_crc))\n        return -EIO;  /* Data corruption */\n\n    /* Verify reference tag */\n    expected_ref = (uint32_t)(sector & 0xFFFFFFFF);\n    if (pi->ref_tag != cpu_to_be32(expected_ref))\n        return -EIO;  /* Misdirected write */\n\n    return 0;\n}\n\n/* Helper functions (simulated implementations) */\nstatic struct request_queue *bdev_get_queue(void *bdev)\n{\n    static struct request_queue q = { .integrity.initialized = true };\n    return &q;\n}\n\nstatic bool blk_integrity_is_initialized(struct request_queue *q)\n{\n    return q->integrity.initialized;\n}\n\nstatic void pr_info(const char *fmt, ...)\n{\n    /* In a real implementation, this would log to kernel log */\n}\n\n/* CRC T10 DIF implementation */\nstatic const uint16_t t10_dif_crc_table[256] = {\n    0x0000, 0x8BB7, 0x9CD9, 0x176E, 0xB205, 0x39B2, 0x2EDA, 0xA56D,\n    0xEFBD, 0x640A, 0x7364, 0xF8D3, 0x5DB8, 0xD60F, 0xC161, 0x4AD6,\n    0x90EF, 0x1B58, 0x0C36, 0x8781, 0x22EA, 0xA95D, 0xBE33, 0x3584,\n    0x7F54, 0xF4E3, 0xE38D, 0x683A, 0xCD51, 0x46E6, 0x5188, 0xDA3F,\n    0xA80B, 0x23BC, 0x34D2, 0xBF65, 0x1A0E, 0x91B9, 0x86D7, 0x0D60,\n    0x47B0, 0xCC07, 0xDB69, 0x50DE, 0xF5B5, 0x7E02, 0x696C, 0xE2DB,\n    0x38E2, 0xB355, 0xA43B, 0x2F8C, 0x8AE7, 0x0150, 0x163E, 0x9D89,\n    0xD759, 0x5CEC, 0x4B82, 0xC035, 0x655E, 0xEEE9, 0xF987, 0x7230,\n    0xD9ED, 0x525A, 0x4534, 0xCE83, 0x6BE8, 0xE05F, 0xF731, 0x7C86,\n    0x3656, 0xBDE1, 0xAA8F, 0x2138, 0x8453, 0x0FE4, 0x188A, 0x933D,\n    0x4904, 0xC2B3, 0xD5DD, 0x5E6A, 0xFB01, 0x70B6, 0x67D8, 0xEC6F,\n    0xA6BF, 0x2D08, 0x3A66, 0xB1D1, 0x14BA, 0x9F0D, 0x8863, 0x03D4,\n    0x55EF, 0xDE58, 0xC936, 0x4281, 0xE7EA, 0x6C5D, 0x7B33, 0xF084,\n    0x2ABD, 0xA10A, 0xB664, 0x3DD3, 0x98B8, 0x130F, 0x0461, 0x8FD6,\n    0xC506, 0x4EB1, 0x59DF, 0xD268, 0x7703, 0xFCB4, 0xEBDA, 0x606D,\n    0xBA54, 0x31E3, 0x268D, 0xAD3A, 0x0851, 0x83E6, 0x9488, 0x1F3F,\n    0xFBCB, 0x707C, 0x6712, 0xEC85, 0x49EE, 0xC259, 0xD537, 0x5E80,\n    0x1450, 0x9FE7, 0x8889, 0x033E, 0xA655, 0x2DE2, 0x3A8C, 0xB13B,\n    0x6B02, 0xE0B5, 0xF7DB, 0x7C6C, 0xD907, 0x52B0, 0x45DE, 0xCE69,\n    0x84B9, 0x0F0E, 0x1860, 0x93D7, 0x36BC, 0xBD0B, 0xAA65, 0x21D2,\n    0x9A0D, 0x11BA, 0x06D4, 0x8D63, 0x2808, 0xA3BF, 0xB4D1, 0x3F66,\n    0x75B6, 0xFE01, 0xE96F, 0x62D8, 0xC7B3, 0x4C04, 0x5B6A, 0xD0DD,\n    0x0AE4, 0x8153, 0x963D, 0x1D8A, 0xB8E1, 0x3356, 0x2438, 0xAF8F,\n    0xE55F, 0x6EE8, 0x7986, 0xF231, 0x575A, 0xDCED, 0xCB83, 0x4034,\n    0xEBE7, 0x6050, 0x773E, 0xFCA9, 0x59C2, 0xD275, 0xC51B, 0x4EAC,\n    0x047C, 0x8FCB, 0x98A5, 0x1312, 0xB679, 0x3DCE, 0x2AA0, 0xA117,\n    0x7B2E, 0xF099, 0xE7F7, 0x6C40, 0xC92B, 0x429C, 0x55F2, 0xDE45,\n    0x9495, 0x1F22, 0x084C, 0x83FB, 0x2690, 0xAD27, 0xBA49, 0x31FE,\n    0x43CA, 0xC87D, 0xDF13, 0x54A4, 0xF1CF, 0x7A78, 0x6D16, 0xE6A1,\n    0xAC71, 0x27C6, 0x30A8, 0xBB1F, 0x1E74, 0x95C3, 0x82AD, 0x091A,\n    0xD323, 0x5894, 0x4FFA, 0xC44D, 0x6126, 0xEAB1, 0xFDDF, 0x7668,\n    0x3CB8, 0xB70F, 0xA061, 0x2BD6, 0x8EBD, 0x050A, 0x1264, 0x99D3\n};\n\nstatic uint16_t crc_t10dif(uint16_t crc, const unsigned char *data, size_t len)\n{\n    while (len--) {\n        crc = (crc << 8) ^ t10_dif_crc_table[((crc >> 8) ^ *data++) & 0xFF];\n    }\n    return crc;\n}\n\nstatic uint16_t cpu_to_be16(uint16_t val)\n{\n    return (val << 8) | (val >> 8);\n}\n\nstatic uint32_t cpu_to_be32(uint32_t val)\n{\n    return ((val & 0x000000FF) << 24) |\n           ((val & 0x0000FF00) << 8)  |\n           ((val & 0x00FF0000) >> 8)  |\n           ((val & 0xFF000000) >> 24);\n}"
+  },
+  "score": 0.7999999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7999999999999999,
+    "protection_chain_covered": true,
+    "t10_dif_covered": true,
+    "performance_covered": false,
+    "compatibility_covered": false,
+    "protection_keywords_found": [
+      "end-to-end",
+      "application",
+      "disk",
+      "protection"
+    ],
+    "t10_keywords_found": [
+      "t10",
+      "dif",
+      "pi",
+      "protection information",
+      "guard",
+      "512",
+      "crc"
+    ],
+    "performance_keywords_found": [
+      "cpu"
+    ],
+    "compatibility_keywords_found": [
+      "application"
+    ]
+  },
+  "error": null,
+  "prompt_length": 5213,
+  "total_tokens": 4848
+}

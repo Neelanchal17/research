@@ -1,0 +1,93 @@
+# Debugging Question 6: Sector Addressing Issue
+
+## Background
+Data integrity mechanisms are essential for detecting and preventing silent data corruption in storage systems. The Linux kernel's dm-integrity target supports various sector sizes. When working with drives that have non-standard sector sizes, proper address translation between logical and physical addresses is critical for correct data access.
+
+## Linux Source Files Reference
+- drivers/md/dm-integrity.c - struct device mapper integrity target
+- block/t10-pi.c - T10 Protection Information (DIF/DIX)
+- include/linux/blk_types.h - struct block device types
+
+## Context
+On drives with 520-byte physical sectors, data written and immediately read back shows checksum mismatches, even though the write operation reported success. The issue only occurs on these specific drives.
+
+
+## Buggy Code
+
+```c
+ 1  #include <stdint.h>
+ 2  #include <stddef.h>
+ 3  #include <string.h>
+ 4  typedef uint8_t u8;
+ 5  typedef uint32_t u32;
+ 6  typedef uint64_t u64;
+ 7  #define SECTOR_SIZE 512
+ 8  #define CHECKSUM_SIZE 8
+ 9  #define PHYSICAL_SECTOR 520
+10  void write_with_checksum(int lba, const void *data) {
+11      char buffer[PHYSICAL_SECTOR];
+12      memcpy(buffer, data, SECTOR_SIZE);
+13      u64 cs = compute_checksum(data, SECTOR_SIZE);
+14      memcpy(buffer + SECTOR_SIZE, &cs, CHECKSUM_SIZE);
+15      disk_write(lba, buffer, PHYSICAL_SECTOR);
+16  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Missing null terminator in sector buffer at line 14
+B) LBA address not converted for physical sector size at lines 10-16 - logical address used directly without accounting for different sector sizes
+C) Cache coherency issue at line 15
+D) DMA alignment problem at line 11
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define BLOCK_SIZE 4096
+
+struct scrub_context {
+    u8 *data;
+    size_t size;
+    u32 stored_checksum;
+    int error_count;
+};
+
+/* Helper function provided by test harness */
+u32 simple_checksum(const u8 *data, size_t len);
+```
+
+**Required function to implement:**
+- `int scrub_verify(struct scrub_context *ctx)` - Verify data integrity during background scrubbing and track errors.
+  @param ctx: Pointer to scrub_context structure containing data pointer, size, stored_checksum, and error_count. Must not be NULL. When ctx->data is NULL or ctx->size is 0, treat as matching checksum 0. On mismatch, increment ctx->error_count.
+  Return: 0 if checksum matches (data integrity verified). Non-zero (typically 1 or -1) if mismatch detected (data corruption found).
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

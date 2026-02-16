@@ -1,0 +1,29 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-20T12:34:44.601305",
+  "model": "gpt-5.2",
+  "run_timestamp": "20260120_123127",
+  "question_path": "raid/performance_optimizations/question_07",
+  "input_tokens": 939,
+  "output_tokens": 1094,
+  "total_tokens": 2033,
+  "llm_response": {
+    "code": "void coalesce_init(struct coalescer *c)\n{\n    if (!c)\n        return;\n    memset(c, 0, sizeof(*c));\n}\n\nstatic int req_cmp(const void *a, const void *b)\n{\n    const struct io_request *ra = (const struct io_request *)a;\n    const struct io_request *rb = (const struct io_request *)b;\n\n    if (ra->disk != rb->disk)\n        return (ra->disk < rb->disk) ? -1 : 1;\n    if (ra->stripe != rb->stripe)\n        return (ra->stripe < rb->stripe) ? -1 : 1;\n    if (ra->is_write != rb->is_write)\n        return ra->is_write ? -1 : 1; /* group writes before reads */\n    if (ra->offset != rb->offset)\n        return (ra->offset < rb->offset) ? -1 : 1;\n    if (ra->length != rb->length)\n        return (ra->length < rb->length) ? -1 : 1;\n    return 0;\n}\n\nstatic bool can_merge(const struct io_request *a, const struct io_request *b)\n{\n    if (!a || !b)\n        return false;\n    if (a->disk != b->disk)\n        return false;\n    if (a->stripe != b->stripe)\n        return false;\n    if (a->is_write != b->is_write)\n        return false;\n\n    /* Adjacent or overlapping within the same stripe */\n    if (a->offset + a->length < b->offset)\n        return false;\n\n    return true;\n}\n\nstatic void merge_into(struct io_request *dst, const struct io_request *src)\n{\n    int dst_end, src_end, new_end;\n\n    if (!dst || !src)\n        return;\n\n    dst_end = dst->offset + dst->length;\n    src_end = src->offset + src->length;\n\n    if (src->offset < dst->offset) {\n        dst->length += (dst->offset - src->offset);\n        dst->offset = src->offset;\n    }\n\n    new_end = (dst_end > src_end) ? dst_end : src_end;\n    dst->length = new_end - dst->offset;\n}\n\nint coalesce_submit(struct coalescer *c, int stripe, int disk, int offset, int length, bool is_write)\n{\n    struct io_request *r;\n\n    if (!c)\n        return -1;\n    if (c->pending_count >= MAX_PENDING)\n        return -1;\n    if (length <= 0)\n        return -1;\n\n    r = &c->pending[c->pending_count++];\n    r->stripe = stripe;\n    r->disk = disk;\n    r->offset = offset;\n    r->length = length;\n    r->is_write = is_write;\n\n    return 0;\n}\n\nint coalesce_flush(struct coalescer *c)\n{\n    int i;\n    int merged_ops = 0;\n    struct io_request cur;\n    bool have_cur = false;\n\n    if (!c)\n        return 0;\n\n    if (c->pending_count <= 0) {\n        c->pending_count = 0;\n        return 0;\n    }\n\n    qsort(c->pending, (size_t)c->pending_count, sizeof(c->pending[0]), req_cmp);\n\n    for (i = 0; i < c->pending_count; i++) {\n        struct io_request *r = &c->pending[i];\n\n        if (!have_cur) {\n            cur = *r;\n            have_cur = true;\n            continue;\n        }\n\n        if (can_merge(&cur, r)) {\n            merge_into(&cur, r);\n        } else {\n            merged_ops++;\n            c->disk_ops++;\n            if (cur.length > 0)\n                c->total_bytes += cur.length;\n            cur = *r;\n        }\n    }\n\n    if (have_cur) {\n        merged_ops++;\n        c->disk_ops++;\n        if (cur.length > 0)\n            c->total_bytes += cur.length;\n    }\n\n    c->pending_count = 0;\n    return merged_ops;\n}\n\ndouble get_avg_io_size(struct coalescer *c)\n{\n    if (!c)\n        return 0.0;\n    if (c->disk_ops <= 0)\n        return 0.0;\n    return (double)c->total_bytes / (double)c->disk_ops;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "passed": 3,
+    "total": 3,
+    "compiled": true,
+    "output": "Test 1 (avg size 256 bytes): PASS\nTest 2 (disk ops 1 < 32): PASS\nTest 3 (total bytes 256): PASS\nScore: 3/3\nPERF_TIME: 0.002170\n",
+    "student_time": 0.00217,
+    "ref_time": Infinity,
+    "time_ratio": 0.0
+  },
+  "error": null,
+  "error_traceback": null
+}

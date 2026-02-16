@@ -1,0 +1,30 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T15:34:20.857840",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "flash_ssd/performance_optimizations/question_11",
+  "input_tokens": 1026,
+  "output_tokens": 2518,
+  "total_tokens": 3544,
+  "prompt_length": 4028,
+  "llm_response": {
+    "code": "#include <stdlib.h>\n#include <string.h>\n#include <stddef.h>\n\n/* Define kmalloc/kfree equivalents for user\u2011space */\n#define kmalloc(size, flags)    malloc(size)\n#define kfree(ptr)              free(ptr)\n\n/* Initialize the multi\u2011stream FTL\n * Allocate per\u2011stream counters and reset statistics.\n */\nvoid ms_init(MultiStreamFTL *ftl, int num_streams, int blocks_per_stream, int pages_per_block)\n{\n    if (!ftl || num_streams <= 0)\n        return;\n\n    ftl->num_streams = num_streams;\n    ftl->stream_valid_counts = kmalloc(num_streams * sizeof(int), 0);\n    ftl->stream_writes = kmalloc(num_streams * sizeof(int), 0);\n\n    if (!ftl->stream_valid_counts || !ftl->stream_writes) {\n        kfree(ftl->stream_valid_counts);\n        kfree(ftl->stream_writes);\n        ftl->stream_valid_counts = NULL;\n        ftl->stream_writes = NULL;\n        ftl->num_streams = 0;\n        ftl->total_writes = 0;\n        ftl->gc_writes = 0;\n        return;\n    }\n\n    for (int i = 0; i < num_streams; ++i) {\n        ftl->stream_valid_counts[i] = 0;\n        ftl->stream_writes[i] = 0;\n    }\n    ftl->total_writes = 0;\n    ftl->gc_writes = 0;\n    /* blocks_per_stream and pages_per_block are not stored; they could be used for a more realistic GC model.\n       For this implementation we keep a simple counter\u2011based model.\n    */\n}\n\n/* Free all allocated per\u2011stream structures */\nvoid ms_destroy(MultiStreamFTL *ftl)\n{\n    if (!ftl)\n        return;\n    kfree(ftl->stream_valid_counts);\n    kfree(ftl->stream_writes);\n    ftl->stream_valid_counts = NULL;\n    ftl->stream_writes = NULL;\n    ftl->num_streams = 0;\n    ftl->total_writes = 0;\n    ftl->gc_writes = 0;\n}\n\n/* Simple hint\u2011to\u2011stream mapping.\n * \"hot\"      -> stream 0\n * \"cold\"     -> stream 1\n * \"metadata\" -> stream 2\n * Anything else defaults to stream 0.  The result is clamped to the range\n * [0, num_streams\u20111].\n */\nint ms_assign_stream(MultiStreamFTL *ftl, int lba, const char *hint)\n{\n    int stream_id = 0; /* default */\n    if (!ftl || ftl->num_streams == 0)\n        return 0;\n\n    if (hint) {\n        if (strcmp(hint, \"hot\") == 0)\n            stream_id = 0;\n        else if (strcmp(hint, \"cold\") == 0)\n            stream_id = 1;\n        else if (strcmp(hint, \"metadata\") == 0)\n            stream_id = 2;\n    }\n\n    if (stream_id >= ftl->num_streams)\n        stream_id = ftl->num_streams - 1;\n    return stream_id;\n}\n\n/* Perform a write operation.  The function updates per\u2011stream write counters,\n * total logical writes and a very simple garbage\u2011collection simulation.\n * A write increments the valid\u2011page count for the chosen stream.  When the\n * count exceeds a fabricated threshold it is treated as a block that must be\n * reclaimed, causing the same number of internal (GC) writes.\n */\nvoid ms_write(MultiStreamFTL *ftl, int lba, const char *data, const char *stream_hint)\n{\n    if (!ftl || ftl->num_streams == 0)\n        return;\n\n    int sid = ms_assign_stream(ftl, lba, stream_hint);\n    ftl->stream_writes[sid]++;\n    ftl->total_writes++;\n    ftl->stream_valid_counts[sid]++;\n\n    /* Simple GC model: when a stream accumulates more than 1024 valid pages,\n     * treat it as needing a clean\u2011up.  The GC copies all valid pages (count) to a\n     * new block, incurring the same number of internal writes.\n     */\n    const int GC_THRESHOLD = 1024;\n    if (ftl->stream_valid_counts[sid] > GC_THRESHOLD) {\n        ftl->gc_writes += ftl->stream_valid_counts[sid];\n        ftl->stream_valid_counts[sid] = 0; /* after reclamation */\n    }\n    /* The actual data buffer is not stored \u2013 the kernel module would hand it\n     * to the underlying device.  Here it is only used to match the prototype.\n     */\n    (void)data; /* suppress unused\u2011parameter warning */\n}\n\n/* Return overall write\u2011amplification factor multiplied by 100.\n * If no logical writes have occurred, 0 is returned.\n */\nint ms_get_overall_wa(MultiStreamFTL *ftl)\n{\n    if (!ftl || ftl->total_writes == 0)\n        return 0;\n\n    long long total = (long long)ftl->total_writes + (long long)ftl->gc_writes;\n    long long waf = (total * 100LL) / (long long)ftl->total_writes;\n    return (int)waf;\n}\n"
+  },
+  "score": 0.575,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.575,
+    "correctness_score": 0.5,
+    "performance_score": 0.75,
+    "passed": 1,
+    "total": 2,
+    "compiled": true,
+    "output": "Test 1 (different streams): PASS\nTest 2 (WA < 2.5): FAIL (100.00)\nScore: 1/2\nPERF_TIME: 0.035955\n",
+    "student_time": 0.035955,
+    "ref_time": 0.020427,
+    "time_ratio": 1.760170362755177
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,30 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T09:01:01.196232",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "crash_consistency/performance_optimizations/question_08",
+  "input_tokens": 997,
+  "output_tokens": 5423,
+  "total_tokens": 6420,
+  "prompt_length": 4357,
+  "llm_response": {
+    "code": "#include <math.h>\n#include <string.h>\n\n/* Helper function to calculate moving average */\nstatic double moving_average(const CheckpointTuner *ct, int field_offset, int samples) {\n    double sum = 0.0;\n    int count = 0;\n    int start = ct->history_count - samples;\n    if (start < 0) start = 0;\n    \n    for (int i = start; i < ct->history_count && count < samples; i++) {\n        const WorkloadSample *ws = &ct->history[i];\n        double value = 0.0;\n        \n        if (field_offset == 0) {\n            value = ws->write_rate_mbps;\n        } else if (field_offset == 1) {\n            value = ws->recovery_time_ms;\n        } else {\n            value = ws->journal_usage_pct;\n        }\n        \n        sum += value;\n        count++;\n    }\n    \n    return count > 0 ? sum / count : 0.0;\n}\n\ndouble ct_estimate_recovery_time(CheckpointTuner *ct) {\n    if (ct->history_count == 0) {\n        return ct->target_recovery_ms; /* Conservative default */\n    }\n    \n    /* Use exponential weighted moving average of recent samples */\n    double alpha = 0.3; /* Decay factor */\n    double estimate = 0.0;\n    int samples_to_use = ct->history_count < 10 ? ct->history_count : 10;\n    \n    for (int i = ct->history_count - 1; i >= 0 && samples_to_use > 0; i--, samples_to_use--) {\n        if (i == ct->history_count - 1) {\n            estimate = ct->history[i].recovery_time_ms;\n        } else {\n            estimate = alpha * ct->history[i].recovery_time_ms + (1 - alpha) * estimate;\n        }\n    }\n    \n    return estimate;\n}\n\ndouble ct_get_optimal_interval(CheckpointTuner *ct) {\n    if (ct->history_count < 3) {\n        return (ct->min_interval_ms + ct->max_interval_ms) / 2.0;\n    }\n    \n    double avg_write_rate = moving_average(ct, 0, 10);\n    double avg_recovery = moving_average(ct, 1, 10);\n    double avg_journal_usage = moving_average(ct, 2, 10);\n    \n    /* Base interval calculation: target_recovery_time * (write_rate / journal_size) */\n    double optimal_interval = ct->target_recovery_ms * (avg_write_rate / (ct->journal_size_mb * 1024.0));\n    \n    /* Scale by current journal usage to prevent overflow */\n    double journal_factor = 1.0 - (avg_journal_usage / 100.0);\n    if (journal_factor < 0.1) journal_factor = 0.1;\n    optimal_interval *= journal_factor;\n    \n    /* Adjust based on how far we are from target recovery time */\n    double recovery_ratio = ct->target_recovery_ms / (avg_recovery > 0 ? avg_recovery : 1.0);\n    optimal_interval *= recovery_ratio;\n    \n    /* Clamp to valid range */\n    if (optimal_interval < ct->min_interval_ms) {\n        optimal_interval = ct->min_interval_ms;\n    }\n    if (optimal_interval > ct->max_interval_ms) {\n        optimal_interval = ct->max_interval_ms;\n    }\n    \n    /* Smooth transition from current interval */\n    double smoothing_factor = 0.7;\n    optimal_interval = smoothing_factor * optimal_interval + \n                       (1 - smoothing_factor) * ct->current_interval_ms;\n    \n    return optimal_interval;\n}\n\nvoid ct_init(CheckpointTuner *ct, double min_ms, double max_ms, \n             double target_recovery_ms, uint64_t journal_mb) {\n    memset(ct, 0, sizeof(*ct));\n    \n    ct->min_interval_ms = min_ms;\n    ct->max_interval_ms = max_ms;\n    ct->target_recovery_ms = target_recovery_ms;\n    ct->journal_size_mb = journal_mb;\n    \n    /* Start with midpoint between min and max */\n    ct->current_interval_ms = (min_ms + max_ms) / 2.0;\n    \n    ct->history_count = 0;\n}\n\nvoid ct_record_sample(CheckpointTuner *ct, double write_rate, uint64_t journal_pct) {\n    /* Calculate recovery time for this sample */\n    double recovery_time = 0.0;\n    if (write_rate > 0) {\n        /* Recovery time = (journal_used) / write_rate */\n        double journal_used_mb = (journal_pct / 100.0) * ct->journal_size_mb;\n        recovery_time = (journal_used_mb * 1000.0) / write_rate; /* Convert to ms */\n    } else {\n        recovery_time = 0.0;\n    }\n    \n    /* Store in history buffer */\n    if (ct->history_count < HISTORY_SIZE) {\n        WorkloadSample *ws = &ct->history[ct->history_count];\n        ws->write_rate_mbps = write_rate;\n        ws->recovery_time_ms = recovery_time;\n        ws->journal_usage_pct = journal_pct;\n        ct->history_count++;\n    } else {\n        /* Shift buffer to make room */\n        for (int i = 0; i < HISTORY_SIZE - 1; i++) {\n            ct->history[i] = ct->history[i + 1];\n        }\n        WorkloadSample *ws = &ct->history[HISTORY_SIZE - 1];\n        ws->write_rate_mbps = write_rate;\n        ws->recovery_time_ms = recovery_time;\n        ws->journal_usage_pct = journal_pct;\n    }\n    \n    /* Update current interval based on new sample */\n    ct->current_interval_ms = ct_get_optimal_interval(ct);\n}\n"
+  },
+  "score": 0.8599999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8599999999999999,
+    "correctness_score": 0.8,
+    "performance_score": 1.0,
+    "passed": 4,
+    "total": 5,
+    "compiled": true,
+    "student_time": 5.3e-05,
+    "reference_time": 5.3e-05,
+    "time_ratio": 1.0,
+    "output": "Test 1: Initialize checkpoint tuner... PASS\nTest 2: Record workload samples... PASS\nTest 3: High write rate -> shorter interval... PASS\nTest 4: Low write rate -> longer interval... FAIL\nTest 5: Recovery time estimation... PASS\n\nScore: 4/5\nPERF_TIME: 0.000053\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

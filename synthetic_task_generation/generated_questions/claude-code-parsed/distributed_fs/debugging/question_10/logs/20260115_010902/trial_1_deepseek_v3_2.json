@@ -1,0 +1,25 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T03:23:15.004084",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "distributed_fs/debugging/question_10",
+  "input_tokens": 810,
+  "output_tokens": 6284,
+  "total_tokens": 7094,
+  "prompt_length": 3094,
+  "llm_response": {
+    "answer": "B",
+    "code": "#include <stdint.h>\n#include <string.h>\n#include <stdlib.h>\n\ntypedef struct {\n    uint64_t offset;\n    uint64_t length;\n    char *data;\n} write_request_t;\n\ntypedef struct {\n    uint64_t current_size;\n    char *content;\n    uint64_t capacity;\n    /* Add idempotency tracking */\n    uint64_t last_write_offset;\n    uint64_t last_write_length;\n    uint32_t last_write_hash;\n} file_t;\n\n/* Simple hash function for write data */\nstatic uint32_t compute_hash(const char *data, uint64_t length) {\n    uint32_t hash = 5381;\n    for (uint64_t i = 0; i < length; i++) {\n        hash = ((hash << 5) + hash) + (uint8_t)data[i];\n    }\n    return hash;\n}\n\nint process_write(file_t *file, write_request_t *req) {\n    uint64_t end_offset;\n    \n    /* Calculate end offset safely, checking for overflow */\n    if (req->offset == UINT64_MAX) {\n        /* Append mode: write at current end */\n        end_offset = file->current_size + req->length;\n        /* Check for overflow */\n        if (end_offset < file->current_size) {\n            return -1; /* Overflow error */\n        }\n    } else {\n        end_offset = req->offset + req->length;\n        /* Check for overflow */\n        if (end_offset < req->offset) {\n            return -1; /* Overflow error */\n        }\n    }\n\n    /* Check if this is a retry of the last write operation */\n    uint32_t current_hash = compute_hash(req->data, req->length);\n    if (req->offset == file->last_write_offset && \n        req->length == file->last_write_length && \n        current_hash == file->last_write_hash) {\n        /* This is a retry of the last successful write - do nothing */\n        return 0;\n    }\n\n    /* Extend file if necessary */\n    if (end_offset > file->current_size) {\n        file->current_size = end_offset;\n    }\n\n    /* Ensure capacity */\n    if (end_offset > file->capacity) {\n        char *new_content = realloc(file->content, end_offset);\n        if (!new_content) {\n            return -1; /* Allocation failed */\n        }\n        file->content = new_content;\n        file->capacity = end_offset;\n    }\n\n    /* Perform the write */\n    if (req->offset == UINT64_MAX) {\n        /* Append to current end (before we updated current_size) */\n        memcpy(file->content + (file->current_size - req->length),\n               req->data, req->length);\n        file->last_write_offset = file->current_size - req->length;\n    } else {\n        /* Normal write at specified offset */\n        memcpy(file->content + req->offset, req->data, req->length);\n        file->last_write_offset = req->offset;\n    }\n    \n    /* Track this operation for idempotency */\n    file->last_write_length = req->length;\n    file->last_write_hash = current_hash;\n\n    return 0;\n}\n\nint handle_write_rpc(file_t *file, write_request_t *req) {\n    /* Validate request */\n    if (!file || !req || !req->data) {\n        return -1;\n    }\n    \n    /* Check for invalid offset in non-append mode */\n    if (req->offset != UINT64_MAX && req->offset > file->capacity) {\n        /* In a real implementation, we might extend the file here,\n           but for safety, we reject writes beyond current capacity */\n        return -1;\n    }\n    \n    /* Process the write */\n    int result = process_write(file, req);\n    \n    return result;\n}\n"
+  },
+  "score": 0.3,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.3,
+    "error": "/usr/bin/ld: /tmp/ccHz7VUj.o: in function `main':\nsolution.c:(.text+0x363): undefined reference to `replicate_write'\n/usr/bin/ld: solution.c:(.text+0x42a): undefined reference to `check_quorum'\ncollect2: error: ld returned 1 exit status\n",
+    "mcq_correct": true,
+    "code_compiled": false
+  },
+  "error": null,
+  "error_traceback": null
+}

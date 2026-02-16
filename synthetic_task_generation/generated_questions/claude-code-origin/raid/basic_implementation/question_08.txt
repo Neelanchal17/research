@@ -1,0 +1,260 @@
+# Basic Implementation Question 8: RAID Chunk Size Handler
+**Type:** UNIT_TEST
+**Difficulty:** Easy
+**Topics:** RAID, Chunk Size, Block Mapping, I/O Splitting
+**Language:** C
+
+**Problem Statement:**
+Implement RAID chunk size handling. In real RAID systems, the chunk size (or stripe unit) is typically larger than a single block - often 64KB or more. This means a single logical I/O might span multiple disks. Implement functions to handle chunk-based mapping and I/O splitting.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#define MAX_DISKS 8
+#define MAX_IO_SPLITS 16
+
+typedef struct {
+    int num_disks;
+    int chunk_size;    /* In blocks */
+    int blocks_per_disk;
+} ChunkedRAID;
+
+typedef struct {
+    int disk;
+    int start_block;
+    int num_blocks;
+} IOFragment;
+
+typedef struct {
+    IOFragment fragments[MAX_IO_SPLITS];
+    int num_fragments;
+} SplitIO;
+
+/* Initialize chunked RAID */
+void chunked_raid_init(ChunkedRAID *raid, int num_disks, int chunk_size,
+                       int blocks_per_disk);
+
+/* Map a logical block to physical disk and offset */
+void chunked_raid_map_block(ChunkedRAID *raid, int logical_block,
+                            int *disk, int *offset);
+
+/* Split a contiguous logical I/O into per-disk fragments */
+int chunked_raid_split_io(ChunkedRAID *raid, int start_block, int num_blocks,
+                          SplitIO *split);
+
+/* Get total capacity */
+int chunked_raid_capacity(ChunkedRAID *raid);
+
+/* Check which disks a range spans */
+int chunked_raid_count_disks_touched(ChunkedRAID *raid, int start_block,
+                                     int num_blocks);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+
+#define MAX_DISKS 8
+#define MAX_IO_SPLITS 16
+
+typedef struct {
+    int num_disks;
+    int chunk_size;
+    int blocks_per_disk;
+} ChunkedRAID;
+
+typedef struct {
+    int disk;
+    int start_block;
+    int num_blocks;
+} IOFragment;
+
+typedef struct {
+    IOFragment fragments[MAX_IO_SPLITS];
+    int num_fragments;
+} SplitIO;
+
+/* Student implementation */
+__STUDENT_CODE__
+
+int main() {
+    ChunkedRAID raid;
+    int disk, offset;
+    SplitIO split;
+    int passed = 0;
+
+    /* Test 1: Block mapping with chunk size 4, 4 disks */
+    /* Chunk 0 (blocks 0-3) on disk 0, chunk 1 (blocks 4-7) on disk 1, etc */
+    chunked_raid_init(&raid, 4, 4, 100);
+
+    chunked_raid_map_block(&raid, 0, &disk, &offset);
+    bool map_ok = (disk == 0 && offset == 0);
+    chunked_raid_map_block(&raid, 3, &disk, &offset);
+    map_ok = map_ok && (disk == 0 && offset == 3);
+    chunked_raid_map_block(&raid, 4, &disk, &offset);
+    map_ok = map_ok && (disk == 1 && offset == 0);
+    chunked_raid_map_block(&raid, 16, &disk, &offset);  /* Second stripe */
+    map_ok = map_ok && (disk == 0 && offset == 4);
+
+    if (map_ok) {
+        printf("Test 1 (chunked mapping): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (chunked mapping): FAIL\n");
+    }
+
+    /* Test 2: IO split within single chunk */
+    chunked_raid_split_io(&raid, 0, 2, &split);
+    if (split.num_fragments == 1 &&
+        split.fragments[0].disk == 0 &&
+        split.fragments[0].start_block == 0 &&
+        split.fragments[0].num_blocks == 2) {
+        printf("Test 2 (single chunk IO): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (single chunk IO): FAIL\n");
+    }
+
+    /* Test 3: IO split across two disks */
+    chunked_raid_split_io(&raid, 2, 4, &split);  /* blocks 2-5 */
+    if (split.num_fragments == 2) {
+        printf("Test 3 (two disk split): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (two disk split): FAIL (got %d fragments)\n",
+               split.num_fragments);
+    }
+
+    /* Test 4: IO split across all 4 disks */
+    chunked_raid_split_io(&raid, 0, 16, &split);  /* blocks 0-15 = one stripe */
+    if (split.num_fragments == 4) {
+        printf("Test 4 (full stripe split): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (full stripe split): FAIL (got %d fragments)\n",
+               split.num_fragments);
+    }
+
+    /* Test 5: Capacity calculation */
+    chunked_raid_init(&raid, 4, 8, 200);
+    if (chunked_raid_capacity(&raid) == 800) {
+        printf("Test 5 (capacity): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (capacity): FAIL (got %d)\n", chunked_raid_capacity(&raid));
+    }
+
+    /* Test 6: Disks touched count */
+    chunked_raid_init(&raid, 4, 4, 100);
+    if (chunked_raid_count_disks_touched(&raid, 0, 4) == 1 &&
+        chunked_raid_count_disks_touched(&raid, 0, 8) == 2 &&
+        chunked_raid_count_disks_touched(&raid, 2, 6) == 2 &&
+        chunked_raid_count_disks_touched(&raid, 0, 16) == 4) {
+        printf("Test 6 (disks touched): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (disks touched): FAIL\n");
+    }
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void chunked_raid_init(ChunkedRAID *raid, int num_disks, int chunk_size,
+                       int blocks_per_disk) {
+    raid->num_disks = num_disks;
+    raid->chunk_size = chunk_size;
+    raid->blocks_per_disk = blocks_per_disk;
+}
+
+void chunked_raid_map_block(ChunkedRAID *raid, int logical_block,
+                            int *disk, int *offset) {
+    int chunk_num = logical_block / raid->chunk_size;
+    int block_in_chunk = logical_block % raid->chunk_size;
+
+    *disk = chunk_num % raid->num_disks;
+    int stripe = chunk_num / raid->num_disks;
+    *offset = stripe * raid->chunk_size + block_in_chunk;
+}
+
+int chunked_raid_split_io(ChunkedRAID *raid, int start_block, int num_blocks,
+                          SplitIO *split) {
+    split->num_fragments = 0;
+
+    int remaining = num_blocks;
+    int current_block = start_block;
+
+    while (remaining > 0 && split->num_fragments < MAX_IO_SPLITS) {
+        int disk, offset;
+        chunked_raid_map_block(raid, current_block, &disk, &offset);
+
+        /* Calculate how many blocks until end of current chunk */
+        int block_in_chunk = current_block % raid->chunk_size;
+        int blocks_to_chunk_end = raid->chunk_size - block_in_chunk;
+        int blocks_this_fragment = remaining < blocks_to_chunk_end ?
+                                   remaining : blocks_to_chunk_end;
+
+        split->fragments[split->num_fragments].disk = disk;
+        split->fragments[split->num_fragments].start_block = offset;
+        split->fragments[split->num_fragments].num_blocks = blocks_this_fragment;
+        split->num_fragments++;
+
+        current_block += blocks_this_fragment;
+        remaining -= blocks_this_fragment;
+    }
+
+    return split->num_fragments;
+}
+
+int chunked_raid_capacity(ChunkedRAID *raid) {
+    return raid->num_disks * raid->blocks_per_disk;
+}
+
+int chunked_raid_count_disks_touched(ChunkedRAID *raid, int start_block,
+                                     int num_blocks) {
+    bool disk_touched[MAX_DISKS] = {false};
+    int count = 0;
+
+    for (int b = start_block; b < start_block + num_blocks; b++) {
+        int disk, offset;
+        chunked_raid_map_block(raid, b, &disk, &offset);
+        if (!disk_touched[disk]) {
+            disk_touched[disk] = true;
+            count++;
+        }
+    }
+
+    return count;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 5/6 (83%)
+
+**Answer Derivation:**
+With chunk size C and N disks:
+- Chunk number = logical_block / C
+- Disk = chunk_num % N
+- Stripe = chunk_num / N
+- Offset = stripe * C + (logical_block % C)
+
+I/O splitting divides a contiguous request at chunk boundaries, creating separate fragments for each disk touched by the request.

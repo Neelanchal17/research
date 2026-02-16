@@ -1,0 +1,151 @@
+# Debugging Question 9: File Read Returns Wrong Size
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** LFS, File Read, Size Calculation
+**Language:** C
+
+**Context:**
+File read should return exactly file_size bytes, not full blocks. This code returns too much data.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stddef.h>
+  3  #include <string.h>
+  4
+  5  #define BLOCK_SIZE 512
+  6
+  7  typedef struct {
+  8      uint32_t size;
+  9      uint32_t num_blocks;
+ 10      int32_t block_ptrs[16];
+ 11  } Inode;
+ 12
+ 13  size_t read_file(uint8_t *disk, Inode *inode, uint8_t *buf, size_t buf_size) {
+ 14      size_t total_read = 0;
+ 15
+ 16      for (int i = 0; i < inode->num_blocks; i++) {
+ 17          int32_t block_addr = inode->block_ptrs[i];
+ 18          if (total_read + BLOCK_SIZE > buf_size) break;
+ 19
+ 20          memcpy(buf + total_read, disk + block_addr * BLOCK_SIZE, BLOCK_SIZE);
+ 21          total_read += BLOCK_SIZE;
+ 22      }
+ 23
+ 24      /* BUG: Returns total blocks read, not actual file size */
+ 25      return total_read;
+ 26  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 25 (should return min of total_read and inode->size)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 13  size_t read_file(uint8_t *disk, Inode *inode, uint8_t *buf, size_t buf_size) {
+ 14      size_t total_read = 0;
+ 15
+ 16      for (int i = 0; i < inode->num_blocks; i++) {
+ 17          int32_t block_addr = inode->block_ptrs[i];
+ 18          if (total_read + BLOCK_SIZE > buf_size) break;
+ 19
+ 20          memcpy(buf + total_read, disk + block_addr * BLOCK_SIZE, BLOCK_SIZE);
+ 21          total_read += BLOCK_SIZE;
+ 22      }
+ 23
+ 24      /* FIX: Return actual file size, not block-aligned size */
+ 25      return (total_read < inode->size) ? total_read : inode->size;
+ 26  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+
+#define BLOCK_SIZE 512
+
+typedef struct {
+    uint32_t size;
+    uint32_t num_blocks;
+    int32_t block_ptrs[16];
+} Inode;
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    uint8_t disk[4096];
+    uint8_t buf[2048];
+
+    /* Setup disk with test data */
+    memset(disk, 'A', sizeof(disk));
+
+    /* Test 1: File smaller than block */
+    Inode inode1 = {100, 1, {0}};
+    size_t read = read_file(disk, &inode1, buf, sizeof(buf));
+    if (read == 100) {
+        printf("Test 1 (small file): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (small file): FAIL (got %zu)\n", read);
+    }
+
+    /* Test 2: File exactly one block */
+    Inode inode2 = {512, 1, {0}};
+    read = read_file(disk, &inode2, buf, sizeof(buf));
+    if (read == 512) {
+        printf("Test 2 (exact block): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (exact block): FAIL\n");
+    }
+
+    /* Test 3: File spans multiple blocks */
+    Inode inode3 = {600, 2, {0, 1}};
+    read = read_file(disk, &inode3, buf, sizeof(buf));
+    if (read == 600) {
+        printf("Test 3 (multi block): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (multi block): FAIL (got %zu)\n", read);
+    }
+
+    /* Test 4: Buffer smaller than file */
+    Inode inode4 = {1000, 2, {0, 1}};
+    read = read_file(disk, &inode4, buf, 512);
+    if (read <= 512) {
+        printf("Test 4 (buffer limit): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (buffer limit): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+    if "25" in line_answer:
+        score += 0.3
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+    return {"score": score}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

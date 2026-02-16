@@ -1,0 +1,115 @@
+## Recovery from Crash after Partial Write 
+
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** Journaling
+**Language:** C 
+
+**Context:**
+The following code is a simplified version of the Linux JBD journaling recovery code. There is a bug when recovering from the journaling. 
+
+**Buggy Code:**
+```c
+ 1: #define JBD2_MAGIC_NUMBER  0xC03B3998
+ 2: #define JBD2_DESCRIPTOR_BLOCK  1
+ 3: #define JBD2_COMMIT_BLOCK      2
+ 4: #define JBD2_SUPERBLOCK_V2     4
+ 5:
+ 6: typedef struct {
+ 7:     uint32_t h_magic;
+ 8:     uint32_t h_blocktype;
+ 9:     uint32_t h_sequence;
+10: } journal_header_t;
+11:
+12: typedef struct {
+13:     journal_header_t c_header;
+14:     uint8_t  c_chksum_type;
+15:     uint8_t  c_chksum_size;
+16:     uint8_t  c_padding[2];
+17:     uint32_t c_chksum[8];  /* 256-bit checksum */
+18:     uint64_t c_commit_sec;
+19:     uint32_t c_commit_nsec;
+20: } commit_block_t;
+21:
+22: int journal_replay(journal_t *journal) {
+23:     uint32_t next_sequence = journal->j_tail_sequence;
+24:     block_t current_block = journal->j_first;
+25:
+26:     while (current_block < journal->j_last) {
+27:         void *data = read_block(journal->j_dev, current_block);
+28:         journal_header_t *header = (journal_header_t *)data;
+29:
+30:         if (header->h_magic != JBD2_MAGIC_NUMBER) {
+31:             break;
+32:         }
+33:
+34:         switch (header->h_blocktype) {
+35:         case JBD2_DESCRIPTOR_BLOCK:
+36:             replay_descriptor(journal, data, current_block);
+37:             break;
+38:
+39:         case JBD2_COMMIT_BLOCK:
+40:             next_sequence++;
+41:             break;
+42:         }
+43:
+44:         current_block++;
+45:         free(data);
+46:     }
+47:
+48:     return 0;
+49: }
+50:
+51: /* Helper function */
+52: int verify_commit_checksum(journal_t *journal, commit_block_t *commit) {
+53:     uint32_t calculated = crc32c(0, commit,
+54:                                   offsetof(commit_block_t, c_chksum));
+55:     return calculated == commit->c_chksum[0];
+56: }
+```
+
+## Part 1 - LINE_IDENTIFICATION
+
+Identify the line(s) where bugs occur. Which line contains the MOST CRITICAL bug for crash consistency?
+
+A) Line 30 - Magic number comparison without endianness handling
+B) Line 34 - Missing sequence number validation before switch
+C) Lines 35-36 - Descriptor block handling without checksum verification
+D) Lines 39-40 - Commit block acceptance without checksum verification
+
+
+## Part 2 - FIX_IMPLEMENTATION
+
+Provide the corrected implementation of `journal_replay` that properly validates checksums and sequence numbers.
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...".
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`.
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+```c
+typedef struct {
+    uint32_t h_magic;
+    uint32_t h_blocktype;
+    uint32_t h_sequence;
+} journal_header_t;
+
+typedef struct {
+    int j_first;
+    int j_last;
+    int j_tail_sequence;
+    void *j_dev;
+} journal_t;
+
+/* Function prototypes */
+void *read_block(void *dev, int block);
+uint32_t be32_to_cpu(uint32_t val);
+uint32_t crc32c(uint32_t crc, void *data, int len);
+int journal_replay(journal_t *journal);
+```

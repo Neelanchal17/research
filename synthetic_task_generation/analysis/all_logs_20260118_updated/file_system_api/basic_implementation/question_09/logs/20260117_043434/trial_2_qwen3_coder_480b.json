@@ -1,0 +1,35 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T05:53:32.543998",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260117_043434",
+  "question_path": "file_system_api/basic_implementation/question_09",
+  "input_tokens": 1057,
+  "output_tokens": 1646,
+  "total_tokens": 2703,
+  "prompt_length": 3945,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define S_IFMT   0170000\n#define S_IFREG  0100000\n#define S_IFDIR  0040000\n#define S_IFLNK  0120000\n\n#define S_IRWXU 00700\n#define S_IRUSR 00400\n#define S_IWUSR 00200\n#define S_IXUSR 00100\n\n#define S_IRWXG 00070\n#define S_IRGRP 00040\n#define S_IWGRP 00020\n#define S_IXGRP 00010\n\n#define S_IRWXO 00007\n#define S_IROTH 00004\n#define S_IWOTH 00002\n#define S_IXOTH 00001\n\nvoid mode_to_string(uint32_t mode, char *str) {\n    str[0] = (mode & S_IFMT) == S_IFDIR ? 'd' : \n             (mode & S_IFMT) == S_IFLNK ? 'l' : \n             (mode & S_IFMT) == S_IFREG ? '-' : '?';\n    \n    str[1] = (mode & S_IRUSR) ? 'r' : '-';\n    str[2] = (mode & S_IWUSR) ? 'w' : '-';\n    str[3] = (mode & S_IXUSR) ? 'x' : '-';\n    \n    str[4] = (mode & S_IRGRP) ? 'r' : '-';\n    str[5] = (mode & S_IWGRP) ? 'w' : '-';\n    str[6] = (mode & S_IXGRP) ? 'x' : '-';\n    \n    str[7] = (mode & S_IROTH) ? 'r' : '-';\n    str[8] = (mode & S_IWOTH) ? 'w' : '-';\n    str[9] = (mode & S_IXOTH) ? 'x' : '-';\n    \n    str[10] = '\\0';\n}\n\nint string_to_mode(const char *str) {\n    if (!str || strlen(str) != 10)\n        return -EINVAL;\n    \n    uint32_t mode = 0;\n    \n    switch (str[0]) {\n        case 'd': mode |= S_IFDIR; break;\n        case '-': mode |= S_IFREG; break;\n        case 'l': mode |= S_IFLNK; break;\n        default: return -EINVAL;\n    }\n    \n    if (str[1] == 'r') mode |= S_IRUSR;\n    if (str[2] == 'w') mode |= S_IWUSR;\n    if (str[3] == 'x') mode |= S_IXUSR;\n    \n    if (str[4] == 'r') mode |= S_IRGRP;\n    if (str[5] == 'w') mode |= S_IWGRP;\n    if (str[6] == 'x') mode |= S_IXGRP;\n    \n    if (str[7] == 'r') mode |= S_IROTH;\n    if (str[8] == 'w') mode |= S_IWOTH;\n    if (str[9] == 'x') mode |= S_IXOTH;\n    \n    return mode;\n}\n\nint octal_to_mode(const char *str) {\n    if (!str)\n        return -EINVAL;\n    \n    size_t len = strlen(str);\n    if (len < 3 || len > 4)\n        return -EINVAL;\n    \n    char *end;\n    unsigned long val = strtoul(str, &end, 8);\n    \n    if (*end != '\\0' || val > 0777)\n        return -EINVAL;\n    \n    return (int)val;\n}\n\nvoid mode_to_octal(uint32_t mode, char *str, size_t size) {\n    if (size < 4) return;\n    \n    uint32_t perm = mode & 0777;\n    snprintf(str, size, \"%03o\", perm);\n}\n\nuint32_t apply_chmod(uint32_t mode, const char *mod) {\n    if (!mod)\n        return mode;\n    \n    uint32_t new_mode = mode;\n    \n    char who = 0, op = 0;\n    char perm_chars[10];\n    int perm_len = 0;\n    \n    const char *p = mod;\n    \n    // Parse who\n    while (*p && (*p == 'u' || *p == 'g' || *p == 'o' || *p == 'a')) {\n        if (*p == 'u') who |= 1;\n        if (*p == 'g') who |= 2;\n        if (*p == 'o') who |= 4;\n        if (*p == 'a') who |= 7;\n        p++;\n    }\n    \n    if (!who) who = 7; // Default to all if no who specified\n    \n    if (!*p) return mode;\n    op = *p++;\n    \n    // Parse perms\n    while (*p && perm_len < 9) {\n        perm_chars[perm_len++] = *p++;\n    }\n    perm_chars[perm_len] = '\\0';\n    \n    uint32_t perm_bits = 0;\n    for (int i = 0; i < perm_len; i++) {\n        switch (perm_chars[i]) {\n            case 'r': perm_bits |= 4; break;\n            case 'w': perm_bits |= 2; break;\n            case 'x': perm_bits |= 1; break;\n            default: return mode;\n        }\n    }\n    \n    uint32_t mask = 0;\n    if (who & 1) mask |= (perm_bits << 6); // user\n    if (who & 2) mask |= (perm_bits << 3); // group\n    if (who & 4) mask |= perm_bits;        // other\n    \n    switch (op) {\n        case '+':\n            new_mode |= mask;\n            break;\n        case '-':\n            new_mode &= ~mask;\n            break;\n        case '=':\n            // Clear bits for specified who, then set\n            if (who & 1) new_mode &= ~S_IRWXU;\n            if (who & 2) new_mode &= ~S_IRWXG;\n            if (who & 4) new_mode &= ~S_IRWXO;\n            new_mode |= mask;\n            break;\n        default:\n            return mode;\n    }\n    \n    return new_mode;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "tests_passed": 7,
+    "tests_total": 7,
+    "passed_tests": [
+      "mode to string file",
+      "mode to string dir",
+      "string to mode",
+      "octal to mode",
+      "mode to octal",
+      "chmod u+x",
+      "chmod go-rwx"
+    ],
+    "failed_tests": [],
+    "output": "Test 1 (mode to string file): PASS\nTest 2 (mode to string dir): PASS\nTest 3 (string to mode): PASS\nTest 4 (octal to mode): PASS\nTest 5 (mode to octal): PASS\nTest 6 (chmod u+x): PASS\nTest 7 (chmod go-rwx): PASS\nScore: 7/7\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

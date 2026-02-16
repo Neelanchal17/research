@@ -1,0 +1,30 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T10:42:29.212438",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "fast_file_system/new_feature_development/question_02",
+  "input_tokens": 1362,
+  "output_tokens": 5854,
+  "total_tokens": 7216,
+  "prompt_length": 5951,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <string.h>\n#include <errno.h>\n\n#define EXT4_DEFAULT_LARGEFILE_THRESHOLD (48 * 1024)  /* 48KB in blocks */\n#define EXT4_MIN_THRESHOLD (16 * 1024)\n#define EXT4_MAX_THRESHOLD (256 * 1024)\n#define EXT4_THRESHOLD_HYSTERESIS 20  /* 20% change required */\n#define EXT4_THRESHOLD_SAMPLE_MAX 10000  /* Max samples to keep for average */\n\n/* Threshold flags for directory overrides */\n#define THRESHOLD_INHERIT 0x01\n#define THRESHOLD_FIXED   0x02\n\n/* Helper function to convert bytes to blocks (assuming 4KB blocks) */\nstatic u32 bytes_to_blocks(u64 bytes) {\n    return (u32)((bytes + 4095) >> 12);\n}\n\nvoid ext4_init_dynamic_threshold(struct ext4_dynamic_threshold *dt) {\n    if (!dt) return;\n    \n    dt->current_threshold = EXT4_DEFAULT_LARGEFILE_THRESHOLD;\n    dt->file_size_sum = 0;\n    dt->file_count = 0;\n    dt->last_adjustment_time = 0;\n}\n\nvoid ext4_sample_file_size(struct ext4_dynamic_threshold *dt, u64 size) {\n    if (!dt) return;\n    \n    /* Convert bytes to blocks for consistency with threshold units */\n    u32 blocks = bytes_to_blocks(size);\n    \n    /* Maintain a rolling average - limit sample count to prevent overflow */\n    if (dt->file_count < EXT4_THRESHOLD_SAMPLE_MAX) {\n        dt->file_size_sum += blocks;\n        dt->file_count++;\n    } else {\n        /* Replace oldest sample with new one using incremental update */\n        u32 avg = dt->file_size_sum / dt->file_count;\n        dt->file_size_sum = dt->file_size_sum - avg + blocks;\n        /* file_count remains the same */\n    }\n}\n\nu32 ext4_calculate_threshold(struct ext4_dynamic_threshold *dt) {\n    if (!dt) return EXT4_DEFAULT_LARGEFILE_THRESHOLD;\n    \n    /* If we don't have enough samples, return current threshold */\n    if (dt->file_count < 10) {\n        return dt->current_threshold;\n    }\n    \n    /* Calculate average file size in blocks */\n    u32 avg_file_size = dt->file_size_sum / dt->file_count;\n    \n    /* Base threshold on average file size, but scaled appropriately.\n     * For typical workloads, we want threshold to be 2-4x average file size\n     * to balance spreading vs locality. */\n    u32 new_threshold = avg_file_size * 3;\n    \n    /* Apply hysteresis: only update if change exceeds hysteresis percentage */\n    u32 lower_bound = dt->current_threshold * (100 - EXT4_THRESHOLD_HYSTERESIS) / 100;\n    u32 upper_bound = dt->current_threshold * (100 + EXT4_THRESHOLD_HYSTERESIS) / 100;\n    \n    if (new_threshold < lower_bound || new_threshold > upper_bound) {\n        /* Clamp to min/max bounds */\n        if (new_threshold < EXT4_MIN_THRESHOLD) {\n            new_threshold = EXT4_MIN_THRESHOLD;\n        } else if (new_threshold > EXT4_MAX_THRESHOLD) {\n            new_threshold = EXT4_MAX_THRESHOLD;\n        }\n        \n        dt->current_threshold = new_threshold;\n    }\n    \n    return dt->current_threshold;\n}\n\nu32 ext4_get_threshold_for_inode(struct ext4_dynamic_threshold *dt,\n                                  u32 parent_dir, struct ext4_dir_threshold *dir_overrides,\n                                  int num_overrides) {\n    if (!dt) return EXT4_DEFAULT_LARGEFILE_THRESHOLD;\n    \n    /* First check for direct directory override */\n    for (int i = 0; i < num_overrides; i++) {\n        if (dir_overrides[i].d_ino == parent_dir) {\n            /* Check if this is a fixed threshold or inherited */\n            if (dir_overrides[i].d_flags & THRESHOLD_FIXED) {\n                return dir_overrides[i].d_threshold;\n            }\n            /* For inherited thresholds, we might want to combine with dynamic,\n               but for simplicity, just return the override value */\n            return dir_overrides[i].d_threshold;\n        }\n    }\n    \n    /* No override found, return the dynamic threshold */\n    return ext4_calculate_threshold(dt);\n}\n\nint ext4_should_spread_file(struct ext4_dynamic_threshold *dt,\n                            u64 file_size, u32 parent_dir,\n                            struct ext4_dir_threshold *dir_overrides,\n                            int num_overrides) {\n    if (!dt) return 0;\n    \n    /* Get the appropriate threshold for this file */\n    u32 threshold = ext4_get_threshold_for_inode(dt, parent_dir, \n                                                 dir_overrides, num_overrides);\n    \n    /* Convert file size to blocks for comparison */\n    u32 file_blocks = bytes_to_blocks(file_size);\n    \n    /* Spread file if it exceeds the threshold */\n    return (file_blocks > threshold) ? 1 : 0;\n}"
+  },
+  "score": 0.79375,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.79375,
+    "compiled": true,
+    "correctness_score": 0.8125,
+    "perf_score": 0.75,
+    "student_time": 0.002677,
+    "ref_time": 0.001677,
+    "time_ratio": 1.5963029218843172,
+    "passed": 13,
+    "total": 16,
+    "output": "Test 1: Initialize dynamic threshold... PASS\nTest 2: Sample file sizes... FAIL\nTest 3: Calculate threshold with hysteresis... PASS\nTest 4: Threshold respects min/max bounds... PASS\nTest 5: Get threshold with directory override... PASS\nTest 6: Should spread file (small file)... PASS\nTest 7: Should spread file (large file)... FAIL\nTest 8: Calculate threshold with zero samples... PASS\nTest 9: Get threshold with NULL overrides... PASS\nTest 10: File size at exact boundary... PASS\nTest 11: Stress test - 10000 file samples... PASS\nTest 12: Hysteresis prevents oscillation... PASS\nTest 13: Many directory overrides lookup... PASS\nTest 14: Spread decision with directory override... FAIL (spread1=0, spread2=0)\nTest 15: Threshold adaptation over time... PASS\nTest 16: Extreme file sizes... PASS\n\nScore: 13/16\nPERF_TIME: 0.002677\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

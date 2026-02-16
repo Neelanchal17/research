@@ -1,0 +1,20 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-13T04:10:18.859939",
+  "model": "sglang-deepseek-v3.2",
+  "question_path": "file_system_api/debugging/question_03",
+  "input_tokens": 1031,
+  "output_tokens": 1057,
+  "llm_response": {
+    "answer": "The bug is on lines 27-33 in the `open_user_file` function and lines 36-42 in the `is_safe_path` function. Line 29 uses `snprintf` to concatenate `BASE_DIR` with `filename` without validating that `filename` doesn't contain path traversal sequences. Line 36-42 has an incomplete `is_safe_path` function that only checks for literal \"..\" but doesn't handle other dangerous patterns like encoded forms, symlinks, or absolute paths.",
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <limits.h>\n#include <unistd.h>\n\n#ifndef __KERNEL__\ntypedef unsigned char       u8;\ntypedef unsigned short      u16;\ntypedef unsigned int        u32;\ntypedef unsigned long long  u64;\ntypedef signed char         s8;\ntypedef signed short        s16;\ntypedef signed int          s32;\ntypedef signed long long    s64;\n#endif\n\n#define MAX_PATH 256\n#define BASE_DIR \"/var/data\"\n\n/* Check if path contains dangerous sequences */\nbool is_safe_path(const char *path) {\n    if (!path) return false;\n    \n    /* Check for absolute paths */\n    if (path[0] == '/') {\n        return false;\n    }\n    \n    /* Check for path traversal sequences */\n    const char *ptr = path;\n    while (*ptr) {\n        /* Check for \"..\" */\n        if (ptr[0] == '.' && ptr[1] == '.' && \n            (ptr[2] == '/' || ptr[2] == '\\0' || ptr[2] == '\\\\')) {\n            return false;\n        }\n        \n        /* Check for encoded forms */\n        if (ptr[0] == '%' && ptr[1] == '2' && ptr[2] == 'e') {\n            /* Check for %2e (.) or %2E (.) */\n            if ((ptr[3] == '%' && ptr[4] == '2' && ptr[5] == 'e') ||\n                (ptr[3] == '%' && ptr[4] == '2' && ptr[5] == 'E')) {\n                return false;\n            }\n        }\n        \n        /* Check for null bytes */\n        if (*ptr == '\\0') {\n            return false;\n        }\n        \n        ptr++;\n    }\n    \n    /* Check for symlink patterns */\n    if (strstr(path, \"->\") != NULL || strstr(path, \"link\") != NULL) {\n        return false;\n    }\n    \n    return true;\n}\n\n/* Open file within base directory - SECURE */\nint open_user_file(const char *filename, char *full_path, u32 path_size) {\n    if (!filename || !full_path || path_size == 0) {\n        return -EINVAL;\n    }\n    \n    /* Validate the filename first */\n    if (!is_safe_path(filename)) {\n        return -EACCES;\n    }\n    \n    /* Construct the full path safely */\n    int written = snprintf(full_path, path_size, \"%s/%s\", BASE_DIR, filename);\n    if (written < 0 || written >= path_size) {\n        return -ERANGE;\n    }\n    \n    /* Additional security: realpath canonicalization */\n    char resolved_path[PATH_MAX];\n    if (realpath(full_path, resolved_path) == NULL) {\n        return -ENOENT;\n    }\n    \n    /* Ensure the resolved path is within BASE_DIR */\n    size_t base_len = strlen(BASE_DIR);\n    if (strncmp(resolved_path, BASE_DIR, base_len) != 0 ||\n        (resolved_path[base_len] != '/' && resolved_path[base_len] != '\\0')) {\n        return -EACCES;\n    }\n    \n    /* Copy the safe resolved path back */\n    if (strlen(resolved_path) >= path_size) {\n        return -ERANGE;\n    }\n    strncpy(full_path, resolved_path, path_size - 1);\n    full_path[path_size - 1] = '\\0';\n    \n    return 0;\n}"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0
+  },
+  "error": null,
+  "prompt_length": 3327,
+  "total_tokens": 2088
+}

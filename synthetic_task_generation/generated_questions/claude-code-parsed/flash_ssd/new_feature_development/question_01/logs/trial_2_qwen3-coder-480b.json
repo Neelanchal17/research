@@ -1,0 +1,23 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T02:40:27.533709",
+  "model": "qwen3-coder-480b",
+  "question_path": "flash_ssd/new_feature_development/question_01",
+  "input_tokens": 818,
+  "output_tokens": 1218,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\nvoid psftl_checkpoint(PowerSafeFTL *ftl) {\n    if (!ftl || ftl->power_lost) return;\n    \n    int log_index = ftl->writes_since_checkpoint;\n    if (log_index >= ftl->log_count) {\n        log_index = ftl->log_count - 1;\n    }\n    \n    ftl->log_entries[log_index] = -1;  // Checkpoint marker\n    ftl->writes_since_checkpoint = 0;\n}\n\nvoid psftl_destroy(PowerSafeFTL *ftl) {\n    if (!ftl) return;\n    \n    if (ftl->l2p_map) {\n        free(ftl->l2p_map);\n        ftl->l2p_map = NULL;\n    }\n    \n    if (ftl->log_entries) {\n        free(ftl->log_entries);\n        ftl->log_entries = NULL;\n    }\n    \n    ftl->num_pages = 0;\n    ftl->log_count = 0;\n}\n\nint psftl_get_mapping(PowerSafeFTL *ftl, int n) {\n    if (!ftl || n < 0 || n >= ftl->num_pages) {\n        return -1;\n    }\n    \n    if (ftl->power_lost) {\n        psftl_recover(ftl);\n    }\n    \n    return (int)ftl->l2p_map[n];\n}\n\nvoid psftl_init(PowerSafeFTL *ftl, int n, int n2) {\n    if (!ftl || n <= 0 || n2 <= 0) return;\n    \n    ftl->num_pages = n;\n    ftl->log_count = n2;\n    ftl->writes_since_checkpoint = 0;\n    ftl->checkpoint_interval = 100;  // Default value\n    ftl->power_lost = false;\n    \n    ftl->l2p_map = (int64_t*)calloc(n, sizeof(int64_t));\n    ftl->log_entries = (int64_t*)calloc(n2, sizeof(int64_t));\n    \n    if (!ftl->l2p_map || !ftl->log_entries) {\n        psftl_destroy(ftl);\n        return;\n    }\n    \n    // Initialize mappings to -1 (unmapped)\n    for (int i = 0; i < n; i++) {\n        ftl->l2p_map[i] = -1;\n    }\n    \n    // Initialize log entries to 0\n    for (int i = 0; i < n2; i++) {\n        ftl->log_entries[i] = 0;\n    }\n}\n\nvoid psftl_recover(PowerSafeFTL *ftl) {\n    if (!ftl || !ftl->power_lost) return;\n    \n    // Find the last checkpoint\n    int last_checkpoint = -1;\n    for (int i = 0; i < ftl->log_count; i++) {\n        if (ftl->log_entries[i] == -1) {\n            last_checkpoint = i;\n        }\n    }\n    \n    // Replay log entries after the last checkpoint\n    int start = (last_checkpoint + 1) % ftl->log_count;\n    for (int i = 0; i < ftl->writes_since_checkpoint; i++) {\n        int idx = (start + i) % ftl->log_count;\n        int64_t entry = ftl->log_entries[idx];\n        if (entry > 0) {\n            int lba = (int)(entry >> 32);\n            int pba = (int)(entry & 0xFFFFFFFF);\n            if (lba >= 0 && lba < ftl->num_pages) {\n                ftl->l2p_map[lba] = pba;\n            }\n        }\n    }\n    \n    ftl->power_lost = false;\n}\n\nvoid psftl_simulate_power_loss(PowerSafeFTL *ftl) {\n    if (!ftl) return;\n    ftl->power_lost = true;\n}\n\nvoid psftl_write(PowerSafeFTL *ftl, int n, int n2) {\n    if (!ftl || ftl->power_lost || n < 0 || n >= ftl->num_pages) return;\n    \n    // Update mapping\n    ftl->l2p_map[n] = n2;\n    \n    // Log the update\n    int log_index = ftl->writes_since_checkpoint % ftl->log_count;\n    int64_t entry = ((int64_t)n << 32) | (n2 & 0xFFFFFFFF);\n    ftl->log_entries[log_index] = entry;\n    \n    ftl->writes_since_checkpoint++;\n    \n    // Trigger checkpoint if needed\n    if (ftl->writes_since_checkpoint >= ftl->checkpoint_interval) {\n        psftl_checkpoint(ftl);\n    }\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 3,
+    "total": 3,
+    "compiled": true,
+    "output": "Test 1 (normal operation): PASS\nTest 2 (recovery works): PASS\nTest 3 (logging durability): PASS\nScore: 3/3\n"
+  },
+  "error": null,
+  "prompt_length": 3039,
+  "total_tokens": 2036
+}

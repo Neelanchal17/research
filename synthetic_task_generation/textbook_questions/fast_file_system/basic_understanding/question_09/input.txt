@@ -1,0 +1,47 @@
+# FFS Contiguous Allocation Policy
+
+## Background
+
+To combat fragmentation, FFS can use a contiguous allocation policy (-C flag). With -C n, the file system tries to ensure that n contiguous blocks are free within a group before allocating a block. This means the allocator will skip over small gaps (like single free blocks) and look for larger contiguous regions. This policy prevents files from filling small holes scattered throughout the disk, keeping those holes available for small files while directing larger files to areas with more contiguous free space.
+
+## Question
+
+A new policy, which we call contiguous allocation (-C), tries to ensure that each file is allocated contiguously. Specifically, with -C n, the file system tries to ensure that n contiguous blocks are free within a group before allocating a block. Run ./ffs.py -f in.fragmented -v -C 2 -c to see the difference. How does layout change as the parameter passed to -C increases? Finally, how does -C affect filespan and dirspan?
+
+## Expected Answer
+
+Running `ffs.py -f in.fragmented -v -C 2 -c` shows: **Layout without -C (default, -C 1):**
+```
+group inodes data 0 /ib-d-f-h- /ibidifihi iii------- ----------
+```
+File /i: interleaved with other files, filespan 21 **Layout with -C 2:**
+```
+group inodes data 0 /ib-d-f-h- /-b-d-f-hi iiiiiii--- ----------
+```
+File /i: contiguous starting at position 8, skipping the single-block gaps **What changed with -C 2:**
+- The single-block gaps (positions 1, 3, 5, 7) are now SKIPPED
+- File /i is allocated contiguously starting after file /h
+- The gaps remain empty (shown as '-') **Effect of increasing -C:**
+- -C 1 (default): Use any free block, even single blocks
+- -C 2: Only allocate where at least 2 contiguous blocks are free
+- -C 3+: Require even larger contiguous regions As -C increases:
+1. Files become more contiguous
+2. Small gaps are preserved (not filled)
+3. May need to go to different groups if no large enough region exists
+
+**Impact on filespan and dirspan:** Without -C:
+- File /i filespan: 21 (scattered)
+- Directory / dirspan: 22 With -C 2:
+- File /i filespan: 25 (starts later but contiguous)
+- Directory / dirspan: 26
+
+**Analysis:**
+Interestingly, filespan and dirspan actually increase slightly with -C 2 in this case. This is because:
+1. The file starts at a higher address (position 8 instead of 1)
+2. But the blocks are contiguous, so sequential read performance is much better
+
+**The tradeoff:**
+- -C improves sequential read performance (contiguous blocks)
+- But may increase span metrics (file starts at higher address)
+- Small gaps remain unfilled (potential space waste)
+- Better for large file performance, may waste space for small files

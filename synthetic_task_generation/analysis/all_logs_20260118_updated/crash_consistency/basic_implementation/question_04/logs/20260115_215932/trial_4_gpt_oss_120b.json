@@ -1,0 +1,25 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-15T22:44:28.346438",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "crash_consistency/basic_implementation/question_04",
+  "input_tokens": 846,
+  "output_tokens": 1851,
+  "total_tokens": 2697,
+  "prompt_length": 3349,
+  "llm_response": {
+    "code": "/*\n * Recovery Manager implementation \u2013 simplified redo\u2011log recovery\n * based on the description provided.\n */\n\n#include <stdbool.h>\n#include <string.h>\n#include <stddef.h>\n\n/* Helper: add a txn id to the given list if not already present */\nstatic void add_txn_id(int *list, int *count, int max, int txn_id)\n{\n    int i;\n    for (i = 0; i < *count; ++i) {\n        if (list[i] == txn_id)\n            return;                 /* already present */\n    }\n    if (*count < max) {\n        list[*count] = txn_id;\n        (*count)++;\n    }\n}\n\nvoid recovery_add_record(RecoveryManager *rm, RecordType type,\n                         int txn_id, int block_id,\n                         const uint8_t *data, size_t len)\n{\n    if (!rm)\n        return;\n    if (rm->record_count >= MAX_LOG_RECORDS)\n        return;                     /* ignore overflow */\n\n    LogRecord *rec = &rm->records[rm->record_count];\n    rec->type = type;\n    rec->txn_id = txn_id;\n    rec->block_id = block_id;\n    if (len > MAX_DATA_SIZE)\n        len = MAX_DATA_SIZE;\n    if (len && data)\n        memcpy(rec->data, data, len);\n    rec->data_len = len;\n    rm->record_count++;\n}\n\nvoid recovery_init(RecoveryManager *rm)\n{\n    if (!rm)\n        return;\n    rm->record_count = 0;\n    rm->committed_count = 0;\n    rm->aborted_count = 0;\n    /* Zero the arrays for cleanliness \u2013 not strictly required */\n    memset(rm->committed_txns, 0, sizeof(rm->committed_txns));\n    memset(rm->aborted_txns, 0, sizeof(rm->aborted_txns));\n}\n\nbool recovery_is_aborted(RecoveryManager *rm, int txn_id)\n{\n    int i;\n    if (!rm)\n        return false;\n    for (i = 0; i < rm->aborted_count; ++i) {\n        if (rm->aborted_txns[i] == txn_id)\n            return true;\n    }\n    return false;\n}\n\nbool recovery_is_committed(RecoveryManager *rm, int txn_id)\n{\n    int i;\n    if (!rm)\n        return false;\n    for (i = 0; i < rm->committed_count; ++i) {\n        if (rm->committed_txns[i] == txn_id)\n            return true;\n    }\n    return false;\n}\n\nint recovery_recover(RecoveryManager *rm, ReplayWrite *out_writes, int max_writes)\n{\n    int i, wcnt = 0;\n    if (!rm || !out_writes || max_writes <= 0)\n        return 0;\n\n    /* First pass \u2013 record committed and aborted transaction IDs */\n    for (i = 0; i < rm->record_count; ++i) {\n        const LogRecord *rec = &rm->records[i];\n        switch (rec->type) {\n        case REC_COMMIT:\n            add_txn_id(rm->committed_txns, &rm->committed_count,\n                       sizeof(rm->committed_txns)/sizeof(rm->committed_txns[0]),\n                       rec->txn_id);\n            break;\n        case REC_ABORT:\n            add_txn_id(rm->aborted_txns, &rm->aborted_count,\n                       sizeof(rm->aborted_txns)/sizeof(rm->aborted_txns[0]),\n                       rec->txn_id);\n            break;\n        default:\n            break;\n        }\n    }\n\n    /* Second pass \u2013 emit writes belonging to committed (and not aborted) txns */\n    for (i = 0; i < rm->record_count && wcnt < max_writes; ++i) {\n        const LogRecord *rec = &rm->records[i];\n        if (rec->type != REC_WRITE)\n            continue;\n        if (!recovery_is_committed(rm, rec->txn_id))\n            continue;               /* not a committed txn */\n        if (recovery_is_aborted(rm, rec->txn_id))\n            continue;               /* transaction aborted */\n\n        ReplayWrite *rw = &out_writes[wcnt];\n        rw->block_id = rec->block_id;\n        rw->data_len = rec->data_len;\n        if (rec->data_len && rec->data_len <= MAX_DATA_SIZE)\n            memcpy(rw->data, rec->data, rec->data_len);\n        wcnt++;\n    }\n\n    return wcnt;\n}\n"
+  },
+  "score": 0.6,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6,
+    "passed": 3,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Committed transaction replayed... PASS\nTest 2: Committed txn in set... FAIL\nTest 3: Aborted not replayed... PASS\nTest 4: Aborted in set... FAIL\nTest 5: Uncommitted not replayed... PASS\n\nScore: 3/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

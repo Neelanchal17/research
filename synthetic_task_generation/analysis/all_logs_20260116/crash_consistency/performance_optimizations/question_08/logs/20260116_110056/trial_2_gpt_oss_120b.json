@@ -1,0 +1,25 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-16T11:46:32.014905",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "crash_consistency/performance_optimizations/question_08",
+  "input_tokens": 812,
+  "output_tokens": 1831,
+  "total_tokens": 2643,
+  "prompt_length": 3240,
+  "llm_response": {
+    "code": "/*\n * Adaptive checkpoint interval tuner implementation.\n * Assumes the structs and prototypes are declared elsewhere as per the test harness.\n */\n\n#include <stddef.h>\n#include <string.h>\n#include <stdint.h>\n\n/* Estimate recovery time based on recorded samples.\n * Returns the average recovery_time_ms of the stored history.\n * If no samples are available, returns the target recovery time as a fallback.\n */\ndouble ct_estimate_recovery_time(CheckpointTuner *ct)\n{\n    if (!ct)\n        return 0.0;\n\n    if (ct->history_count == 0)\n        return ct->target_recovery_ms;\n\n    double sum = 0.0;\n    for (int i = 0; i < ct->history_count; ++i) {\n        sum += ct->history[i].recovery_time_ms;\n    }\n    return sum / ct->history_count;\n}\n\n/* Compute the optimal checkpoint interval.\n * The algorithm aims to keep the estimated recovery time close to the target.\n * It scales the current interval proportionally to the ratio of target/estimated.\n * The result is clamped between the configured min and max intervals.\n */\ndouble ct_get_optimal_interval(CheckpointTuner *ct)\n{\n    if (!ct)\n        return 0.0;\n\n    double est = ct_estimate_recovery_time(ct);\n    if (est <= 0.0)\n        est = ct->target_recovery_ms;\n\n    double ratio = ct->target_recovery_ms / est;\n    if (ratio <= 0.0)\n        ratio = 1.0;\n\n    double new_interval = ct->current_interval_ms * ratio;\n\n    if (new_interval < ct->min_interval_ms)\n        new_interval = ct->min_interval_ms;\n    else if (new_interval > ct->max_interval_ms)\n        new_interval = ct->max_interval_ms;\n\n    ct->current_interval_ms = new_interval;\n    return new_interval;\n}\n\n/* Initialise the tuner structure with provided bounds and targets.\n * The current interval starts at the maximum allowed interval.\n */\nvoid ct_init(CheckpointTuner *ct, double min_ms, double max_ms,\n             double target_recovery_ms, uint64_t journal_mb)\n{\n    if (!ct)\n        return;\n\n    ct->min_interval_ms = min_ms;\n    ct->max_interval_ms = max_ms;\n    ct->target_recovery_ms = target_recovery_ms;\n    ct->journal_size_mb = journal_mb;\n    ct->current_interval_ms = max_ms;   /* start conservatively */\n    ct->history_count = 0;\n    memset(ct->history, 0, sizeof(ct->history));\n}\n\n/* Record a new workload sample.\n * Computes an estimated recovery time for the given write rate and journal usage.\n * Stores the sample in the circular history buffer and updates the current interval.\n */\nvoid ct_record_sample(CheckpointTuner *ct, double write_rate, uint64_t journal_pct)\n{\n    if (!ct || write_rate <= 0.0)\n        return;\n\n    /* Compute a simple recovery time estimate.\n     * Assume the amount of data to replay is (journal_pct/100) * journal_size_mb.\n     * Recovery throughput is approximated by the supplied write rate (MB/s).\n     * Time (ms) = (data_MB / write_rate_MBps) * 1000.\n     */\n    double data_mb = ((double)journal_pct / 100.0) * (double)ct->journal_size_mb;\n    double recovery_sec = data_mb / write_rate;   /* seconds */\n    double recovery_ms = recovery_sec * 1000.0;\n\n    WorkloadSample sample;\n    sample.write_rate_mbps = write_rate;\n    sample.journal_usage_pct = journal_pct;\n    sample.recovery_time_ms = recovery_ms;\n\n    if (ct->history_count < HISTORY_SIZE) {\n        ct->history[ct->history_count++] = sample;\n    } else {\n        /* Shift oldest entry out and append new one */\n        memmove(ct->history, ct->history + 1,\n                sizeof(WorkloadSample) * (HISTORY_SIZE - 1));\n        ct->history[HISTORY_SIZE - 1] = sample;\n    }\n\n    /* Update the interval based on the new data */\n    ct_get_optimal_interval(ct);\n}\n"
+  },
+  "score": 0.8,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8,
+    "passed": 4,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Initialize checkpoint tuner... PASS\nTest 2: Record workload samples... PASS\nTest 3: High write rate -> shorter interval... FAIL\nTest 4: Low write rate -> longer interval... PASS\nTest 5: Recovery time estimation... PASS\n\nScore: 4/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,164 @@
+# Performance Optimization Question 6: RAID Parity Computation Optimization
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** RAID, XOR, SIMD, Performance
+**Language:** C
+
+**Performance Metric:** XOR operations per byte (lower = better)
+**Measurement Method:** Count XOR operations during parity computation
+**Baseline:** 8 XOR ops per byte (bit-by-bit)
+**Target:** 1 XOR op per byte (byte-level or better)
+
+**Potential Optimization Methods:**
+- Byte-level XOR instead of bit-level
+- Word-level (32/64-bit) XOR operations
+- Loop unrolling
+- SIMD intrinsics (SSE/AVX)
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define NUM_DISKS 5
+#define BLOCK_SIZE 256
+
+struct parity_stats {
+    uint64_t xor_ops;
+    uint64_t bytes_processed;
+};
+
+void parity_init(struct parity_stats *stats);
+void compute_parity_optimized(struct parity_stats *stats,
+                               uint8_t *disks[], int num_disks,
+                               uint8_t *parity, int block_size);
+double get_xor_efficiency(struct parity_stats *stats);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define NUM_DISKS 5
+#define BLOCK_SIZE 256
+
+struct parity_stats {
+    uint64_t xor_ops;
+    uint64_t bytes_processed;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct parity_stats stats;
+    uint8_t disk0[BLOCK_SIZE], disk1[BLOCK_SIZE], disk2[BLOCK_SIZE];
+    uint8_t disk3[BLOCK_SIZE], parity[BLOCK_SIZE];
+    uint8_t *disks[4] = {disk0, disk1, disk2, disk3};
+    int passed = 0;
+
+    /* Initialize data */
+    for (int i = 0; i < BLOCK_SIZE; i++) {
+        disk0[i] = i;
+        disk1[i] = i * 2;
+        disk2[i] = i * 3;
+        disk3[i] = i * 5;
+    }
+
+    /* Test 1: XOR efficiency */
+    parity_init(&stats);
+    compute_parity_optimized(&stats, disks, 4, parity, BLOCK_SIZE);
+
+    double efficiency = get_xor_efficiency(&stats);
+    if (efficiency <= 1.5) {
+        printf("Test 1 (XOR efficiency %.2f ops/byte): PASS\n", efficiency);
+        passed++;
+    } else {
+        printf("Test 1 (XOR efficiency %.2f ops/byte): FAIL\n", efficiency);
+    }
+
+    /* Test 2: Parity correctness */
+    uint8_t expected[BLOCK_SIZE];
+    for (int i = 0; i < BLOCK_SIZE; i++) {
+        expected[i] = disk0[i] ^ disk1[i] ^ disk2[i] ^ disk3[i];
+    }
+
+    if (memcmp(parity, expected, BLOCK_SIZE) == 0) {
+        printf("Test 2 (parity correct): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (parity correct): FAIL\n");
+    }
+
+    /* Test 3: Handles multiple blocks */
+    parity_init(&stats);
+    for (int b = 0; b < 100; b++) {
+        compute_parity_optimized(&stats, disks, 4, parity, BLOCK_SIZE);
+    }
+
+    if (stats.bytes_processed == 100 * BLOCK_SIZE) {
+        printf("Test 3 (bytes processed): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (bytes processed): FAIL\n");
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed >= 2 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void parity_init(struct parity_stats *stats) {
+    stats->xor_ops = 0;
+    stats->bytes_processed = 0;
+}
+
+void compute_parity_optimized(struct parity_stats *stats,
+                               uint8_t *disks[], int num_disks,
+                               uint8_t *parity, int block_size) {
+    /* Use 64-bit XOR for efficiency */
+    int i = 0;
+
+    /* Process 8 bytes at a time */
+    for (; i + 8 <= block_size; i += 8) {
+        uint64_t result = *(uint64_t*)(disks[0] + i);
+        stats->xor_ops++;
+
+        for (int d = 1; d < num_disks; d++) {
+            result ^= *(uint64_t*)(disks[d] + i);
+            stats->xor_ops++;
+        }
+
+        *(uint64_t*)(parity + i) = result;
+    }
+
+    /* Handle remaining bytes */
+    for (; i < block_size; i++) {
+        uint8_t result = disks[0][i];
+        stats->xor_ops++;
+
+        for (int d = 1; d < num_disks; d++) {
+            result ^= disks[d][i];
+            stats->xor_ops++;
+        }
+
+        parity[i] = result;
+    }
+
+    stats->bytes_processed += block_size;
+}
+
+double get_xor_efficiency(struct parity_stats *stats) {
+    if (stats->bytes_processed == 0) return 0.0;
+    return (double)stats->xor_ops / stats->bytes_processed;
+}
+```
+
+**Scoring:**
+- Each test: 33%
+- Pass threshold: 2/3 tests (67%)

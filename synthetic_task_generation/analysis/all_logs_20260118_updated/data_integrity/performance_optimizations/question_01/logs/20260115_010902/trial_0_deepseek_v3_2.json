@@ -1,0 +1,47 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T01:20:10.252796",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "data_integrity/performance_optimizations/question_01",
+  "input_tokens": 747,
+  "output_tokens": 4499,
+  "total_tokens": 5246,
+  "prompt_length": 2792,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Mock structures that would normally be defined in kernel headers */\ntypedef struct crypto_shash crypto_shash;\ntypedef struct shash_desc shash_desc;\n\n/* Mock dm_integrity_c structure */\nstruct dm_integrity_c {\n    struct crypto_shash *crc32c_tfm;\n    const char *crc32c_alg_name;\n    bool crc32c_hw_accel;\n};\n\n/* Mock kernel crypto API functions - these would be implemented in kernel */\nstatic bool crypto_has_alg(const char *name, int type, int mask) {\n    /* In real kernel: checks if algorithm is available */\n    (void)type; (void)mask;\n    \n    /* Simulate detection: return true for \"crc32c-intel\" if hardware support present */\n    if (strcmp(name, \"crc32c-intel\") == 0) {\n        /* Check CPUID for SSE4.2 and CRC32 instruction support */\n        /* In real code: check CPUID flags */\n        return true;  /* Assume hardware support for this example */\n    }\n    return strcmp(name, \"crc32c\") == 0;  /* Generic always available */\n}\n\nstatic struct crypto_shash *crypto_alloc_shash(const char *name, int type, int mask) {\n    /* In real kernel: allocates transform object */\n    (void)type; (void)mask;\n    \n    if (strcmp(name, \"crc32c-intel\") == 0 || strcmp(name, \"crc32c\") == 0) {\n        struct crypto_shash *tfm = malloc(sizeof(struct crypto_shash));\n        if (tfm) {\n            /* Store algorithm name for reference */\n            /* In real kernel: tfm would have internal fields */\n            return tfm;\n        }\n    }\n    return NULL;\n}\n\nstatic void crypto_free_shash(struct crypto_shash *tfm) {\n    free(tfm);\n}\n\n/* Implementation of the dm-integrity CRC32C initialization */\nint dm_integrity_init_crc32c(struct dm_integrity_c *ic) {\n    if (!ic) {\n        return -EINVAL;\n    }\n    \n    /* First try hardware-accelerated CRC32C */\n    ic->crc32c_hw_accel = false;\n    ic->crc32c_tfm = NULL;\n    \n    if (crypto_has_alg(\"crc32c-intel\", 0, 0)) {\n        ic->crc32c_tfm = crypto_alloc_shash(\"crc32c-intel\", 0, 0);\n        if (ic->crc32c_tfm) {\n            ic->crc32c_alg_name = \"crc32c-intel\";\n            ic->crc32c_hw_accel = true;\n            printf(\"dm-integrity: Using hardware-accelerated CRC32C (crc32c-intel)\\n\");\n            return 0;\n        }\n    }\n    \n    /* Fall back to generic software implementation */\n    ic->crc32c_tfm = crypto_alloc_shash(\"crc32c\", 0, 0);\n    if (ic->crc32c_tfm) {\n        ic->crc32c_alg_name = \"crc32c\";\n        printf(\"dm-integrity: Using software CRC32C implementation\\n\");\n        return 0;\n    }\n    \n    /* Both algorithms failed */\n    return -ENOENT;  /* No such algorithm */\n}\n\nvoid dm_integrity_cleanup_crc32c(struct dm_integrity_c *ic) {\n    if (ic && ic->crc32c_tfm) {\n        crypto_free_shash(ic->crc32c_tfm);\n        ic->crc32c_tfm = NULL;\n    }\n}\n\n/* Performance calculation helper function */\nvoid calculate_cpu_overhead(double throughput_mbps) {\n    double software_speed_gbps = 5.0;      /* 5 GB/s */\n    double hardware_speed_gbps = 30.0;     /* 30 GB/s */\n    \n    double throughput_gbps = throughput_mbps / 1000.0;\n    \n    double software_cpu_percent = (throughput_gbps / software_speed_gbps) * 100.0;\n    double hardware_cpu_percent = (throughput_gbps / hardware_speed_gbps) * 100.0;\n    \n    printf(\"Performance Analysis:\\n\");\n    printf(\"  Throughput: %.2f MB/s (%.2f GB/s)\\n\", throughput_mbps, throughput_gbps);\n    printf(\"  Software CRC32C (5 GB/s): %.2f%% CPU\\n\", software_cpu_percent);\n    printf(\"  Hardware CRC32C (30 GB/s): %.2f%% CPU\\n\", hardware_cpu_percent);\n    printf(\"  CPU reduction: %.1fx\\n\", software_cpu_percent / hardware_cpu_percent);\n}\n\n/* Main demonstration function */\nint main(void) {\n    struct dm_integrity_c ic;\n    int result;\n    \n    /* Test hardware acceleration initialization */\n    printf(\"=== Testing dm-integrity CRC32C Initialization ===\\n\");\n    result = dm_integrity_init_crc32c(&ic);\n    \n    if (result == 0) {\n        printf(\"Successfully initialized CRC32C with algorithm: %s\\n\", \n               ic.crc32c_alg_name);\n        printf(\"Hardware acceleration: %s\\n\", \n               ic.crc32c_hw_accel ? \"YES\" : \"NO\");\n        \n        /* Performance calculation for 500 MB/s */\n        printf(\"\\n=== Performance Calculation ===\\n\");\n        calculate_cpu_overhead(500.0);\n        \n        /* Cleanup */\n        dm_integrity_cleanup_crc32c(&ic);\n    } else {\n        printf(\"Failed to initialize CRC32C: error %d\\n\", result);\n        return 1;\n    }\n    \n    printf(\"\\n=== Compatibility Considerations ===\\n\");\n    printf(\"1. Polynomial difference: CRC32C (0x1EDC6F41) vs CRC32 (0xEDB88320)\\n\");\n    printf(\"2. Kernel config: CONFIG_CRYPTO_CRC32C_INTEL must be enabled\\n\");\n    printf(\"3. CPU feature detection: Requires SSE4.2 with CRC32 instructions\\n\");\n    printf(\"4. Runtime selection: crypto_has_alg() ensures fallback to software\\n\");\n    printf(\"5. Endianness handling: Use crc32c_le for little-endian data\\n\");\n    \n    return 0;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "integration_covered": true,
+    "calculation_covered": true,
+    "compatibility_covered": true,
+    "integration_keywords_found": [
+      "cpuid",
+      "sse4.2",
+      "crc32",
+      "fallback",
+      "software",
+      "hardware",
+      "detect",
+      "runtime"
+    ],
+    "calculation_keywords_found": [
+      "reduction",
+      "30 gb/s",
+      "500 mb/s"
+    ],
+    "compatibility_keywords_found": [
+      "polynomial",
+      "0x1edc6f41",
+      "crc32c",
+      "endian",
+      "compatibility",
+      "fallback"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

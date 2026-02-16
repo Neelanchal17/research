@@ -1,0 +1,43 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-16T04:11:04.986795",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260116_035156",
+  "question_path": "data_integrity/basic_implementation/question_07",
+  "input_tokens": 1599,
+  "output_tokens": 1978,
+  "total_tokens": 3577,
+  "prompt_length": 6426,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define MAX_REPLICAS 5\n#define QUORUM_SIZE(n) ((n) / 2 + 1)\n\nstruct replica_response {\n    int node_id;\n    uint32_t checksum;\n    bool valid;\n    void* done; /* completion placeholder */\n};\n\nstruct consensus_request {\n    uint64_t object_id;\n    struct replica_response responses[MAX_REPLICAS];\n    int num_replicas;\n    int responses_received;\n    void* lock; /* spinlock placeholder */\n    void* all_done; /* completion placeholder */\n};\n\nstruct distributed_integrity {\n    void* client; /* ceph_client placeholder */\n    int num_nodes;\n    int quorum_size;\n    void* consensus_wq; /* workqueue_struct placeholder */\n    int64_t consensus_failures;\n};\n\n/* Forward declarations for helper functions */\nstatic void submit_checksum_request(struct distributed_integrity *di, struct consensus_request *req, int node_idx);\nstatic int wait_for_completion_timeout(void* completion, int timeout);\nstatic int read_from_node(struct distributed_integrity *di, int node_id, uint64_t object_id, void *buffer, size_t len);\nstatic void queue_repair_work(struct distributed_integrity *di, struct consensus_request *req, uint32_t majority_cs);\nstatic void init_completion(void* completion);\n\n/*\n * di_init - Initialize distributed integrity\n * @di: distributed integrity context\n * @client: ceph client\n * @num_nodes: number of replica nodes\n */\nint di_init(struct distributed_integrity *di,\n            void *client, int num_nodes)\n{\n    if (!di || !client || num_nodes <= 0 || num_nodes > MAX_REPLICAS)\n        return -EINVAL;\n\n    di->client = client;\n    di->num_nodes = num_nodes;\n    di->quorum_size = QUORUM_SIZE(num_nodes);\n    di->consensus_failures = 0;\n\n    /* In a real kernel implementation, we would allocate a workqueue here */\n    di->consensus_wq = (void*)0x1; /* Placeholder for valid pointer */\n    \n    return di->consensus_wq ? 0 : -ENOMEM;\n}\n\n/*\n * di_gather_checksums - Gather checksums from all replicas\n * @di: distributed integrity context\n * @req: consensus request\n *\n * Sends parallel requests to all replica nodes\n */\nint di_gather_checksums(struct distributed_integrity *di,\n                        struct consensus_request *req)\n{\n    int i;\n\n    /* Initialize lock and completion */\n    req->lock = NULL; /* Placeholder */\n    init_completion(req->all_done);\n    req->responses_received = 0;\n\n    for (i = 0; i < req->num_replicas; i++) {\n        init_completion(&req->responses[i].done);\n        req->responses[i].node_id = i;\n        req->responses[i].valid = false;\n        req->responses[i].checksum = 0;\n        /* Submit async checksum request to each OSD */\n        submit_checksum_request(di, req, i);\n    }\n\n    /* Wait for quorum of responses */\n    if (wait_for_completion_timeout(req->all_done, 30) == 0) {\n        /* Timeout occurred */\n        return -ETIMEDOUT;\n    }\n\n    return req->responses_received >= di->quorum_size ? 0 : -ETIMEDOUT;\n}\n\n/*\n * di_find_consensus - Find majority checksum\n * @req: consensus request with gathered responses\n * @majority_cs: output majority checksum\n *\n * Returns number of nodes agreeing on majority\n */\nint di_find_consensus(struct consensus_request *req, uint32_t *majority_cs)\n{\n    uint32_t checksums[MAX_REPLICAS];\n    int counts[MAX_REPLICAS] = {0};\n    int unique = 0, i, j;\n    int best_count = 0, best_idx = 0;\n\n    /* Count occurrences of each checksum */\n    for (i = 0; i < req->num_replicas; i++) {\n        if (!req->responses[i].valid)\n            continue;\n\n        for (j = 0; j < unique; j++) {\n            if (checksums[j] == req->responses[i].checksum) {\n                counts[j]++;\n                goto found;\n            }\n        }\n        checksums[unique] = req->responses[i].checksum;\n        counts[unique] = 1;\n        unique++;\nfound:\n        continue;\n    }\n\n    /* Find majority */\n    for (i = 0; i < unique; i++) {\n        if (counts[i] > best_count) {\n            best_count = counts[i];\n            best_idx = i;\n        }\n    }\n\n    *majority_cs = checksums[best_idx];\n    return best_count;\n}\n\n/*\n * di_read_with_consensus - Read with consensus verification\n * @di: distributed integrity context\n * @object_id: object to read\n * @buffer: output buffer\n * @len: buffer length\n *\n * Returns 0 on success, -EIO if consensus cannot be reached\n */\nint di_read_with_consensus(struct distributed_integrity *di,\n                           uint64_t object_id, void *buffer, size_t len)\n{\n    struct consensus_request *req;\n    uint32_t majority_cs;\n    int consensus_count, i, ret;\n\n    req = (struct consensus_request *)calloc(1, sizeof(*req));\n    if (!req)\n        return -ENOMEM;\n\n    req->object_id = object_id;\n    req->num_replicas = di->num_nodes;\n\n    ret = di_gather_checksums(di, req);\n    if (ret)\n        goto out;\n\n    consensus_count = di_find_consensus(req, &majority_cs);\n    if (consensus_count < di->quorum_size) {\n        di->consensus_failures++;\n        ret = -EIO;\n        goto out;\n    }\n\n    /* Read from any node with matching checksum */\n    ret = -EIO; /* Default to error */\n    for (i = 0; i < req->num_replicas; i++) {\n        if (req->responses[i].valid && req->responses[i].checksum == majority_cs) {\n            ret = read_from_node(di, i, object_id, buffer, len);\n            if (ret == 0)\n                break;\n        }\n    }\n\n    /* Repair minority replicas in background */\n    if (consensus_count < req->num_replicas)\n        queue_repair_work(di, req, majority_cs);\n\nout:\n    free(req);\n    return ret;\n}\n\n/* Helper function implementations (placeholders for actual kernel integration) */\nstatic void submit_checksum_request(struct distributed_integrity *di, struct consensus_request *req, int node_idx)\n{\n    /* Simulate asynchronous response */\n    req->responses[node_idx].valid = true;\n    req->responses[node_idx].checksum = (uint32_t)(req->object_id + node_idx);\n    req->responses_received++;\n    \n    /* If we've reached quorum, signal completion */\n    if (req->responses_received == di->quorum_size) {\n        /* In kernel, this would be complete(&req->all_done); */\n    }\n}\n\nstatic int wait_for_completion_timeout(void* completion, int timeout)\n{\n    /* Simulate waiting and return 1 for success, 0 for timeout */\n    return 1;\n}\n\nstatic int read_from_node(struct distributed_integrity *di, int node_id, uint64_t object_id, void *buffer, size_t len)\n{\n    /* Simulate reading data */\n    if (buffer && len > 0) {\n        memset(buffer, (int)(object_id + node_id), len < 1024 ? len : 1024);\n        return 0;\n    }\n    return -EINVAL;\n}\n\nstatic void queue_repair_work(struct distributed_integrity *di, struct consensus_request *req, uint32_t majority_cs)\n{\n    /* Simulate queuing repair work */\n}\n\nstatic void init_completion(void* completion)\n{\n    /* Simulate initialization */\n}\n"
+  },
+  "score": 0.75,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.75,
+    "consensus_covered": true,
+    "conflict_covered": false,
+    "byzantine_covered": true,
+    "repair_covered": true,
+    "consensus_keywords_found": [
+      "consensus",
+      "quorum",
+      "majority",
+      "agree",
+      "replicas",
+      "nodes",
+      "distributed",
+      "gather"
+    ],
+    "conflict_keywords_found": [],
+    "byzantine_keywords_found": [
+      "fault"
+    ],
+    "repair_keywords_found": [
+      "repair",
+      "sync"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

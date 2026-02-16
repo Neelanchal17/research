@@ -1,0 +1,114 @@
+Linux md RAID Degraded Mode Operations
+
+## Background
+When a disk fails in a RAID array with redundancy (RAID-1, 4, 5, 6), the array enters degraded mode. In this state, the array remains fully operational but with reduced fault tolerance and performance. Reads from the failed disk must be reconstructed on-the-fly by XORing all surviving blocks in the stripe (including parity). Writes must still update parity correctly using only the available disks. Performance suffers because every I/O to the failed disk's blocks requires reading multiple other disks. The array is vulnerable during this period - a second disk failure before rebuild completes would cause data loss.
+
+In the Linux kernel md driver, degraded mode is tracked via the `mddev->degraded` counter and the `Faulty` flag in `struct md_rdev`. The `raid5_read_one_chunk()` function in `drivers/md/raid5.c` handles reconstruction during reads. The `failed_num` field in `struct r5conf` identifies the failed disk position.
+
+**Language:** C (Linux Kernel Module Style)
+**Difficulty:** Medium
+**Topics:** RAID, Degraded Mode, Fault Tolerance, Online Recovery, Linux md
+
+**Linux Source Files to Reference:**
+- `drivers/md/raid5.c` - Degraded mode handling
+- `drivers/md/raid1.c` - Mirror degraded mode
+- `drivers/md/md.h` - mddev degraded counter
+- `drivers/md/md.c` - Error handling (md_error)
+
+Implement RAID operations in degraded mode - when one disk has failed but the array is still operational. In degraded mode, reads from the failed disk must be reconstructed using XOR, and writes must update parity without the failed disk.
+
+## Your Task
+
+Implement the functions declared in the provided code structure. Your implementation should follow Linux kernel coding conventions and use kernel-compatible types.
+
+
+**Output:** Provide complete C code implementing all required functions. Do not include explanations, only output the C function implementations.
+
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define BLOCK_SIZE 64
+#define NUM_DISKS 5
+#define BLOCKS_PER_DISK 100
+
+typedef struct {
+    uint8_t disks[NUM_DISKS][BLOCKS_PER_DISK][BLOCK_SIZE];
+    bool disk_failed[NUM_DISKS];
+    int failed_disk_id;
+    bool degraded;
+} RAID5Degraded;
+
+typedef struct {
+    bool success;
+    int reads_performed;
+    int writes_performed;
+    bool reconstructed;
+} DegradedIOResult;
+
+/* Function prototypes */
+
+/**
+ * raid5d_fail_disk - Mark a disk as failed, putting the array into degraded mode.
+ * @param array: Pointer to an initialized RAID5Degraded structure; must not be NULL
+ * @param disk_id: Index of the disk to mark as failed; valid range is 0 to (NUM_DISKS - 1)
+ * Returns: 0 on success, -1 if array already has a failed disk (can't tolerate double failure)
+ */
+int raid5d_fail_disk(RAID5Degraded *array, int disk_id);
+
+/**
+ * raid5d_get_failed_disk - Get the ID of the failed disk in the array.
+ * @param array: Pointer to an initialized RAID5Degraded structure; must not be NULL
+ * Returns: disk ID of the failed disk, or -1 if no disk has failed
+ */
+int raid5d_get_failed_disk(RAID5Degraded *array);
+
+/**
+ * raid5d_init - Initialize a RAID-5 array capable of operating in degraded mode.
+ * @param array: Pointer to the RAID5Degraded structure to initialize; must not be NULL
+ */
+void raid5d_init(RAID5Degraded *array);
+
+/**
+ * raid5d_is_degraded - Check if the array is currently operating in degraded mode.
+ * @param array: Pointer to an initialized RAID5Degraded structure; must not be NULL
+ * Returns: true if array has a failed disk, false if all disks are healthy
+ */
+bool raid5d_is_degraded(RAID5Degraded *array);
+
+/**
+ * raid5d_read_block - Read a block, reconstructing if necessary from a failed disk.
+ * @param array: Pointer to an initialized RAID5Degraded structure; must not be NULL
+ * @param stripe: Stripe number to read from; valid range is 0 to (BLOCKS_PER_DISK - 1)
+ * @param disk: Disk number to read from; valid range is 0 to (NUM_DISKS - 1)
+ * @param data: Pointer to output buffer for the read data; must not be NULL and sized to BLOCK_SIZE
+ * Returns: DegradedIOResult with success flag, reads_performed count, and reconstructed flag (true if data was XOR-reconstructed)
+ */
+DegradedIOResult raid5d_read_block(RAID5Degraded *array, int stripe, int disk, uint8_t *data);
+
+/**
+ * raid5d_write_block - Write a block, handling parity updates in degraded mode.
+ * @param array: Pointer to an initialized RAID5Degraded structure; must not be NULL
+ * @param stripe: Stripe number to write to; valid range is 0 to (BLOCKS_PER_DISK - 1)
+ * @param disk: Disk number to write to; valid range is 0 to (NUM_DISKS - 1)
+ * @param data: Pointer to input data to write; must not be NULL and sized to BLOCK_SIZE
+ * Returns: DegradedIOResult with success flag, reads_performed and writes_performed counts
+ */
+DegradedIOResult raid5d_write_block(RAID5Degraded *array, int stripe, int disk, uint8_t *data);
+```

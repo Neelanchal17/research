@@ -1,0 +1,175 @@
+# Performance Optimization Question 4: RAID Read Load Balancing
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** RAID, Mirror, Load Balancing, Read Performance
+**Language:** C
+
+**Performance Metric:** Standard deviation of disk load (lower = better balanced)
+**Measurement Method:** Measure read count variance across mirror disks
+**Baseline:** 100% load on single disk (no balancing)
+**Target:** <15% load variance across disks
+
+**Potential Optimization Methods:**
+- Round-robin read distribution
+- Least-queue-depth selection
+- Random selection across mirrors
+- Consider current disk head position (SATF)
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <math.h>
+
+#define NUM_MIRRORS 4
+#define NUM_BLOCKS 100
+
+struct mirror_stats {
+    int read_count;
+    int queue_depth;
+};
+
+struct raid_mirror {
+    uint8_t data[NUM_MIRRORS][NUM_BLOCKS][64];
+    struct mirror_stats stats[NUM_MIRRORS];
+    int total_reads;
+};
+
+void mirror_init(struct raid_mirror *m);
+int select_mirror_optimized(struct raid_mirror *m, int block);
+void record_read(struct raid_mirror *m, int mirror);
+double get_load_variance(struct raid_mirror *m);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <math.h>
+
+#define NUM_MIRRORS 4
+#define NUM_BLOCKS 100
+
+struct mirror_stats {
+    int read_count;
+    int queue_depth;
+};
+
+struct raid_mirror {
+    uint8_t data[NUM_MIRRORS][NUM_BLOCKS][64];
+    struct mirror_stats stats[NUM_MIRRORS];
+    int total_reads;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct raid_mirror m;
+    int passed = 0;
+
+    /* Test 1: Load is balanced across mirrors */
+    mirror_init(&m);
+
+    for (int i = 0; i < 1000; i++) {
+        int block = i % NUM_BLOCKS;
+        int mirror = select_mirror_optimized(&m, block);
+        record_read(&m, mirror);
+    }
+
+    double variance = get_load_variance(&m);
+    if (variance < 15.0) {
+        printf("Test 1 (variance %.1f%%): PASS\n", variance);
+        passed++;
+    } else {
+        printf("Test 1 (variance %.1f%%): FAIL\n", variance);
+    }
+
+    /* Test 2: All mirrors are used */
+    int used = 0;
+    for (int i = 0; i < NUM_MIRRORS; i++) {
+        if (m.stats[i].read_count > 0) used++;
+    }
+
+    if (used == NUM_MIRRORS) {
+        printf("Test 2 (all mirrors used): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (only %d mirrors used): FAIL\n", used);
+    }
+
+    /* Test 3: Reads are roughly equal */
+    int expected = 1000 / NUM_MIRRORS;
+    int within_20pct = 0;
+
+    for (int i = 0; i < NUM_MIRRORS; i++) {
+        int diff = abs(m.stats[i].read_count - expected);
+        if (diff < expected * 0.2) within_20pct++;
+    }
+
+    if (within_20pct >= NUM_MIRRORS - 1) {
+        printf("Test 3 (balanced reads): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (unbalanced reads): FAIL\n");
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed >= 2 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void mirror_init(struct raid_mirror *m) {
+    memset(m, 0, sizeof(struct raid_mirror));
+    m->total_reads = 0;
+}
+
+int select_mirror_optimized(struct raid_mirror *m, int block) {
+    (void)block;  /* Could use for locality optimization */
+
+    /* Round-robin with least-queue-depth tie-breaking */
+    int best = 0;
+    int min_reads = m->stats[0].read_count;
+
+    for (int i = 1; i < NUM_MIRRORS; i++) {
+        if (m->stats[i].read_count < min_reads) {
+            min_reads = m->stats[i].read_count;
+            best = i;
+        }
+    }
+
+    return best;
+}
+
+void record_read(struct raid_mirror *m, int mirror) {
+    if (mirror >= 0 && mirror < NUM_MIRRORS) {
+        m->stats[mirror].read_count++;
+        m->total_reads++;
+    }
+}
+
+double get_load_variance(struct raid_mirror *m) {
+    if (m->total_reads == 0) return 0.0;
+
+    /* Calculate mean */
+    double mean = (double)m->total_reads / NUM_MIRRORS;
+
+    /* Calculate variance */
+    double sum_sq = 0.0;
+    for (int i = 0; i < NUM_MIRRORS; i++) {
+        double diff = m->stats[i].read_count - mean;
+        sum_sq += diff * diff;
+    }
+
+    double variance = sqrt(sum_sq / NUM_MIRRORS);
+    return (variance / mean) * 100.0;  /* Return as percentage */
+}
+```
+
+**Scoring:**
+- Each test: 33%
+- Pass threshold: 2/3 tests (67%)

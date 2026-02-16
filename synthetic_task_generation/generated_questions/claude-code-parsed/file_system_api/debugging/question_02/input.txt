@@ -1,0 +1,98 @@
+# Debugging Question 2: Buffer Boundary Handling Issue (Linux VFS Compatible)
+
+## Background
+The Linux kernel carefully manages buffer boundaries in file I/O operations. The `copy_to_user()` and `copy_from_user()` functions in `include/linux/uaccess.h` ensure safe data transfer. Buffer handling is a critical concern - the kernel uses size checks before any memory copy operation. The `simple_read_from_buffer()` in `fs/libfs.c` demonstrates proper boundary checking. String null-termination requires careful buffer size consideration in both kernel and userspace code.
+
+## Linux Source Files Reference
+- `fs/libfs.c` - simple_read_from_buffer, simple_write_to_buffer
+- `include/linux/uaccess.h` - copy_to_user, copy_from_user
+- `fs/read_write.c` - vfs_read with buffer boundary checks
+- `include/linux/string.h` - safe string functions
+
+## Context
+When reading files that are exactly buffer-sized multiples, the application crashes with a segmentation fault. Smaller files read correctly.
+
+
+## Buggy Code
+
+The following code contains a bug:
+
+```c
+ 1  #include <stdint.h>
+ 2  #include <stdbool.h>
+ 3  #include <string.h>
+ 4
+ 5  #define BUFFER_SIZE 256
+ 6
+ 7  struct file {
+ 8      uint8_t data[1024];
+ 9      size_t size;
+10      size_t pos;
+11  };
+12
+13  ssize_t file_read_string(struct file *f, char *buffer, size_t count) {
+14      if (f->pos >= f->size) {
+15          buffer[0] = '\0';
+16          return 0;
+17      }
+18
+19      size_t available = f->size - f->pos;
+20      size_t to_read = (available < count) ? available : count;
+21
+22      memcpy(buffer, f->data + f->pos, to_read);
+23      buffer[to_read] = '\0';
+24      f->pos += to_read;
+25
+26      return to_read;
+27  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Memory leak in buffer allocation at line 14
+B) Buffer boundary error at lines 20 and 23 - writes past buffer when to_read equals count
+C) Null pointer dereference at line 14
+D) Integer overflow in size calculation at line 19
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define BUFFER_SIZE 256
+
+struct file {
+uint8_t data[1024];
+    size_t size;
+    size_t pos;
+};
+
+/**
+ * Reads data from a file structure into a buffer as a null-terminated string.
+ * @param f Pointer to the file structure containing data to read (must not be NULL)
+ * @param buffer Destination buffer for the string data (must not be NULL)
+ * @param count Size of the buffer in bytes; must reserve space for null terminator
+ * @return Number of bytes read (excluding null terminator), 0 at EOF; buffer is always null-terminated
+ */
+ssize_t file_read_string(struct file *f, char *buffer, size_t count);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

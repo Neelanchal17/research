@@ -1,0 +1,45 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-14T01:03:48.562365",
+  "model": "sglang-deepseek-v3.2",
+  "run_timestamp": "20260114_005633",
+  "question_path": "data_integrity/new_feature_development/question_03",
+  "input_tokens": 1404,
+  "output_tokens": 2290,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <errno.h>\n#include <math.h>\n\n#define MERKLE_HASH_SIZE 32\n#define MERKLE_BLOCK_SIZE 4096\n\ntypedef unsigned char u8;\ntypedef unsigned long size_t;\n\nstruct merkle_node {\n    u8 hash[MERKLE_HASH_SIZE];\n    struct merkle_node *left;\n    struct merkle_node *right;\n    struct merkle_node *parent;\n};\n\nstruct merkle_tree {\n    struct merkle_node *root;\n    struct merkle_node **leaves;\n    size_t num_leaves;\n    size_t block_size;\n    struct crypto_shash *tfm;\n};\n\nstruct crypto_shash {};\n\nstatic struct merkle_tree *merkle_tree_alloc(size_t num_blocks)\n{\n    struct merkle_tree *tree;\n    if (num_blocks == 0) {\n        return NULL;\n    }\n    tree = calloc(1, sizeof(*tree));\n    if (!tree) {\n        return NULL;\n    }\n    tree->leaves = calloc(num_blocks, sizeof(struct merkle_node *));\n    if (!tree->leaves) {\n        free(tree);\n        return NULL;\n    }\n    tree->num_leaves = num_blocks;\n    tree->block_size = MERKLE_BLOCK_SIZE;\n    tree->tfm = NULL; /* Placeholder: actual crypto init is context-specific */\n    return tree;\n}\n\nstatic void merkle_node_free(struct merkle_node *node)\n{\n    if (!node) return;\n    merkle_node_free(node->left);\n    merkle_node_free(node->right);\n    free(node);\n}\n\nstatic void merkle_tree_free(struct merkle_tree *tree)\n{\n    if (!tree) return;\n    merkle_node_free(tree->root);\n    free(tree->leaves);\n    free(tree);\n}\n\nstatic void mock_hash(const void *data, size_t len, u8 *out)\n{\n    for (size_t i = 0; i < MERKLE_HASH_SIZE; i++) {\n        out[i] = ((const u8 *)data)[i % len] ^ i;\n    }\n}\n\nstatic int merkle_hash_block(struct merkle_tree *tree,\n                              const void *data, u8 *out)\n{\n    if (!tree || !data || !out) {\n        return -EINVAL;\n    }\n    mock_hash(data, tree->block_size, out);\n    return 0;\n}\n\nstatic int merkle_hash_pair(struct merkle_tree *tree,\n                             const u8 *left, const u8 *right, u8 *out)\n{\n    if (!tree || !left || !right || !out) {\n        return -EINVAL;\n    }\n    u8 combined[MERKLE_HASH_SIZE * 2];\n    memcpy(combined, left, MERKLE_HASH_SIZE);\n    memcpy(combined + MERKLE_HASH_SIZE, right, MERKLE_HASH_SIZE);\n    mock_hash(combined, sizeof(combined), out);\n    return 0;\n}\n\nstatic struct merkle_node *merkle_node_create(u8 *hash)\n{\n    struct merkle_node *node = calloc(1, sizeof(*node));\n    if (!node) return NULL;\n    if (hash) {\n        memcpy(node->hash, hash, MERKLE_HASH_SIZE);\n    }\n    return node;\n}\n\nstatic int merkle_build_tree(struct merkle_tree *tree,\n                              const void *data, size_t len)\n{\n    if (!tree || !data || len == 0) {\n        return -EINVAL;\n    }\n    size_t num_blocks = (len + tree->block_size - 1) / tree->block_size;\n    if (num_blocks != tree->num_leaves) {\n        return -ERANGE;\n    }\n    struct merkle_node **level = tree->leaves;\n    for (size_t i = 0; i < num_blocks; i++) {\n        const void *block = (const u8 *)data + i * tree->block_size;\n        level[i] = merkle_node_create(NULL);\n        if (!level[i]) return -ENOMEM;\n        if (merkle_hash_block(tree, block, level[i]->hash) != 0) {\n            return -EINVAL;\n        }\n    }\n    size_t level_count = num_blocks;\n    while (level_count > 1) {\n        size_t next_count = (level_count + 1) / 2;\n        struct merkle_node **next_level = calloc(next_count, sizeof(struct merkle_node *));\n        if (!next_level) return -ENOMEM;\n        for (size_t i = 0; i < level_count; i += 2) {\n            struct merkle_node *left = level[i];\n            struct merkle_node *right = (i + 1 < level_count) ? level[i + 1] : left;\n            next_level[i / 2] = merkle_node_create(NULL);\n            if (!next_level[i / 2]) {\n                free(next_level);\n                return -ENOMEM;\n            }\n            if (merkle_hash_pair(tree, left->hash, right->hash, next_level[i / 2]->hash) != 0) {\n                free(next_level);\n                return -EINVAL;\n            }\n            next_level[i / 2]->left = left;\n            next_level[i / 2]->right = right;\n            left->parent = next_level[i / 2];\n            if (right != left) right->parent = next_level[i / 2];\n        }\n        if (level != tree->leaves) free(level);\n        level = next_level;\n        level_count = next_count;\n    }\n    tree->root = level[0];\n    if (level != tree->leaves) free(level);\n    return 0;\n}\n\nstatic int merkle_get_proof(struct merkle_tree *tree,\n                             size_t block_index,\n                             u8 **proof, size_t *proof_len)\n{\n    if (!tree || !proof || !proof_len) {\n        return -EINVAL;\n    }\n    if (block_index >= tree->num_leaves) {\n        return -ERANGE;\n    }\n    struct merkle_node *node = tree->leaves[block_index];\n    size_t depth = 0;\n    while (node->parent) {\n        depth++;\n        node = node->parent;\n    }\n    *proof = malloc(depth * MERKLE_HASH_SIZE);\n    if (!*proof) return -ENOMEM;\n    *proof_len = depth;\n    node = tree->leaves[block_index];\n    size_t idx = 0;\n    while (node->parent) {\n        struct merkle_node *sibling = (node == node->parent->left) ? node->parent->right : node->parent->left;\n        memcpy(*proof + idx * MERKLE_HASH_SIZE, sibling->hash, MERKLE_HASH_SIZE);\n        idx++;\n        node = node->parent;\n    }\n    return 0;\n}\n\nstatic bool merkle_verify_block(struct merkle_tree *tree,\n                                 const void *block_data,\n                                 size_t block_index,\n                                 u8 **proof, size_t proof_len,\n                                 const u8 *root_hash)\n{\n    if (!tree || !block_data || !proof || !root_hash) {\n        return false;\n    }\n    if (block_index >= tree->num_leaves) {\n        return false;\n    }\n    u8 hash[MERKLE_HASH_SIZE];\n    if (merkle_hash_block(tree, block_data, hash) != 0) {\n        return false;\n    }\n    size_t idx = block_index;\n    for (size_t i = 0; i < proof_len; i++) {\n        u8 parent_hash[MERKLE_HASH_SIZE];\n        if (idx % 2 == 0) {\n            if (merkle_hash_pair(tree, hash, proof[i], parent_hash) != 0) {\n                return false;\n            }\n        } else {\n            if (merkle_hash_pair(tree, proof[i], hash, parent_hash) != 0) {\n                return false;\n            }\n        }\n        memcpy(hash, parent_hash, MERKLE_HASH_SIZE);\n        idx /= 2;\n    }\n    return memcmp(hash, root_hash, MERKLE_HASH_SIZE) == 0;\n}\n\nstatic int merkle_update_block(struct merkle_tree *tree,\n                                size_t block_index,\n                                const void *new_block_data)\n{\n    if (!tree || !new_block_data || block_index >= tree->num_leaves) {\n        return -EINVAL;\n    }\n    struct merkle_node *node = tree->leaves[block_index];\n    if (!node) return -EINVAL;\n    if (merkle_hash_block(tree, new_block_data, node->hash) != 0) {\n        return -EINVAL;\n    }\n    node = node->parent;\n    while (node) {\n        struct merkle_node *left = node->left;\n        struct merkle_node *right = node->right;\n        if (merkle_hash_pair(tree, left->hash, right->hash, node->hash) != 0) {\n            return -EINVAL;\n        }\n        node = node->parent;\n    }\n    return 0;\n}\n"
+  },
+  "score": 0.9,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.9,
+    "merkle_structure_covered": true,
+    "proof_covered": true,
+    "verification_covered": true,
+    "update_covered": false,
+    "merkle_keywords_found": [
+      "merkle",
+      "tree",
+      "root",
+      "hash",
+      "node",
+      "level",
+      "parent"
+    ],
+    "proof_keywords_found": [
+      "proof",
+      "verify",
+      "sibling"
+    ],
+    "verification_keywords_found": [
+      "verify",
+      "block"
+    ],
+    "update_keywords_found": [
+      "update"
+    ]
+  },
+  "error": null,
+  "prompt_length": 5340,
+  "total_tokens": 3694
+}

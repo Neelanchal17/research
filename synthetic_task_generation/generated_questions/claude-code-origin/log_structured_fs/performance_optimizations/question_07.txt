@@ -1,0 +1,149 @@
+# Performance Optimization Question 7: Batch Imap Updates
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** LFS, Inode Map, Batch Processing
+**Language:** C
+
+**Performance Metric:** Imap write frequency
+**Measurement Method:** Imap flushes / file operations
+**Baseline:** 1 imap write per file operation
+**Target:** 1 imap write per segment flush
+
+**Task:**
+Implement batched imap updates to reduce write overhead.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define BATCH_SIZE 32
+
+typedef struct {
+    int32_t inode_num;
+    int32_t new_addr;
+    bool pending;
+} ImapUpdate;
+
+typedef struct {
+    ImapUpdate updates[BATCH_SIZE];
+    int pending_count;
+    int total_updates;
+    int batch_flushes;
+} BatchedImap;
+
+/* Initialize batched imap */
+void bimap_init(BatchedImap *bm);
+
+/* Queue an imap update */
+bool bimap_queue_update(BatchedImap *bm, int32_t inode, int32_t addr);
+
+/* Flush all pending updates */
+int bimap_flush(BatchedImap *bm, int32_t *imap, size_t imap_size);
+
+/* Get batch efficiency (updates per flush) */
+double bimap_get_efficiency(BatchedImap *bm);
+
+/* Check if flush needed (batch full) */
+bool bimap_needs_flush(BatchedImap *bm);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <math.h>
+
+#define BATCH_SIZE 32
+
+typedef struct {
+    int32_t inode_num;
+    int32_t new_addr;
+    bool pending;
+} ImapUpdate;
+
+typedef struct {
+    ImapUpdate updates[BATCH_SIZE];
+    int pending_count;
+    int total_updates;
+    int batch_flushes;
+} BatchedImap;
+
+static int32_t imap[256];
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    BatchedImap bm;
+
+    /* Test 1: Queue updates without flush */
+    bimap_init(&bm);
+    for (int i = 0; i < 10; i++) {
+        bimap_queue_update(&bm, i, i * 100);
+    }
+    if (!bimap_needs_flush(&bm) && bm.pending_count == 10) {
+        printf("Test 1 (queue): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (queue): FAIL\n");
+    }
+
+    /* Test 2: Flush applies updates */
+    memset(imap, -1, sizeof(imap));
+    int applied = bimap_flush(&bm, imap, 256);
+    if (applied == 10 && imap[0] == 0 && imap[5] == 500) {
+        printf("Test 2 (flush): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (flush): FAIL\n");
+    }
+
+    /* Test 3: Batch efficiency */
+    bimap_init(&bm);
+    for (int i = 0; i < 100; i++) {
+        bimap_queue_update(&bm, i % 50, i * 10);
+        if (bimap_needs_flush(&bm)) {
+            bimap_flush(&bm, imap, 256);
+        }
+    }
+    bimap_flush(&bm, imap, 256);
+    double eff = bimap_get_efficiency(&bm);
+    if (eff >= 10.0) {  /* At least 10 updates per flush */
+        printf("Test 3 (efficiency %.1f): PASS\n", eff);
+        passed++;
+    } else {
+        printf("Test 3 (efficiency %.1f): FAIL\n", eff);
+    }
+
+    /* Test 4: Coalesce updates to same inode */
+    bimap_init(&bm);
+    bimap_queue_update(&bm, 1, 100);
+    bimap_queue_update(&bm, 1, 200);  /* Update same inode */
+    bimap_queue_update(&bm, 1, 300);  /* Update again */
+    memset(imap, -1, sizeof(imap));
+    applied = bimap_flush(&bm, imap, 256);
+    if (imap[1] == 300) {  /* Should have final value */
+        printf("Test 4 (coalesce): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (coalesce): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed >= 3 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2 -lm")
+    return {"score": result.passed / 4, "passed": result.passed, "total": 4}
+```
+
+**Scoring:**
+- Each test: 25%
+- Pass threshold: 3/4 tests (75%)

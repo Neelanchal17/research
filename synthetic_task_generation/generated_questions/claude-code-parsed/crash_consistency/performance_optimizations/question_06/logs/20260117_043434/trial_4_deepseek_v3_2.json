@@ -1,0 +1,30 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T09:00:22.259892",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "crash_consistency/performance_optimizations/question_06",
+  "input_tokens": 1044,
+  "output_tokens": 7308,
+  "total_tokens": 8352,
+  "prompt_length": 4273,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n\nvoid ob_init(OrderedBatcher *ob) {\n    ob->batch_size = 0;\n    ob->current_group = 0;\n    ob->barriers_issued = 0;\n    ob->barriers_saved = 0;\n}\n\nvoid ob_add_write(OrderedBatcher *ob, uint64_t block_id, const uint8_t *data, bool needs_barrier) {\n    if (ob->batch_size >= MAX_BATCH) {\n        ob_flush(ob);\n    }\n    \n    OrderedWrite *write = &ob->batch[ob->batch_size];\n    write->block_id = block_id;\n    write->order_group = ob->current_group;\n    memcpy(write->data, data, BLOCK_SIZE);\n    \n    ob->batch_size++;\n    \n    if (needs_barrier) {\n        ob->current_group++;\n    }\n}\n\nint ob_flush(OrderedBatcher *ob) {\n    if (ob->batch_size == 0) {\n        return 0;\n    }\n    \n    int barriers_this_flush = 0;\n    int current_group = -1;\n    \n    for (int i = 0; i < ob->batch_size; i++) {\n        OrderedWrite *write = &ob->batch[i];\n        \n        if (write->order_group != current_group) {\n            if (current_group != -1) {\n                barriers_this_flush++;\n            }\n            current_group = write->order_group;\n        }\n        \n        /* Actual write would go here in kernel: submit_bio() */\n    }\n    \n    ob->barriers_issued += barriers_this_flush;\n    \n    int groups_in_batch = current_group - ob->batch[0].order_group + 1;\n    int naive_barriers = groups_in_batch - 1;\n    ob->barriers_saved += naive_barriers - barriers_this_flush;\n    \n    ob->batch_size = 0;\n    \n    return barriers_this_flush;\n}\n\nvoid ob_destroy(OrderedBatcher *ob) {\n    if (ob->batch_size > 0) {\n        ob_flush(ob);\n    }\n    ob->batch_size = 0;\n    ob->current_group = 0;\n    ob->barriers_issued = 0;\n    ob->barriers_saved = 0;\n}\n\nvoid ob_get_stats(OrderedBatcher *ob, int *total_writes, int *barriers_issued, int *barriers_saved) {\n    int writes = 0;\n    for (int i = 0; i < ob->current_group; i++) {\n        writes += MAX_BATCH;\n    }\n    writes += ob->batch_size;\n    \n    *total_writes = writes;\n    *barriers_issued = ob->barriers_issued;\n    *barriers_saved = ob->barriers_saved;\n}"
+  },
+  "score": 0.8599999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8599999999999999,
+    "correctness_score": 0.8,
+    "performance_score": 1.0,
+    "passed": 4,
+    "total": 5,
+    "compiled": true,
+    "student_time": 4.9e-05,
+    "reference_time": 4.9e-05,
+    "time_ratio": 1.0,
+    "output": "Test 1: Initialize ordered batcher... PASS\nTest 2: Add writes without barrier... PASS\nTest 3: Barrier creates new group... PASS\nTest 4: Flush issues correct barriers... PASS\nTest 5: Barriers saved tracking... FAIL\n\nScore: 4/5\nPERF_TIME: 0.000049\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

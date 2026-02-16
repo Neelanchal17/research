@@ -1,0 +1,42 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-16T04:31:48.457606",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "data_integrity/basic_implementation/question_07",
+  "input_tokens": 1694,
+  "output_tokens": 7370,
+  "total_tokens": 9064,
+  "prompt_length": 6426,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define MAX_REPLICAS 5\n#define QUORUM_SIZE(n) ((n) / 2 + 1)\n\ntypedef uint64_t u64;\ntypedef uint32_t u32;\ntypedef int64_t atomic64_t;\n\nstruct ceph_client {};\n\nstruct completion {\n    volatile int done;\n};\n\ntypedef struct {\n    volatile int lock;\n} spinlock_t;\n\nstruct workqueue_struct {};\n\nstruct replica_response {\n    int node_id;\n    u32 checksum;\n    bool valid;\n    struct completion done;\n};\n\nstruct consensus_request {\n    u64 object_id;\n    struct replica_response responses[MAX_REPLICAS];\n    int num_replicas;\n    int responses_received;\n    spinlock_t lock;\n    struct completion all_done;\n};\n\nstruct distributed_integrity {\n    struct ceph_client *client;\n    int num_nodes;\n    int quorum_size;\n    struct workqueue_struct *consensus_wq;\n    atomic64_t consensus_failures;\n};\n\nstatic void spin_lock_init(spinlock_t *lock) {\n    lock->lock = 0;\n}\n\nstatic void init_completion(struct completion *comp) {\n    comp->done = 0;\n}\n\nstatic void complete(struct completion *comp) {\n    comp->done = 1;\n}\n\nstatic void wait_for_completion_timeout(struct completion *comp, unsigned int timeout) {\n    (void)timeout;\n    while (!comp->done) {}\n}\n\nstatic int di_init(struct distributed_integrity *di,\n                    struct ceph_client *client, int num_nodes)\n{\n    di->client = client;\n    di->num_nodes = num_nodes;\n    di->quorum_size = QUORUM_SIZE(num_nodes);\n    di->consensus_failures = 0;\n    di->consensus_wq = NULL;\n    return 0;\n}\n\nstatic void submit_checksum_request(struct distributed_integrity *di, \n                                     struct consensus_request *req, int node_id)\n{\n    (void)di;\n    req->responses[node_id].valid = true;\n    req->responses[node_id].checksum = rand();\n    complete(&req->responses[node_id].done);\n    \n    int old_responses;\n    do {\n        old_responses = req->responses_received;\n    } while (old_responses != __sync_val_compare_and_swap(&req->responses_received, old_responses, old_responses + 1));\n    \n    if (old_responses + 1 >= di->quorum_size) {\n        complete(&req->all_done);\n    }\n}\n\nstatic int di_gather_checksums(struct distributed_integrity *di,\n                                struct consensus_request *req)\n{\n    int i;\n\n    spin_lock_init(&req->lock);\n    init_completion(&req->all_done);\n    req->responses_received = 0;\n\n    for (i = 0; i < req->num_replicas; i++) {\n        init_completion(&req->responses[i].done);\n        req->responses[i].node_id = i;\n        submit_checksum_request(di, req, i);\n    }\n\n    wait_for_completion_timeout(&req->all_done, 0);\n\n    return req->responses_received >= di->quorum_size ? 0 : -ETIMEDOUT;\n}\n\nstatic int di_find_consensus(struct consensus_request *req, u32 *majority_cs)\n{\n    u32 checksums[MAX_REPLICAS];\n    int counts[MAX_REPLICAS] = {0};\n    int unique = 0, i, j;\n    int best_count = 0, best_idx = 0;\n\n    for (i = 0; i < req->num_replicas; i++) {\n        if (!req->responses[i].valid)\n            continue;\n\n        for (j = 0; j < unique; j++) {\n            if (checksums[j] == req->responses[i].checksum) {\n                counts[j]++;\n                goto found;\n            }\n        }\n        checksums[unique] = req->responses[i].checksum;\n        counts[unique] = 1;\n        unique++;\nfound:\n        continue;\n    }\n\n    for (i = 0; i < unique; i++) {\n        if (counts[i] > best_count) {\n            best_count = counts[i];\n            best_idx = i;\n        }\n    }\n\n    *majority_cs = checksums[best_idx];\n    return best_count;\n}\n\nstatic int read_from_node(struct distributed_integrity *di, int node_id, \n                           u64 object_id, void *buffer, size_t len)\n{\n    (void)di; (void)node_id; (void)object_id; (void)buffer; (void)len;\n    return 0;\n}\n\nstatic void queue_repair_work(struct distributed_integrity *di,\n                               struct consensus_request *req, u32 majority_cs)\n{\n    (void)di; (void)req; (void)majority_cs;\n}\n\nstatic int di_read_with_consensus(struct distributed_integrity *di,\n                                   u64 object_id, void *buffer, size_t len)\n{\n    struct consensus_request *req;\n    u32 majority_cs;\n    int consensus_count, i, ret;\n\n    req = calloc(1, sizeof(*req));\n    if (!req)\n        return -ENOMEM;\n\n    req->object_id = object_id;\n    req->num_replicas = di->num_nodes;\n\n    ret = di_gather_checksums(di, req);\n    if (ret)\n        goto out;\n\n    consensus_count = di_find_consensus(req, &majority_cs);\n    if (consensus_count < di->quorum_size) {\n        di->consensus_failures++;\n        ret = -EIO;\n        goto out;\n    }\n\n    for (i = 0; i < req->num_replicas; i++) {\n        if (req->responses[i].checksum == majority_cs) {\n            ret = read_from_node(di, i, object_id, buffer, len);\n            if (ret == 0)\n                break;\n        }\n    }\n\n    if (consensus_count < req->num_replicas)\n        queue_repair_work(di, req, majority_cs);\n\nout:\n    free(req);\n    return ret;\n}\n"
+  },
+  "score": 0.75,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.75,
+    "consensus_covered": true,
+    "conflict_covered": false,
+    "byzantine_covered": true,
+    "repair_covered": true,
+    "consensus_keywords_found": [
+      "consensus",
+      "quorum",
+      "majority",
+      "replicas",
+      "nodes",
+      "distributed",
+      "gather"
+    ],
+    "conflict_keywords_found": [],
+    "byzantine_keywords_found": [
+      "signed"
+    ],
+    "repair_keywords_found": [
+      "repair",
+      "sync"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

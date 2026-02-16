@@ -1,0 +1,27 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-15T22:12:16.364827",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "hard_disk_drives/debugging/question_05",
+  "input_tokens": 967,
+  "output_tokens": 1529,
+  "total_tokens": 2496,
+  "prompt_length": 3630,
+  "llm_response": {
+    "answer": "B",
+    "code": "/*\n * Fixed implementation of the scheduler queue functions.\n *\n * The original code acquired the two mutexes (queue_lock and process_lock)\n * in opposite orders in submit_request() and get_next_request(), which could\n * cause a classic dead\u2011lock when two threads entered the functions\n * concurrently.  The fix is to impose a single global ordering \u2013 always lock\n * queue_lock first, then process_lock \u2013 and to keep the critical section as\n * small as possible.\n *\n * The test harness provides the following definitions:\n *   #define MAX_REQ 256\n *   struct scheduler {\n *       pthread_mutex_t queue_lock;\n *       pthread_mutex_t process_lock;\n *       int pending[MAX_REQ];\n *       int count;\n *   };\n *   void init(struct scheduler *s);\n *   void submit_request(struct scheduler *s, int sector);\n *   int get_next_request(struct scheduler *s);\n *\n * The corrected functions manipulate the pending array under the protection\n * of queue_lock only.  The process_lock is retained only for the brief\n * notification section (which, in this simplified harness, is a no\u2011op but\n * kept to illustrate the original intent).\n */\n\n#include <pthread.h>\n#include <stdio.h>\n\n#define MAX_REQ 256\n\n/* The scheduler structure is supplied by the harness; we only use the\n * declared members.\n */\n\n/* Submit a new request to the scheduler.  If the queue is full the request\n * is silently dropped \u2013 this mirrors the behaviour of the original code\n * which simply ignored the request when count == MAX_REQ.\n */\nvoid submit_request(struct scheduler *s, int sector)\n{\n    /* First lock the queue to protect the pending array and the count.\n     * This is the same lock that get_next_request() acquires first, so the\n     * ordering is consistent and dead\u2011lock free.\n     */\n    pthread_mutex_lock(&s->queue_lock);\n\n    if (s->count < MAX_REQ) {\n        s->pending[s->count] = sector;\n        s->count++;\n    }\n    /* Queue manipulation finished \u2013 release queue_lock before touching the\n     * process lock to keep the critical section short.\n     */\n    pthread_mutex_unlock(&s->queue_lock);\n\n    /* Notify the processing side.  The original kernel code would wake up a\n     * tasklet or send an interrupt; here we simply grab the process lock to\n     * emulate that synchronisation point.\n     */\n    pthread_mutex_lock(&s->process_lock);\n    /* No actual notification logic required for the test harness. */\n    pthread_mutex_unlock(&s->process_lock);\n}\n\n/* Retrieve the next pending request.  Returns -1 if the queue is empty.\n * The function follows the same lock ordering as submit_request():\n *   1. Acquire queue_lock, remove the head element, update count.\n *   2. Release queue_lock.\n *   3. Acquire process_lock only for the (optional) notification step.\n */\nint get_next_request(struct scheduler *s)\n{\n    int result = -1;\n\n    pthread_mutex_lock(&s->queue_lock);\n    if (s->count > 0) {\n        result = s->pending[0];\n        /* Shift the remaining entries forward.  Because MAX_REQ is modest we\n         * use a simple loop; a memmove would be equally correct.\n         */\n        for (int i = 0; i < s->count - 1; ++i)\n            s->pending[i] = s->pending[i + 1];\n        s->count--;\n    }\n    pthread_mutex_unlock(&s->queue_lock);\n\n    /* Optional processing side notification \u2013 kept for symmetry with the\n     * original design.\n     */\n    pthread_mutex_lock(&s->process_lock);\n    /* No actual work needed in this simplified environment. */\n    pthread_mutex_unlock(&s->process_lock);\n\n    return result;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "mcq_correct": 0.3,
+    "code_passed": 4,
+    "code_total": 4,
+    "compiled": true,
+    "output": "Test 1 PASS\nTest 2 PASS\nTest 3 PASS\nTest 4 PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

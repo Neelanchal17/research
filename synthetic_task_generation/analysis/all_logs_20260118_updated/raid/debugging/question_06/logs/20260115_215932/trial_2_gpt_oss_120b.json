@@ -1,0 +1,22 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T22:06:14.835600",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "raid/debugging/question_06",
+  "input_tokens": 1112,
+  "output_tokens": 1730,
+  "total_tokens": 2842,
+  "prompt_length": 4132,
+  "llm_response": {
+    "answer": "D",
+    "code": "/*\n * Corrected RAID\u20111 write implementation with a simple write\u2011intent log.\n * The log guarantees that a crash after the first mirror write can be\n * detected and recovered because the original data is recorded before any\n * modification of the disks. After both mirrors are written the log entry is\n * cleared, making the operation appear atomic from the crash\u2011consistency\n * point of view.\n */\n\n#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\n#include <errno.h>\n\n/* Pre\u2011declared in the test harness */\n/*\nstruct raid1_array {\n    uint8_t disk0[NUM_BLOCKS][BLOCK_SIZE];\n    uint8_t disk1[NUM_BLOCKS][BLOCK_SIZE];\n    uint8_t write_intent_log[10][BLOCK_SIZE];\n    int log_head;          // index of the most recent entry (\u20111 if empty)\n};\n\nvoid disk_write(uint8_t *dest, const uint8_t *src, size_t size);\n*/\n\n/* Helper to get the next free log slot (circular buffer). */\nstatic int next_log_index(struct raid1_array *array)\n{\n    return (array->log_head + 1) % 10;\n}\n\n/* Store a pending\u2011write record in the intent log.\n * Layout of each log entry (BLOCK_SIZE bytes):\n *   uint32_t block_number   \u2013 the block that is being written\n *   uint8_t  data[]         \u2013 the payload (BLOCK_SIZE\u20114 bytes)\n */\nstatic void log_pending_write(struct raid1_array *array, int block, const uint8_t *data)\n{\n    int idx = next_log_index(array);\n    uint32_t *blkptr = (uint32_t *)array->write_intent_log[idx];\n    *blkptr = (uint32_t)block;\n    memcpy(array->write_intent_log[idx] + sizeof(uint32_t), data,\n           BLOCK_SIZE - sizeof(uint32_t));\n    /* Update the head so that recovery code can see the pending entry */\n    array->log_head = idx;\n}\n\n/* Clear the most recent log entry \u2013 called after the write is fully\n * committed to both mirrors.\n */\nstatic void clear_log_entry(struct raid1_array *array)\n{\n    if (array->log_head < 0)\n        return;                     /* nothing to clear */\n    /* Mark entry as empty (use 0xFFFFFFFF as an invalid block number). */\n    uint32_t *blkptr = (uint32_t *)array->write_intent_log[array->log_head];\n    *blkptr = 0xFFFFFFFFu;\n    /* Optionally zero the data area \u2013 not required for correctness. */\n    memset(array->write_intent_log[array->log_head] + sizeof(uint32_t), 0,\n           BLOCK_SIZE - sizeof(uint32_t));\n    /* Move head back \u2013 if the log becomes empty we keep log_head at -1. */\n    if (array->log_head == 0)\n        array->log_head = 9;\n    else\n        array->log_head--;\n    /* When the buffer becomes empty set to -1 for a clean state. */\n    if (array->log_head == 9 &&\n        *((uint32_t *)array->write_intent_log[9]) == 0xFFFFFFFFu) {\n        array->log_head = -1;\n    }\n}\n\nint raid1_write(struct raid1_array *array, int block, const uint8_t *data)\n{\n    if (!array || !data)\n        return -EINVAL;\n    if (block < 0 || block >= NUM_BLOCKS)\n        return -EINVAL;\n\n    /* 1. Log the intent before touching any disk data. */\n    log_pending_write(array, block, data);\n\n    /* 2. Write to the first mirror. */\n    disk_write(array->disk0[block], (uint8_t *)data, BLOCK_SIZE);\n\n    /* 3. Write to the second mirror. */\n    disk_write(array->disk1[block], (uint8_t *)data, BLOCK_SIZE);\n\n    /* 4. The operation is now fully committed \u2013 clear the intent log. */\n    clear_log_entry(array);\n\n    return 0;\n}\n"
+  },
+  "score": 0.5249999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5249999999999999
+  },
+  "error": null,
+  "error_traceback": null
+}

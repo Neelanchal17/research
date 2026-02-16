@@ -1,0 +1,180 @@
+# Debugging Question 12: Quota Management Implementation Issue
+
+## Background
+The ext2 filesystem stores backup copies of the superblock in each block group for recovery purposes. Quota management tracks disk usage per user and enforces limits. Proper quota tracking requires updating usage counts when allocating and freeing resources.
+
+## Linux Source Files to Reference
+- `fs/ext2/super.c` - ext2_fill_super(), superblock loading
+- `fs/ext2/balloc.c` - ext2_bg_has_super(), backup superblock locations
+- `include/linux/ext2_fs.h` - EXT2_BLOCKS_PER_GROUP, superblock layout
+- `fs/ext4/super.c` - ext4_group_desc_csum()
+
+## Context
+The filesystem reports cylinder group 0 is full, but fsck shows it has free blocks. Allocation requests fail unnecessarily.
+
+
+## Buggy Code
+
+The following code contains a bug:
+
+```c
+ 1  #include <stdio.h>
+ 2  #include <stdint.h>
+ 3  #include <string.h>
+ 4
+ 5  struct quota {
+ 6      uint64_t uid;
+ 7      uint64_t bytes_used;
+ 8      uint64_t bytes_limit;
+ 9      uint32_t inodes_used;
+10      uint32_t inodes_limit;
+11  };
+12
+13  struct quota_manager {
+14      struct quota *quotas;
+15      int count;
+16      int capacity;
+17  };
+18
+19  struct quota* quota_get(struct quota_manager *mgr, uint64_t uid) {
+20      for (int i = 0; i < mgr->count; i++) {
+21          if (mgr->quotas[i].uid == uid) {
+22              return &mgr->quotas[i];
+23          }
+24      }
+25      return NULL;
+26  }
+27
+28  int quota_set(struct quota_manager *mgr, uint64_t uid, uint64_t bytes_limit, uint32_t inodes_limit) {
+29      struct quota *q = quota_get(mgr, uid);
+30      if (!q) {
+31          if (mgr->count >= mgr->capacity) return -1;
+32          q = &mgr->quotas[mgr->count++];
+33          q->uid = uid;
+34          q->bytes_used = 0;
+35          q->inodes_used = 0;
+36      }
+37      q->bytes_limit = bytes_limit;
+38      q->inodes_limit = inodes_limit;
+39      return 0;
+40  }
+41
+42  int quota_check(struct quota_manager *mgr, uint64_t uid, uint64_t bytes, uint32_t inodes) {
+43      struct quota *q = quota_get(mgr, uid);
+44      if (!q) return 0;
+45      if (q->bytes_used + bytes > q->bytes_limit) return -1;
+46      if (q->inodes_used + inodes > q->inodes_limit) return -1;
+47      return 0;
+48  }
+49
+50  int quota_charge(struct quota_manager *mgr, uint64_t uid, uint64_t bytes, uint32_t inodes) {
+51      struct quota *q = quota_get(mgr, uid);
+52      if (!q) return -1;
+53      q->bytes_used += bytes;
+54      q->inodes_used += inodes;
+55      return 0;
+56  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Reserved block calculation wrong at line 19
+B) No quota_uncharge function at lines 50-56 - charge increments usage but there's no corresponding function to decrement on free
+C) Cylinder group descriptor cache stale at line 28
+D) Block bitmap endianness at line 42
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+## Required API
+
+The following types and structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined types and structs (DO NOT REDEFINE):**
+
+```c
+/* Standard includes already provided */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+/* Kernel-style type aliases */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+/* Structs */
+struct quota {
+    uint64_t uid;
+    uint64_t bytes_used;
+    uint64_t bytes_limit;
+    uint32_t inodes_used;
+    uint32_t inodes_limit;
+};
+
+struct quota_manager {
+    struct quota *quotas;
+    int count;
+    int capacity;
+};
+
+/**
+ * Charge quota usage by incrementing bytes and inodes used.
+ * @param mgr Pointer to the quota manager structure. Must not be NULL.
+ * @param uid User ID to charge.
+ * @param bytes Number of bytes to charge.
+ * @param inodes Number of inodes to charge.
+ * @return 0 on success, -1 if user quota not found.
+ */
+int quota_charge(struct quota_manager *mgr, uint64_t uid, uint64_t bytes, uint32_t inodes);
+
+/**
+ * Set or update quota limits for a user.
+ * @param mgr Pointer to the quota manager structure. Must not be NULL.
+ * @param uid User ID to set quota for.
+ * @param bytes_limit Maximum bytes allowed for the user.
+ * @param inodes_limit Maximum inodes allowed for the user.
+ * @return 0 on success, -1 if quota table is full.
+ */
+int quota_set(struct quota_manager *mgr, uint64_t uid, uint64_t bytes_limit, uint32_t inodes_limit);
+
+/**
+ * Check if a proposed allocation would exceed quota limits.
+ * @param mgr Pointer to the quota manager structure. Must not be NULL.
+ * @param uid User ID to check.
+ * @param bytes Number of bytes to check.
+ * @param inodes Number of inodes to check.
+ * @return 0 if usage is within limits, -1 if would exceed quota.
+ */
+int quota_check(struct quota_manager *mgr, uint64_t uid, uint64_t bytes, uint32_t inodes);
+
+/**
+ * Get the quota structure for a specified user.
+ * @param mgr Pointer to the quota manager structure. Must not be NULL.
+ * @param uid User ID to look up.
+ * @return Pointer to quota structure for user, NULL if user not found.
+ */
+struct quota* quota_get(struct quota_manager *mgr, uint64_t uid);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

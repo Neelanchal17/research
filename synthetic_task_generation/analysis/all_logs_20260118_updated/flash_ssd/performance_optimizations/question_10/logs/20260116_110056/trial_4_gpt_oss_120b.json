@@ -1,0 +1,25 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-16T11:32:14.822921",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "flash_ssd/performance_optimizations/question_10",
+  "input_tokens": 733,
+  "output_tokens": 2402,
+  "total_tokens": 3135,
+  "prompt_length": 2966,
+  "llm_response": {
+    "code": "#include <stdlib.h>\n#include <stdint.h>\n#include <string.h>\n\n/* Assume the struct CompressedMap is defined elsewhere as described */\n\nstatic inline int64_t *alloc_int64_array(size_t n)\n{\n    return (int64_t *)malloc(n * sizeof(int64_t));\n}\n\nstatic inline int *alloc_int_array(size_t n)\n{\n    return (int *)malloc(n * sizeof(int));\n}\n\nvoid cmap_destroy(CompressedMap *cm)\n{\n    if (!cm)\n        return;\n    if (cm->block_map) {\n        free(cm->block_map);\n        cm->block_map = NULL;\n    }\n    if (cm->exception_map) {\n        free(cm->exception_map);\n        cm->exception_map = NULL;\n    }\n    if (cm->exception_lba) {\n        free(cm->exception_lba);\n        cm->exception_lba = NULL;\n    }\n    cm->num_logical_pages = 0;\n    cm->pages_per_block = 0;\n    cm->exception_count = 0;\n    cm->max_exceptions = 0;\n}\n\nint cmap_get_compression_ratio(CompressedMap *cm)\n{\n    if (!cm || cm->num_logical_pages <= 0)\n        return 0;\n\n    size_t num_blocks = (cm->num_logical_pages + cm->pages_per_block - 1) / cm->pages_per_block;\n    size_t original_bytes = (size_t)cm->num_logical_pages * sizeof(int64_t);\n    size_t compressed_bytes = num_blocks * sizeof(int64_t) +\n                              cm->exception_count * (sizeof(int) + sizeof(int64_t));\n    if (compressed_bytes == 0)\n        return 0;\n    /* Multiply first to retain precision */\n    return (int)((original_bytes * 100) / compressed_bytes);\n}\n\nvoid cmap_init(CompressedMap *cm, int n, int n2)\n{\n    int i;\n    size_t num_blocks;\n\n    if (!cm)\n        return;\n\n    cm->num_logical_pages = n;\n    cm->pages_per_block = n2;\n    num_blocks = (n + n2 - 1) / n2;\n\n    cm->block_map = alloc_int64_array(num_blocks);\n    for (i = 0; i < (int)num_blocks; i++)\n        cm->block_map[i] = i;               /* identity mapping */\n\n    cm->exception_count = 0;\n    cm->max_exceptions = 16;                /* initial capacity */\n    cm->exception_map = alloc_int64_array(cm->max_exceptions);\n    cm->exception_lba = alloc_int_array(cm->max_exceptions);\n}\n\nvoid cmap_insert(CompressedMap *cm, int i, int i2)\n{\n    int idx;\n    if (!cm)\n        return;\n    if (i < 0 || i >= cm->num_logical_pages)\n        return;\n\n    /* Check if already present */\n    for (idx = 0; idx < cm->exception_count; idx++) {\n        if (cm->exception_lba[idx] == i) {\n            cm->exception_map[idx] = (int64_t)i2;\n            return;\n        }\n    }\n\n    /* Need space for new entry */\n    if (cm->exception_count == cm->max_exceptions) {\n        int new_max = cm->max_exceptions * 2;\n        int64_t *new_map = (int64_t *)realloc(cm->exception_map, new_max * sizeof(int64_t));\n        int *new_lba = (int *)realloc(cm->exception_lba, new_max * sizeof(int));\n        if (!new_map || !new_lba) {\n            /* allocation failed, keep old arrays */\n            return;\n        }\n        cm->exception_map = new_map;\n        cm->exception_lba = new_lba;\n        cm->max_exceptions = new_max;\n    }\n\n    cm->exception_lba[cm->exception_count] = i;\n    cm->exception_map[cm->exception_count] = (int64_t)i2;\n    cm->exception_count++;\n}\n\nint cmap_lookup(CompressedMap *cm, int n)\n{\n    int idx;\n    int64_t phys_page;\n    if (!cm)\n        return -1;\n    if (n < 0 || n >= cm->num_logical_pages)\n        return -1;\n\n    for (idx = 0; idx < cm->exception_count; idx++) {\n        if (cm->exception_lba[idx] == n)\n            return (int)cm->exception_map[idx];\n    }\n\n    int block = n / cm->pages_per_block;\n    int offset = n % cm->pages_per_block;\n    phys_page = cm->block_map[block] * cm->pages_per_block + offset;\n    return (int)phys_page;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 3,
+    "total": 3,
+    "compiled": true,
+    "output": "Test 1 (lookup sequential): PASS\nTest 2 (exception handling): PASS\nTest 3 (compression >= 2x): PASS (67.00x)\nScore: 3/3\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

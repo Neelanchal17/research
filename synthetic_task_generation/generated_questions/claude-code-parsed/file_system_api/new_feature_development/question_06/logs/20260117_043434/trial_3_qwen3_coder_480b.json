@@ -1,0 +1,46 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T05:39:44.867469",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260117_043434",
+  "question_path": "file_system_api/new_feature_development/question_06",
+  "input_tokens": 1672,
+  "output_tokens": 2093,
+  "total_tokens": 3765,
+  "prompt_length": 6409,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <time.h>\n#include <errno.h>\n\n#define EDQUOT 122\n\n/* Helper function to find or create a quota entry */\nstatic quota_entry_t* quota_find_or_create(quota_system_t *qs, s32 type, s32 id) {\n    int i;\n    quota_entry_t *entry = NULL;\n    \n    /* First, try to find an existing entry */\n    for (i = 0; i < qs->count; i++) {\n        if (qs->quotas[i].in_use && qs->quotas[i].type == type && qs->quotas[i].id == id) {\n            return &qs->quotas[i];\n        }\n    }\n    \n    /* If not found, try to create a new one */\n    if (qs->count < MAX_QUOTAS) {\n        entry = &qs->quotas[qs->count];\n        qs->count++;\n        entry->type = type;\n        entry->id = id;\n        entry->block_soft = 0;\n        entry->block_hard = 0;\n        entry->inode_soft = 0;\n        entry->inode_hard = 0;\n        entry->blocks_used = 0;\n        entry->inodes_used = 0;\n        entry->block_grace = 0;\n        entry->inode_grace = 0;\n        entry->in_use = true;\n        return entry;\n    }\n    \n    /* If we can't find or create, return NULL */\n    return NULL;\n}\n\n/* Helper function to find an existing quota entry */\nstatic quota_entry_t* quota_find(quota_system_t *qs, s32 type, s32 id) {\n    int i;\n    for (i = 0; i < qs->count; i++) {\n        if (qs->quotas[i].in_use && qs->quotas[i].type == type && qs->quotas[i].id == id) {\n            return &qs->quotas[i];\n        }\n    }\n    return NULL;\n}\n\nvoid quota_init(quota_system_t *qs, time_t grace_period) {\n    memset(qs, 0, sizeof(quota_system_t));\n    qs->grace_period = grace_period;\n}\n\nint quota_set_limits(quota_system_t *qs, s32 type, s32 id, u64 block_soft, u64 block_hard, u64 inode_soft, u64 inode_hard) {\n    quota_entry_t *entry;\n    \n    if (!qs) return -EINVAL;\n    if (type != QUOTA_USER && type != QUOTA_GROUP) return -EINVAL;\n    \n    entry = quota_find_or_create(qs, type, id);\n    if (!entry) return -ENOMEM; /* Assuming we ran out of quota slots */\n    \n    entry->block_soft = block_soft;\n    entry->block_hard = block_hard;\n    entry->inode_soft = inode_soft;\n    entry->inode_hard = inode_hard;\n    \n    return 0;\n}\n\nint quota_check_alloc(quota_system_t *qs, s32 type, s32 id, u64 blocks, u64 inodes) {\n    quota_entry_t *entry;\n    time_t now;\n    \n    if (!qs) return -EINVAL;\n    if (type != QUOTA_USER && type != QUOTA_GROUP) return -EINVAL;\n    \n    entry = quota_find(qs, type, id);\n    if (!entry) {\n        /* If no quota is set, allow allocation */\n        return 0;\n    }\n    \n    now = time(NULL);\n    \n    /* Check block limits */\n    if (entry->block_hard > 0) {\n        /* If over hard limit already, deny */\n        if (entry->blocks_used >= entry->block_hard) {\n            return -EDQUOT;\n        }\n        /* If this allocation would exceed hard limit, deny */\n        if (entry->blocks_used + blocks > entry->block_hard) {\n            return -EDQUOT;\n        }\n    }\n    \n    /* Check inode limits */\n    if (entry->inode_hard > 0) {\n        /* If over hard limit already, deny */\n        if (entry->inodes_used >= entry->inode_hard) {\n            return -EDQUOT;\n        }\n        /* If this allocation would exceed hard limit, deny */\n        if (entry->inodes_used + inodes > entry->inode_hard) {\n            return -EDQUOT;\n        }\n    }\n    \n    /* Check soft limits with grace period */\n    if (entry->block_soft > 0) {\n        /* If over soft limit */\n        if (entry->blocks_used >= entry->block_soft) {\n            /* If grace period has expired or not set */\n            if (entry->block_grace == 0) {\n                /* Start grace period */\n                entry->block_grace = now + qs->grace_period;\n            } else if (now >= entry->block_grace) {\n                /* Grace period expired, treat as hard limit */\n                if (entry->block_hard == 0 || entry->blocks_used + blocks > entry->block_hard) {\n                    return -EDQUOT;\n                }\n            }\n        }\n    }\n    \n    if (entry->inode_soft > 0) {\n        /* If over soft limit */\n        if (entry->inodes_used >= entry->inode_soft) {\n            /* If grace period has expired or not set */\n            if (entry->inode_grace == 0) {\n                /* Start grace period */\n                entry->inode_grace = now + qs->grace_period;\n            } else if (now >= entry->inode_grace) {\n                /* Grace period expired, treat as hard limit */\n                if (entry->inode_hard == 0 || entry->inodes_used + inodes > entry->inode_hard) {\n                    return -EDQUOT;\n                }\n            }\n        }\n    }\n    \n    return 0;\n}\n\nvoid quota_record_alloc(quota_system_t *qs, s32 type, s32 id, u64 blocks, u64 inodes) {\n    quota_entry_t *entry;\n    \n    if (!qs) return;\n    if (type != QUOTA_USER && type != QUOTA_GROUP) return;\n    \n    entry = quota_find_or_create(qs, type, id);\n    if (!entry) return; /* Silently fail if we can't create */\n    \n    entry->blocks_used += blocks;\n    entry->inodes_used += inodes;\n}\n\nvoid quota_record_free(quota_system_t *qs, s32 type, s32 id, u64 blocks, u64 inodes) {\n    quota_entry_t *entry;\n    \n    if (!qs) return;\n    if (type != QUOTA_USER && type != QUOTA_GROUP) return;\n    \n    entry = quota_find(qs, type, id);\n    if (!entry) return; /* Nothing to free */\n    \n    if (entry->blocks_used >= blocks)\n        entry->blocks_used -= blocks;\n    else\n        entry->blocks_used = 0;\n        \n    if (entry->inodes_used >= inodes)\n        entry->inodes_used -= inodes;\n    else\n        entry->inodes_used = 0;\n}\n\nbool quota_over_soft(quota_system_t *qs, s32 type, s32 id) {\n    quota_entry_t *entry;\n    \n    if (!qs) return false;\n    if (type != QUOTA_USER && type != QUOTA_GROUP) return false;\n    \n    entry = quota_find(qs, type, id);\n    if (!entry) return false; /* No quota means not over limit */\n    \n    if (entry->block_soft > 0 && entry->blocks_used > entry->block_soft) {\n        return true;\n    }\n    \n    if (entry->inode_soft > 0 && entry->inodes_used > entry->inode_soft) {\n        return true;\n    }\n    \n    return false;\n}\n\nvoid quota_get_usage(quota_system_t *qs, s32 type, s32 id, u64 *blocks, u64 *inodes) {\n    quota_entry_t *entry;\n    \n    if (!qs || !blocks || !inodes) return;\n    if (type != QUOTA_USER && type != QUOTA_GROUP) return;\n    \n    *blocks = 0;\n    *inodes = 0;\n    \n    entry = quota_find(qs, type, id);\n    if (entry) {\n        *blocks = entry->blocks_used;\n        *inodes = entry->inodes_used;\n    }\n}"
+  },
+  "score": 0.5333333333333333,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5333333333333333,
+    "compiled": true,
+    "tests_passed": 4,
+    "tests_total": 12,
+    "passed_tests": [
+      "set quotas",
+      "hard limit",
+      "stress 500 ops",
+      "user+group check"
+    ],
+    "failed_tests": [
+      "within limits",
+      "usage tracking",
+      "soft limit",
+      "free space",
+      "group quota",
+      "tracking accuracy",
+      "soft limit state",
+      "hard boundary"
+    ],
+    "correctness_score": 0.3333333333333333,
+    "performance_score": 1.0,
+    "student_time": 0.002421,
+    "reference_time": 0.006081,
+    "performance_ratio": 0.39812530833744453,
+    "output": "Test 1 (set quotas): PASS\nTest 2 (within limits): FAIL\nTest 3 (usage tracking): FAIL\nTest 4 (hard limit): PASS\nTest 5 (soft limit): FAIL\nTest 6 (free space): FAIL (blocks=0)\nTest 7 (group quota): FAIL\nTest 8 (stress 500 ops): PASS\nTest 9 (tracking accuracy): FAIL (blocks=0, inodes=0)\nTest 10 (soft limit state): FAIL\nTest 11 (hard boundary): FAIL\nTest 12 (user+group check): PASS\nScore: 4/12\nPERF_TIME: 0.002421\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

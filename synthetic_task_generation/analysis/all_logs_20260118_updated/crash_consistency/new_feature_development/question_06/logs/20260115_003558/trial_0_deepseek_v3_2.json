@@ -1,0 +1,25 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T02:35:41.282116",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_003558",
+  "question_path": "crash_consistency/new_feature_development/question_06",
+  "input_tokens": 772,
+  "output_tokens": 4270,
+  "total_tokens": 5042,
+  "prompt_length": 3206,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\nstatic int find_node_index(SoftUpdates *su, int block_id) {\n    for (int i = 0; i < su->node_count; i++) {\n        if (su->nodes[i].block_id == block_id) {\n            return i;\n        }\n    }\n    return -1;\n}\n\nstatic bool has_dependency(DependencyNode *node, int dep_id) {\n    for (int i = 0; i < node->dep_count; i++) {\n        if (node->depends_on[i] == dep_id) {\n            return true;\n        }\n    }\n    return false;\n}\n\nstatic bool dfs_cycle_check(SoftUpdates *su, int idx, bool *visited, bool *stack) {\n    if (!visited[idx]) {\n        visited[idx] = true;\n        stack[idx] = true;\n        \n        DependencyNode *node = &su->nodes[idx];\n        for (int i = 0; i < node->dep_count; i++) {\n            int dep_id = node->depends_on[i];\n            int dep_idx = find_node_index(su, dep_id);\n            if (dep_idx < 0) continue;\n            if (!visited[dep_idx] && dfs_cycle_check(su, dep_idx, visited, stack))\n                return true;\n            else if (stack[dep_idx])\n                return true;\n        }\n    }\n    stack[idx] = false;\n    return false;\n}\n\nvoid su_init(SoftUpdates *su) {\n    memset(su, 0, sizeof(SoftUpdates));\n}\n\nint su_add_block(SoftUpdates *su, int n) {\n    if (su->node_count >= MAX_BLOCKS) {\n        errno = ERANGE;\n        return -1;\n    }\n    if (find_node_index(su, n) != -1) {\n        errno = EEXIST;\n        return -1;\n    }\n    \n    DependencyNode *node = &su->nodes[su->node_count];\n    node->block_id = n;\n    node->dep_count = 0;\n    node->written = false;\n    node->safe_to_write = true;\n    su->node_count++;\n    return 0;\n}\n\nbool su_add_dependency(SoftUpdates *su, int n, int n2) {\n    if (n == n2) {\n        errno = EINVAL;\n        return false;\n    }\n    \n    int src_idx = find_node_index(su, n);\n    int dst_idx = find_node_index(su, n2);\n    if (src_idx < 0 || dst_idx < 0) {\n        errno = ENOENT;\n        return false;\n    }\n    \n    DependencyNode *src = &su->nodes[src_idx];\n    if (src->dep_count >= 8) {\n        errno = ENOSPC;\n        return false;\n    }\n    \n    if (has_dependency(src, n2)) {\n        return true;\n    }\n    \n    src->depends_on[src->dep_count++] = n2;\n    src->safe_to_write = false;\n    \n    su->has_cycle = su_check_cycle(su);\n    return !su->has_cycle;\n}\n\nbool su_check_cycle(SoftUpdates *su) {\n    bool visited[MAX_BLOCKS] = {false};\n    bool stack[MAX_BLOCKS] = {false};\n    \n    for (int i = 0; i < su->node_count; i++) {\n        if (dfs_cycle_check(su, i, visited, stack)) {\n            return true;\n        }\n    }\n    return false;\n}\n\nint su_get_ready_blocks(SoftUpdates *su, int *ready, int n2) {\n    int count = 0;\n    for (int i = 0; i < su->node_count && count < n2; i++) {\n        DependencyNode *node = &su->nodes[i];\n        if (!node->written && node->safe_to_write) {\n            ready[count++] = node->block_id;\n        }\n    }\n    return count;\n}\n\nbool su_mark_written(SoftUpdates *su, int n) {\n    int idx = find_node_index(su, n);\n    if (idx < 0) {\n        errno = ENOENT;\n        return false;\n    }\n    \n    DependencyNode *node = &su->nodes[idx];\n    if (node->written) {\n        return true;\n    }\n    \n    if (node->safe_to_write) {\n        su->writes_ordered++;\n    } else {\n        su->writes_reordered++;\n    }\n    \n    node->written = true;\n    \n    for (int i = 0; i < su->node_count; i++) {\n        DependencyNode *other = &su->nodes[i];\n        if (other->written) continue;\n        \n        bool all_deps_written = true;\n        for (int j = 0; j < other->dep_count; j++) {\n            int dep_idx = find_node_index(su, other->depends_on[j]);\n            if (dep_idx >= 0 && !su->nodes[dep_idx].written) {\n                all_deps_written = false;\n                break;\n            }\n        }\n        if (all_deps_written) {\n            other->safe_to_write = true;\n        }\n    }\n    \n    return true;\n}\n\nvoid su_get_stats(SoftUpdates *su, int *ordered, int *reordered) {\n    if (ordered) *ordered = su->writes_ordered;\n    if (reordered) *reordered = su->writes_reordered;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 6,
+    "total": 6,
+    "compiled": true,
+    "output": "Test 1: Initialize soft updates... PASS\nTest 2: Add blocks and dependencies... PASS\nTest 3: Detect cycle... PASS\nTest 4: Get ready blocks... PASS\nTest 5: Mark written unlocks dependents... PASS\nTest 6: Stats tracking... PASS\n\nScore: 6/6\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

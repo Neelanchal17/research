@@ -1,0 +1,27 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-15T23:00:45.769909",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "fast_file_system/debugging/question_05",
+  "input_tokens": 1028,
+  "output_tokens": 1687,
+  "total_tokens": 2715,
+  "prompt_length": 3739,
+  "llm_response": {
+    "answer": "The bug is caused by the superblock\u2019s total free\u2011inode counter not being updated when an inode is allocated. In `ext2_alloc_inode` the per\u2011group summary is decremented, but the global count `s_free_inodes_count` is never changed (the line at 18 is missing). This leaves the per\u2011group and superblock counts out of sync, so `ext2_count_free_inodes()` returns an incorrect value and fsck repeatedly reports summary mismatches.",
+    "code": "/*\n * Simple buffer\u2011cache implementation using the clock (second\u2011chance) algorithm.\n * The cache holds CACHE_SIZE entries. Each entry tracks a block number, a\n * validity flag, a dirty flag and a reference count.\n *\n * The test harness provides the following structs and constants:\n *   struct buffer_cache_entry { uint64_t block_num; char data[64]; bool valid;\n *                               bool dirty; int ref_count; };\n *   struct buffer_cache { struct buffer_cache_entry entries[CACHE_SIZE];\n *                         int clock_hand; };\n *\n * get():  - Return a pointer to a cached entry for the requested block.\n *          If the block is already present, bump its ref_count and return it.\n *          If not present, find a free or evictable entry using the clock\n *          hand, optionally write it back if dirty, then initialise it for the\n *          new block and return it.\n *\n * release(): - Decrement the entry\u2019s ref_count. If the count drops to zero and\n *               the entry is dirty, simulate writing it back (clear the dirty\n *               flag). The entry remains in the cache for future reuse.\n */\n\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n/* Forward declaration of helper \u2013 in a real kernel this would write the\n * buffer to disk. Here we simply clear the dirty flag. */\nstatic void write_back_if_needed(struct buffer_cache_entry *e)\n{\n    if (e && e->dirty) {\n        /* Simulated write\u2011back: clear dirty flag.\n         * In a real implementation we would issue a block write here.\n         */\n        e->dirty = false;\n    }\n}\n\nstruct buffer_cache_entry* buffer_cache_get(struct buffer_cache *cache, uint64_t block_num)\n{\n    int i;\n    struct buffer_cache_entry *entry = NULL;\n\n    /* 1. Look for an existing cached entry for this block. */\n    for (i = 0; i < CACHE_SIZE; ++i) {\n        if (cache->entries[i].valid && cache->entries[i].block_num == block_num) {\n            cache->entries[i].ref_count++;\n            return &cache->entries[i];\n        }\n    }\n\n    /* 2. Not found \u2013 need to allocate a slot.\n     * First try to find an invalid (free) slot.\n     */\n    for (i = 0; i < CACHE_SIZE; ++i) {\n        if (!cache->entries[i].valid) {\n            entry = &cache->entries[i];\n            break;\n        }\n    }\n\n    /* 3. If no free slot, use the clock (second\u2011chance) algorithm to evict. */\n    if (!entry) {\n        int scans = 0; /* safeguard against infinite loop */\n        while (scans < CACHE_SIZE * 2) { /* at most two full passes */\n            struct buffer_cache_entry *e = &cache->entries[cache->clock_hand];\n            if (e->ref_count == 0) {\n                /* Candidate for eviction */\n                write_back_if_needed(e);\n                entry = e;\n                break;\n            }\n            /* Give a second chance \u2013 move clock hand forward */\n            cache->clock_hand = (cache->clock_hand + 1) % CACHE_SIZE;\n            scans++;\n        }\n    }\n\n    if (!entry) {\n        /* All entries are in use (ref_count > 0); cannot satisfy request. */\n        return NULL;\n    }\n\n    /* 4. Initialise the chosen entry for the requested block. */\n    entry->block_num = block_num;\n    entry->valid = true;\n    entry->dirty = false;\n    entry->ref_count = 1;\n    /* The cache's clock hand should point to the next position for the next\n     * eviction attempt. */\n    cache->clock_hand = (cache->clock_hand + 1) % CACHE_SIZE;\n    return entry;\n}\n\nvoid buffer_cache_release(struct buffer_cache *cache, struct buffer_cache_entry *entry)\n{\n    if (!entry)\n        return;\n\n    if (entry->ref_count > 0)\n        entry->ref_count--;\n\n    if (entry->ref_count == 0 && entry->dirty) {\n        /* Write back the data before the entry becomes reusable. */\n        write_back_if_needed(entry);\n    }\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "mcq_correct": false,
+    "code_compiled": true,
+    "tests_passed": 4,
+    "tests_total": 4,
+    "output": "Test 1 (get): PASS\nTest 2 (same entry): PASS\nTest 3 (diff entry): PASS\nTest 4 (release): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

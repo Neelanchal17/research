@@ -1,0 +1,21 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-16T01:22:21.531999",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_011939",
+  "question_path": "raid/new_feature_development/question_06",
+  "input_tokens": 930,
+  "output_tokens": 1709,
+  "total_tokens": 2639,
+  "prompt_length": 3840,
+  "llm_response": {
+    "code": "/*\n * Simple priority scheduler with aging for RAID I/O requests.\n * All structs are provided by the test harness.\n */\n\n#include <stddef.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define AGING_THRESHOLD 5   /* Age after which a request is promoted one level */\n\nvoid sched_init(PriorityScheduler *sched)\n{\n    if (!sched)\n        return;\n    sched->queue_size = 0;\n    sched->next_id = 0;\n    sched->completed_count = 0;\n    sched->total_submitted = 0;\n    /* Clear the queue for safety */\n    memset(sched->queue, 0, sizeof(sched->queue));\n}\n\nint sched_submit(PriorityScheduler *sched, IOType type, int stripe, int disk,\n                 IOPriority prio, uint8_t *data)\n{\n    if (!sched || !data)\n        return -EINVAL;\n    if (sched->queue_size >= MAX_REQUESTS)\n        return -ENOSPC;   /* queue full */\n\n    IORequest *req = &sched->queue[sched->queue_size];\n    req->id = sched->next_id++;\n    req->type = type;\n    req->stripe = stripe;\n    req->disk = disk;\n    req->priority = prio;\n    req->age = 0;\n    req->completed = false;\n    memcpy(req->data, data, BLOCK_SIZE);\n\n    sched->queue_size++;\n    sched->total_submitted++;\n    return req->id;\n}\n\n/* Helper: compute effective priority considering aging.\n * Lower numeric value means higher actual priority.\n * If a request has aged beyond AGING_THRESHOLD it is promoted one tier\n * (unless it is already at the highest tier).\n */\nstatic int effective_priority(const IORequest *req)\n{\n    int eff = (int)req->priority;\n    if (req->age >= AGING_THRESHOLD && eff > PRIO_CRITICAL)\n        eff--;\n    return eff;\n}\n\nIORequest* sched_next(PriorityScheduler *sched)\n{\n    if (!sched || sched->queue_size == 0)\n        return NULL;\n\n    int best_idx = -1;\n    int best_eff_prio = INT_MAX;\n    int best_id = INT_MAX;\n\n    for (int i = 0; i < sched->queue_size; ++i) {\n        IORequest *req = &sched->queue[i];\n        if (req->completed)\n            continue;\n        int eff = effective_priority(req);\n        if (eff < best_eff_prio ||\n            (eff == best_eff_prio && req->id < best_id)) {\n            best_eff_prio = eff;\n            best_id = req->id;\n            best_idx = i;\n        }\n    }\n\n    if (best_idx == -1)\n        return NULL;\n    return &sched->queue[best_idx];\n}\n\nint sched_complete(PriorityScheduler *sched, int request_id)\n{\n    if (!sched)\n        return -EINVAL;\n\n    for (int i = 0; i < sched->queue_size; ++i) {\n        IORequest *req = &sched->queue[i];\n        if (req->id == request_id) {\n            if (req->completed)\n                return -EALREADY;\n            req->completed = true;\n            /* Remove the request from the active queue */\n            for (int j = i; j < sched->queue_size - 1; ++j) {\n                sched->queue[j] = sched->queue[j + 1];\n            }\n            sched->queue_size--;\n            sched->completed_count++;\n            return 0;\n        }\n    }\n    return -ENOENT;   /* not found */\n}\n\nvoid sched_age_requests(PriorityScheduler *sched)\n{\n    if (!sched)\n        return;\n    for (int i = 0; i < sched->queue_size; ++i) {\n        IORequest *req = &sched->queue[i];\n        if (!req->completed)\n            req->age++;\n    }\n}\n\nint sched_queue_depth(PriorityScheduler *sched, IOPriority prio)\n{\n    if (!sched)\n        return -EINVAL;\n    int count = 0;\n    for (int i = 0; i < sched->queue_size; ++i) {\n        IORequest *req = &sched->queue[i];\n        if (!req->completed && req->priority == prio)\n            count++;\n    }\n    return count;\n}\n"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0
+  },
+  "error": null,
+  "error_traceback": null
+}

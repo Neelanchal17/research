@@ -1,0 +1,42 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-15T21:28:35.402580",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_212347",
+  "question_path": "data_integrity/performance_optimizations/question_10",
+  "input_tokens": 1026,
+  "output_tokens": 1237,
+  "total_tokens": 2263,
+  "prompt_length": 3754,
+  "llm_response": {
+    "code": "/*\n * Copy + checksum fusion implementation.\n * This file provides two helper functions used by dm\u2011integrity to\n * copy data from a source buffer to a destination buffer while\n * simultaneously calculating a simple XOR\u2011based checksum.\n *\n * The implementation follows the contract described in the problem\n * statement and uses only standard C headers.  It deliberately avoids\n * any kernel\u2011specific headers to satisfy the test harness requirements.\n */\n\n#include <stddef.h>   /* for size_t */\n#include <stdint.h>   /* for uint32_t, uint8_t */\n\n/* The test harness defines this struct; we only use it here. */\n/*\nstruct copy_checksum_result {\n    void *dst;\n    uint32_t checksum;\n};\n*/\n\n/*\n * copy_with_checksum - Copy data and compute an XOR checksum in a single pass.\n * @dst: Destination buffer (must be writable and at least @len bytes).\n * @src: Source buffer (read\u2011only, at least @len bytes).\n * @len: Length of the region to copy, in bytes.\n *\n * Returns a populated copy_checksum_result containing the destination pointer\n * and the computed checksum.\n */\nstatic struct copy_checksum_result copy_with_checksum(void *dst,\n                                                       const void *src,\n                                                       size_t len)\n{\n    struct copy_checksum_result result;\n    const uint8_t *src8 = (const uint8_t *)src;\n    uint8_t *dst8 = (uint8_t *)dst;\n    uint32_t checksum = 0;\n    size_t i = 0;\n\n    /* Process whole 32\u2011bit words first for speed. */\n    for (; i + 4 <= len; i += 4) {\n        /* Copy the word */\n        uint32_t val = *(const uint32_t *)(src8 + i);\n        *(uint32_t *)(dst8 + i) = val;\n        checksum ^= val;\n    }\n\n    /* Handle any remaining tail bytes one by one. */\n    for (; i < len; ++i) {\n        uint8_t val = src8[i];\n        dst8[i] = val;\n        checksum ^= (uint32_t)val;\n    }\n\n    result.dst = dst;\n    result.checksum = checksum;\n    return result;\n}\n\n/*\n * copy_checksum_prefetch - Optimised copy + checksum with software prefetch.\n * @dst: Destination buffer.\n * @src: Source buffer.\n * @len: Length in bytes.\n * @checksum: Pointer where the computed checksum will be stored.\n *\n * This version issues a prefetch for the source data ahead of the current\n * iteration to keep the data hot in the CPU caches.  The prefetch distance is\n * chosen to be four cache\u2011lines (256\u202fbytes) which works well on typical x86\n * processors.\n */\nstatic void copy_checksum_prefetch(void *dst, const void *src,\n                                    size_t len, uint32_t *checksum)\n{\n    const uint8_t *src8 = (const uint8_t *)src;\n    uint8_t *dst8 = (uint8_t *)dst;\n    uint32_t cs = 0;\n    size_t i = 0;\n    const size_t prefetch_dist = 256;   /* bytes */\n\n    for (; i + 4 <= len; i += 4) {\n        /* Prefetch ahead by prefetch_dist bytes, aligned to cache line. */\n        if ((i & 0xFF) == 0) {  /* every 256\u202fbytes */\n            __builtin_prefetch(src8 + i + prefetch_dist);\n        }\n\n        uint32_t val = *(const uint32_t *)(src8 + i);\n        *(uint32_t *)(dst8 + i) = val;\n        cs ^= val;\n    }\n\n    /* Tail bytes */\n    for (; i < len; ++i) {\n        uint8_t val = src8[i];\n        dst8[i] = val;\n        cs ^= (uint32_t)val;\n    }\n\n    *checksum = cs;\n}\n"
+  },
+  "score": 0.8500000000000001,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8500000000000001,
+    "fusion_covered": true,
+    "bandwidth_covered": false,
+    "prefetch_covered": true,
+    "fusion_keywords_found": [
+      "fusion",
+      "single pass",
+      "copy",
+      "checksum",
+      "simultaneous"
+    ],
+    "bandwidth_keywords_found": [
+      "data"
+    ],
+    "prefetch_keywords_found": [
+      "prefetch",
+      "cache",
+      "line",
+      "hot",
+      "__builtin",
+      "ahead"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

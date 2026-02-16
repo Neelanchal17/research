@@ -1,0 +1,41 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T22:21:23.662999",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_215529",
+  "question_path": "data_integrity/performance_optimizations/question_03",
+  "input_tokens": 944,
+  "output_tokens": 6861,
+  "total_tokens": 7805,
+  "prompt_length": 3644,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdbool.h>\n#include <stdlib.h>\n#include <string.h>\n\ntypedef uint64_t sector_t;\ntypedef unsigned int u32;\ntypedef unsigned long jiffies_t;\n\ntypedef struct rcu_head {\n    void (*func)(struct rcu_head *head);\n    struct rcu_head *next;\n} rcu_head_t;\n\ntypedef struct hlist_node {\n    struct hlist_node *next, **pprev;\n} hlist_node_t;\n\ntypedef struct hlist_head {\n    struct hlist_node *first;\n} hlist_head_t;\n\nstruct checksum_cache_entry {\n    struct hlist_node node;\n    struct rcu_head rcu;\n    sector_t sector;\n    u32 checksum;\n    jiffies_t verified_jiffies;\n};\n\nstruct checksum_cache {\n    struct hlist_head *table;\n    unsigned int table_bits;\n    int max_entries;\n    jiffies_t ttl_jiffies;\n    int entry_count;\n    void *lock;\n};\n\n#define CACHE_BITS 14\n#define CACHE_SIZE (1 << CACHE_BITS)\n\nstatic unsigned int hash_64(sector_t sector, unsigned int bits)\n{\n    return (sector * 0x9e370001UL) >> (64 - bits);\n}\n\nstatic bool time_before(jiffies_t a, jiffies_t b)\n{\n    return (long)(b - a) > 0;\n}\n\nstatic void cache_entry_free_rcu(struct rcu_head *rcu)\n{\n    struct checksum_cache_entry *entry = container_of(rcu, struct checksum_cache_entry, rcu);\n    free(entry);\n}\n\nstatic struct checksum_cache_entry *cache_lookup(struct checksum_cache *cache, sector_t sector, jiffies_t current_jiffies)\n{\n    unsigned int hash;\n    struct checksum_cache_entry *entry;\n    struct hlist_node *node;\n    \n    if (!cache || !cache->table) {\n        return NULL;\n    }\n    \n    hash = hash_64(sector, cache->table_bits) & (CACHE_SIZE - 1);\n    \n    /* RCU read-side critical section - no locks needed for reads */\n    for (node = cache->table[hash].first; node != NULL; node = node->next) {\n        entry = container_of(node, struct checksum_cache_entry, node);\n        if (entry->sector == sector) {\n            /* Check if entry is still valid (not expired) */\n            if (time_before(current_jiffies, entry->verified_jiffies + cache->ttl_jiffies)) {\n                return entry;  /* Cache hit */\n            }\n            /* Entry expired but not yet cleaned up */\n            return NULL;\n        }\n    }\n    \n    return NULL;  /* Cache miss */\n}\n\nstatic void cache_insert(struct checksum_cache *cache, sector_t sector, u32 checksum, jiffies_t current_jiffies)\n{\n    unsigned int hash;\n    struct checksum_cache_entry *entry, *oldest = NULL;\n    struct hlist_node *node;\n    \n    if (!cache || !cache->table) {\n        return;\n    }\n    \n    /* Allocate new entry */\n    entry = malloc(sizeof(*entry));\n    if (!entry) {\n        return;\n    }\n    \n    entry->sector = sector;\n    entry->checksum = checksum;\n    entry->verified_jiffies = current_jiffies;\n    \n    hash = hash_64(sector, cache->table_bits) & (CACHE_SIZE - 1);\n    \n    /* Lock for write */\n    /* spin_lock(&cache->lock); */\n    \n    /* Check if cache is full */\n    if (cache->entry_count >= cache->max_entries) {\n        /* Simple eviction: remove first entry in hash bucket */\n        if (cache->table[hash].first) {\n            struct checksum_cache_entry *evicted = container_of(cache->table[hash].first, struct checksum_cache_entry, node);\n            cache->table[hash].first = cache->table[hash].first->next;\n            if (cache->table[hash].first) {\n                cache->table[hash].first->pprev = &cache->table[hash].first;\n            }\n            /* RCU deferred free */\n            cache_entry_free_rcu(&evicted->rcu);\n            cache->entry_count--;\n        }\n    }\n    \n    /* Insert new entry at head of hash chain */\n    entry->node.next = cache->table[hash].first;\n    entry->node.pprev = &cache->table[hash].first;\n    if (cache->table[hash].first) {\n        cache->table[hash].first->pprev = &entry->node.next;\n    }\n    cache->table[hash].first = &entry->node;\n    cache->entry_count++;\n    \n    /* spin_unlock(&cache->lock); */\n}\n\nstatic void cache_invalidate(struct checksum_cache *cache, sector_t sector)\n{\n    unsigned int hash;\n    struct checksum_cache_entry *entry;\n    struct hlist_node *node, *prev = NULL;\n    \n    if (!cache || !cache->table) {\n        return;\n    }\n    \n    hash = hash_64(sector, cache->table_bits) & (CACHE_SIZE - 1);\n    \n    /* Lock for write */\n    /* spin_lock(&cache->lock); */\n    \n    for (node = cache->table[hash].first; node != NULL; node = node->next) {\n        entry = container_of(node, struct checksum_cache_entry, node);\n        if (entry->sector == sector) {\n            /* Remove from hash chain */\n            if (prev) {\n                prev->next = node->next;\n                if (node->next) {\n                    node->next->pprev = prev;\n                }\n            } else {\n                cache->table[hash].first = node->next;\n                if (node->next) {\n                    node->next->pprev = &cache->table[hash].first;\n                }\n            }\n            \n            /* RCU deferred free */\n            cache_entry_free_rcu(&entry->rcu);\n            cache->entry_count--;\n            break;\n        }\n        prev = node;\n    }\n    \n    /* spin_unlock(&cache->lock); */\n}\n\nstatic void cache_init(struct checksum_cache *cache, int max_entries, jiffies_t ttl_jiffies)\n{\n    if (!cache) {\n        return;\n    }\n    \n    cache->table = calloc(CACHE_SIZE, sizeof(struct hlist_head));\n    if (!cache->table) {\n        return;\n    }\n    \n    cache->table_bits = CACHE_BITS;\n    cache->max_entries = max_entries;\n    cache->ttl_jiffies = ttl_jiffies;\n    cache->entry_count = 0;\n    /* spin_lock_init(&cache->lock); */\n}\n\nstatic void cache_cleanup(struct checksum_cache *cache)\n{\n    unsigned int i;\n    struct hlist_node *node, *next;\n    \n    if (!cache || !cache->table) {\n        return;\n    }\n    \n    /* spin_lock(&cache->lock); */\n    \n    for (i = 0; i < CACHE_SIZE; i++) {\n        for (node = cache->table[i].first; node != NULL; node = next) {\n            next = node->next;\n            free(container_of(node, struct checksum_cache_entry, node));\n        }\n    }\n    \n    free(cache->table);\n    cache->table = NULL;\n    cache->entry_count = 0;\n    \n    /* spin_unlock(&cache->lock); */\n}\n\n/* Helper macro to get container pointer */\n#define container_of(ptr, type, member) ({ \\\n    const typeof(((type *)0)->member) *__mptr = (ptr); \\\n    (type *)((char *)__mptr - offsetof(type, member)); \\\n})\n\n#ifndef offsetof\n#define offsetof(type, member) ((size_t)&((type *)0)->member)\n#endif"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "cache_design_covered": true,
+    "invalidation_covered": true,
+    "performance_covered": false,
+    "cache_keywords_found": [
+      "cache",
+      "ttl",
+      "expir",
+      "max_entries",
+      "hit",
+      "miss",
+      "lookup",
+      "hash"
+    ],
+    "invalidation_keywords_found": [
+      "invalidat",
+      "write",
+      "evict",
+      "remove"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

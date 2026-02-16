@@ -1,0 +1,25 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-16T07:10:29.144066",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260116_035156",
+  "question_path": "fast_file_system/basic_implementation/question_11",
+  "input_tokens": 776,
+  "output_tokens": 1281,
+  "total_tokens": 2057,
+  "prompt_length": 3033,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <string.h>\n#include <errno.h>\n\nvoid cluster_init(struct cluster_allocator *ca) {\n    memset(ca->clusters, 0, sizeof(ca->clusters));\n    ca->cluster_count = 0;\n    ca->total_free = 0;\n\n    // Initialize with one big free cluster spanning the entire CG\n    ca->clusters[0].start = 0;\n    ca->clusters[0].length = BLOCKS_PER_CG;\n    ca->clusters[0].valid = true;\n    ca->cluster_count = 1;\n    ca->total_free = BLOCKS_PER_CG;\n}\n\nint cluster_find_best(struct cluster_allocator *ca, uint32_t count) {\n    int best_idx = -1;\n    uint32_t best_size = BLOCKS_PER_CG + 1; // Larger than any possible cluster\n\n    for (int i = 0; i < ca->cluster_count; i++) {\n        if (ca->clusters[i].valid && ca->clusters[i].length >= count) {\n            if (ca->clusters[i].length < best_size) {\n                best_size = ca->clusters[i].length;\n                best_idx = i;\n            }\n        }\n    }\n\n    return best_idx;\n}\n\nint cluster_alloc(struct cluster_allocator *ca, uint32_t count) {\n    if (count == 0) {\n        return -1;\n    }\n\n    int idx = cluster_find_best(ca, count);\n    if (idx == -1) {\n        return -1; // No suitable cluster found\n    }\n\n    struct cluster *c = &ca->clusters[idx];\n    uint32_t start_block = c->start;\n\n    if (c->length == count) {\n        // Use the entire cluster\n        c->valid = false;\n    } else {\n        // Split the cluster\n        // Create a new cluster for the remaining part\n        int new_idx = -1;\n        for (int i = 0; i < ca->cluster_count; i++) {\n            if (!ca->clusters[i].valid) {\n                new_idx = i;\n                break;\n            }\n        }\n\n        if (new_idx == -1 && ca->cluster_count < MAX_CLUSTERS) {\n            new_idx = ca->cluster_count;\n            ca->cluster_count++;\n        }\n\n        if (new_idx == -1) {\n            // No space for a new cluster descriptor\n            return -1;\n        }\n\n        ca->clusters[new_idx].start = c->start + count;\n        ca->clusters[new_idx].length = c->length - count;\n        ca->clusters[new_idx].valid = true;\n\n        // Adjust the current cluster\n        c->length = count;\n    }\n\n    ca->total_free -= count;\n    c->valid = false; // Mark as allocated\n\n    return start_block;\n}\n\nvoid cluster_free(struct cluster_allocator *ca, uint32_t start, uint32_t count) {\n    if (count == 0) {\n        return;\n    }\n\n    // First, add the freed block as a new cluster\n    int new_idx = -1;\n    for (int i = 0; i < ca->cluster_count; i++) {\n        if (!ca->clusters[i].valid) {\n            new_idx = i;\n            break;\n        }\n    }\n\n    if (new_idx == -1 && ca->cluster_count < MAX_CLUSTERS) {\n        new_idx = ca->cluster_count;\n        ca->cluster_count++;\n    }\n\n    if (new_idx == -1) {\n        // No space for a new cluster descriptor\n        return;\n    }\n\n    ca->clusters[new_idx].start = start;\n    ca->clusters[new_idx].length = count;\n    ca->clusters[new_idx].valid = true;\n    ca->total_free += count;\n\n    // Now, try to coalesce with adjacent clusters\n    // This is a simplified coalescing algorithm\n    for (int i = 0; i < ca->cluster_count; i++) {\n        if (!ca->clusters[i].valid || i == new_idx) {\n            continue;\n        }\n\n        struct cluster *c1 = &ca->clusters[new_idx];\n        struct cluster *c2 = &ca->clusters[i];\n\n        // Check if c1 is just before c2\n        if (c1->start + c1->length == c2->start) {\n            c1->length += c2->length;\n            c2->valid = false;\n            // Restart the loop as the state has changed\n            i = -1;\n            continue;\n        }\n\n        // Check if c2 is just before c1\n        if (c2->start + c2->length == c1->start) {\n            c2->length += c1->length;\n            c1->valid = false;\n            // Restart the loop as the state has changed\n            i = -1;\n            continue;\n        }\n    }\n}\n\nuint32_t cluster_largest(struct cluster_allocator *ca) {\n    uint32_t max_size = 0;\n    for (int i = 0; i < ca->cluster_count; i++) {\n        if (ca->clusters[i].valid && ca->clusters[i].length > max_size) {\n            max_size = ca->clusters[i].length;\n        }\n    }\n    return max_size;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "passed": 4,
+    "total": 4,
+    "output": "Test 1 (init): PASS\nTest 2 (alloc): PASS\nTest 3 (free): PASS\nTest 4 (best-fit): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

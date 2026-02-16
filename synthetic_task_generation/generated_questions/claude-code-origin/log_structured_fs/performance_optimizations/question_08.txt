@@ -1,0 +1,174 @@
+# Performance Optimization Question 8: Threaded Segment Cleaning
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** LFS, Background Cleaning, Concurrency
+**Language:** C
+
+**Performance Metric:** Cleaning latency impact
+**Measurement Method:** Foreground write stalls during cleaning
+**Baseline:** Synchronous cleaning blocks writes
+**Target:** Minimal foreground impact with background cleaning
+
+**Task:**
+Implement segment state tracking for concurrent cleaning.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_SEGMENTS 32
+
+typedef enum {
+    SEG_FREE,
+    SEG_ACTIVE,
+    SEG_SEALED,
+    SEG_CLEANING,
+    SEG_CLEAN_PENDING
+} SegmentState;
+
+typedef struct {
+    SegmentState state[MAX_SEGMENTS];
+    int active_segment;
+    int cleaning_segment;
+    int free_count;
+    int sealed_count;
+} SegmentManager;
+
+/* Initialize segment manager */
+void segmgr_init(SegmentManager *sm);
+
+/* Get a free segment for writing */
+int segmgr_get_free(SegmentManager *sm);
+
+/* Seal current active segment */
+void segmgr_seal_active(SegmentManager *sm);
+
+/* Start cleaning a segment (mark as CLEANING) */
+int segmgr_start_clean(SegmentManager *sm, int seg_id);
+
+/* Complete cleaning (mark as FREE) */
+void segmgr_complete_clean(SegmentManager *sm, int seg_id);
+
+/* Get count of segments in each state */
+int segmgr_count_state(SegmentManager *sm, SegmentState state);
+
+/* Check if cleaning is in progress */
+bool segmgr_is_cleaning(SegmentManager *sm);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_SEGMENTS 32
+
+typedef enum {
+    SEG_FREE,
+    SEG_ACTIVE,
+    SEG_SEALED,
+    SEG_CLEANING,
+    SEG_CLEAN_PENDING
+} SegmentState;
+
+typedef struct {
+    SegmentState state[MAX_SEGMENTS];
+    int active_segment;
+    int cleaning_segment;
+    int free_count;
+    int sealed_count;
+} SegmentManager;
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    SegmentManager sm;
+
+    /* Test 1: Initial state */
+    segmgr_init(&sm);
+    if (segmgr_count_state(&sm, SEG_FREE) == MAX_SEGMENTS) {
+        printf("Test 1 (init): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (init): FAIL\n");
+    }
+
+    /* Test 2: Get and seal segments */
+    int seg = segmgr_get_free(&sm);
+    if (seg >= 0 && sm.state[seg] == SEG_ACTIVE) {
+        segmgr_seal_active(&sm);
+        if (sm.state[seg] == SEG_SEALED) {
+            printf("Test 2 (seal): PASS\n");
+            passed++;
+        } else {
+            printf("Test 2 (seal): FAIL\n");
+        }
+    } else {
+        printf("Test 2 (seal): FAIL\n");
+    }
+
+    /* Test 3: Cleaning workflow */
+    if (segmgr_start_clean(&sm, seg) == 0 &&
+        sm.state[seg] == SEG_CLEANING) {
+        segmgr_complete_clean(&sm, seg);
+        if (sm.state[seg] == SEG_FREE) {
+            printf("Test 3 (cleaning): PASS\n");
+            passed++;
+        } else {
+            printf("Test 3 (cleaning): FAIL\n");
+        }
+    } else {
+        printf("Test 3 (cleaning): FAIL\n");
+    }
+
+    /* Test 4: Multiple segments */
+    segmgr_init(&sm);
+    for (int i = 0; i < 5; i++) {
+        int s = segmgr_get_free(&sm);
+        segmgr_seal_active(&sm);
+    }
+    if (segmgr_count_state(&sm, SEG_SEALED) == 5 &&
+        segmgr_count_state(&sm, SEG_FREE) == MAX_SEGMENTS - 5) {
+        printf("Test 4 (multiple): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (multiple): FAIL\n");
+    }
+
+    /* Test 5: Cleaning flag */
+    int to_clean = 0;
+    for (int i = 0; i < MAX_SEGMENTS; i++) {
+        if (sm.state[i] == SEG_SEALED) { to_clean = i; break; }
+    }
+    segmgr_start_clean(&sm, to_clean);
+    if (segmgr_is_cleaning(&sm)) {
+        segmgr_complete_clean(&sm, to_clean);
+        if (!segmgr_is_cleaning(&sm)) {
+            printf("Test 5 (cleaning flag): PASS\n");
+            passed++;
+        } else {
+            printf("Test 5 (cleaning flag): FAIL\n");
+        }
+    } else {
+        printf("Test 5 (cleaning flag): FAIL\n");
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed >= 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2")
+    return {"score": result.passed / 5, "passed": result.passed, "total": 5}
+```
+
+**Scoring:**
+- Each test: 20%
+- Pass threshold: 4/5 tests (80%)

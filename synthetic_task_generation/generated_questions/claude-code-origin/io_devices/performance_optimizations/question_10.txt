@@ -1,0 +1,249 @@
+# Performance Optimization Question 10: I/O Priority Queue with Deadline Scheduling
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** I/O Devices, Scheduling, Deadlines
+**Language:** C
+
+**Performance Metric:** Deadline miss rate and scheduling efficiency
+**Measurement Method:** Track deadline misses and slack time distribution
+**Baseline:** FIFO scheduling with no deadline awareness
+**Target:** <5% deadline miss rate with EDF ordering
+
+**Potential Optimization Methods:**
+- Earliest Deadline First (EDF) scheduling
+- Admission control for impossible deadlines
+- Slack-based reordering
+- Priority inheritance for deadline propagation
+
+**Task:**
+Implement a priority-based I/O scheduler with deadline guarantees using EDF.
+
+**Unoptimized Code:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_QUEUE 256
+
+/* FIFO scheduler - no deadline awareness */
+struct fifo_queue {
+    int requests[MAX_QUEUE];
+    int head, tail, count;
+};
+
+int fifo_submit(struct fifo_queue *q, int request_id, uint64_t deadline) {
+    if (q->count >= MAX_QUEUE) return -1;
+    q->requests[q->tail] = request_id;  /* Ignores deadline */
+    q->tail = (q->tail + 1) % MAX_QUEUE;
+    q->count++;
+    return 0;
+}
+
+int fifo_get_next(struct fifo_queue *q) {
+    if (q->count == 0) return -1;
+    int id = q->requests[q->head];
+    q->head = (q->head + 1) % MAX_QUEUE;
+    q->count--;
+    return id;
+}
+```
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_REQUESTS 1024
+#define SLACK_BUCKETS 10
+
+struct deadline_request {
+    int request_id;
+    uint64_t deadline_us;
+    uint32_t size;
+    uint64_t submit_time_us;
+    uint64_t complete_time_us;
+    bool completed;
+    bool deadline_met;
+};
+
+struct deadline_scheduler {
+    struct deadline_request requests[MAX_REQUESTS];
+    int request_count;
+
+    /* Priority queue ordered by deadline */
+    int heap[MAX_REQUESTS];
+    int heap_size;
+
+    /* Statistics */
+    int completed_count;
+    int deadline_misses;
+    int slack_histogram[SLACK_BUCKETS];  /* Distribution of slack times */
+};
+
+/* Initialize deadline-aware I/O scheduler */
+void deadline_init(struct deadline_scheduler *s);
+
+/* Submit request with deadline.
+ * Returns false if deadline is already impossible to meet.
+ */
+bool deadline_submit(struct deadline_scheduler *s, int request_id,
+                     uint64_t deadline_us, uint32_t size);
+
+/* Get next request to dispatch using EDF.
+ * current_time_us: Current timestamp
+ * Returns request_id or -1 if queue empty.
+ */
+int deadline_get_next(struct deadline_scheduler *s, uint64_t current_time_us);
+
+/* Mark request complete. Returns true if deadline was met. */
+bool deadline_complete(struct deadline_scheduler *s, int request_id,
+                       uint64_t completion_time_us);
+
+/* Get ratio of requests that missed deadline */
+double deadline_get_miss_rate(struct deadline_scheduler *s);
+
+/* Get slack histogram (deadline - completion time distribution) */
+void deadline_get_slack_histogram(struct deadline_scheduler *s, int *output);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_REQUESTS 1024
+#define SLACK_BUCKETS 10
+
+struct deadline_request {
+    int request_id;
+    uint64_t deadline_us;
+    uint32_t size;
+    uint64_t submit_time_us;
+    uint64_t complete_time_us;
+    bool completed;
+    bool deadline_met;
+};
+
+struct deadline_scheduler {
+    struct deadline_request requests[MAX_REQUESTS];
+    int request_count;
+
+    int heap[MAX_REQUESTS];
+    int heap_size;
+
+    int completed_count;
+    int deadline_misses;
+    int slack_histogram[SLACK_BUCKETS];
+};
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct deadline_scheduler s;
+
+    /* Test 1: EDF ordering */
+    deadline_init(&s);
+    deadline_submit(&s, 1, 200, 100);
+    deadline_submit(&s, 2, 100, 100);  /* Earlier deadline */
+    deadline_submit(&s, 3, 150, 100);
+
+    int next = deadline_get_next(&s, 0);
+    if (next == 2) {  /* Earliest deadline first */
+        printf("Test 1 (EDF ordering): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (EDF ordering): FAIL (expected 2, got %d)\n", next);
+    }
+
+    /* Test 2: Deadline tracking - met */
+    deadline_complete(&s, 2, 90);  /* Complete before deadline */
+    double miss_rate = deadline_get_miss_rate(&s);
+    if (miss_rate == 0.0) {
+        printf("Test 2 (deadline met): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (deadline met): FAIL (miss rate %.2f)\n", miss_rate);
+    }
+
+    /* Test 3: Deadline miss detection */
+    next = deadline_get_next(&s, 100);  /* Get request 3 (deadline 150) */
+    deadline_complete(&s, next, 250);   /* Complete after deadline */
+    miss_rate = deadline_get_miss_rate(&s);
+    if (miss_rate > 0) {
+        printf("Test 3 (deadline miss detected, rate %.2f): PASS\n", miss_rate);
+        passed++;
+    } else {
+        printf("Test 3 (deadline miss detected): FAIL\n");
+    }
+
+    /* Test 4: Slack histogram populated */
+    int histogram[SLACK_BUCKETS];
+    deadline_get_slack_histogram(&s, histogram);
+    int total_entries = 0;
+    for (int i = 0; i < SLACK_BUCKETS; i++) {
+        total_entries += histogram[i];
+    }
+    if (total_entries > 0) {
+        printf("Test 4 (slack histogram, %d entries): PASS\n", total_entries);
+        passed++;
+    } else {
+        printf("Test 4 (slack histogram): FAIL\n");
+    }
+
+    /* Test 5: Multiple requests with various deadlines */
+    deadline_init(&s);
+    for (int i = 0; i < 100; i++) {
+        deadline_submit(&s, i, 100 + i * 10, 50);  /* Deadlines 100-1090 */
+    }
+
+    uint64_t current_time = 0;
+    int last_deadline = -1;
+    bool order_correct = true;
+    for (int i = 0; i < 100; i++) {
+        int req = deadline_get_next(&s, current_time);
+        if (req >= 0) {
+            int expected_deadline = 100 + req * 10;
+            if (last_deadline > expected_deadline) {
+                order_correct = false;
+            }
+            last_deadline = expected_deadline;
+            current_time += 5;  /* 5us per request */
+            deadline_complete(&s, req, current_time);
+        }
+    }
+
+    if (order_correct && deadline_get_miss_rate(&s) < 0.1) {
+        printf("Test 5 (bulk EDF, miss rate %.2f): PASS\n", deadline_get_miss_rate(&s));
+        passed++;
+    } else {
+        printf("Test 5 (bulk EDF): FAIL (order=%d, miss=%.2f)\n",
+               order_correct, deadline_get_miss_rate(&s));
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed >= 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2")
+    if not result.success:
+        return {"score": 0, "error": "Compilation failed"}
+
+    return {
+        "score": result.passed / 5,
+        "passed": result.passed,
+        "total": 5
+    }
+```
+
+**Scoring:**
+- Each test: 20%
+- Pass threshold: 4/5 tests (80%)

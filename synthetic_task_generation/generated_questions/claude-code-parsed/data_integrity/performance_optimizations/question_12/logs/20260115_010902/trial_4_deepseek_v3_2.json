@@ -1,0 +1,40 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-15T11:32:55.399233",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "data_integrity/performance_optimizations/question_12",
+  "input_tokens": 1310,
+  "output_tokens": 4130,
+  "total_tokens": 5440,
+  "prompt_length": 5194,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n#include <time.h>\n\n/* Red-black tree node structure */\nstruct rb_node {\n    unsigned long __rb_parent_color;\n    struct rb_node *rb_right;\n    struct rb_node *rb_left;\n} __attribute__((aligned(sizeof(long))));\n\n/* Red-black tree root structure */\nstruct rb_root {\n    struct rb_node *rb_node;\n};\n\n/* Verified extent tracking structure */\nstruct verified_extent {\n    struct rb_node node;\n    uint64_t start;\n    uint64_t len;\n    unsigned long verified_jiffies;\n};\n\n/* Integrated scrubber structure */\nstruct integrated_scrubber {\n    void *fs_info; /* btrfs_fs_info pointer */\n    struct rb_root verified_extents;\n    unsigned long lock;\n    unsigned long scrub_interval_jiffies;\n};\n\n/* Mock jiffies counter (normally from Linux kernel) */\nstatic unsigned long jiffies = 0;\n\n/* Helper functions for red-black tree operations */\nstatic void rb_link_node(struct rb_node *node, struct rb_node *parent,\n                         struct rb_node **rb_link) {\n    node->__rb_parent_color = (unsigned long)parent;\n    node->rb_left = node->rb_right = NULL;\n    *rb_link = node;\n}\n\nstatic void rb_insert_color(struct rb_node *node, struct rb_root *root) {\n    /* Simplified insertion - actual Linux implementation is complex */\n    (void)node;\n    (void)root;\n    /* In real kernel, this would balance the tree */\n}\n\nstatic struct rb_node *rb_next(struct rb_node *node) {\n    /* Simplified next node search */\n    if (!node) return NULL;\n    if (node->rb_right) {\n        node = node->rb_right;\n        while (node->rb_left) node = node->rb_left;\n        return node;\n    }\n    /* Traverse up */\n    while (node->__rb_parent_color && \n           node == ((struct rb_node *)(node->__rb_parent_color & ~3))->rb_right) {\n        node = (struct rb_node *)(node->__rb_parent_color & ~3);\n    }\n    return (struct rb_node *)(node->__rb_parent_color & ~3);\n}\n\nstatic struct rb_node *rb_first(struct rb_root *root) {\n    struct rb_node *node = root->rb_node;\n    if (!node) return NULL;\n    while (node->rb_left) node = node->rb_left;\n    return node;\n}\n\n/* Time comparison helper */\nstatic bool time_after(unsigned long a, unsigned long b) {\n    return (long)(a - b) > 0;\n}\n\n/* Initialize integrated scrubber */\nstatic void integrated_scrub_init(struct integrated_scrubber *is,\n                                   void *fs_info) {\n    is->fs_info = fs_info;\n    is->verified_extents.rb_node = NULL;\n    is->lock = 0;\n    is->scrub_interval_jiffies = (7 * 24 * 60 * 60) * 1000 / 100; /* HZ=100 */\n}\n\n/* Record that extent was verified via read */\nstatic void record_read_verification(struct integrated_scrubber *is,\n                                      uint64_t start, uint64_t len) {\n    struct rb_node **link = &is->verified_extents.rb_node;\n    struct rb_node *parent = NULL;\n    struct verified_extent *ve;\n    \n    /* Simple lock simulation */\n    while (__sync_lock_test_and_set(&is->lock, 1)) {}\n    \n    /* Find insertion point */\n    while (*link) {\n        parent = *link;\n        ve = (struct verified_extent *)parent;\n        \n        if (start < ve->start) {\n            link = &parent->rb_left;\n        } else if (start > ve->start) {\n            link = &parent->rb_right;\n        } else {\n            /* Update existing entry */\n            ve->verified_jiffies = jiffies;\n            if (len > ve->len) ve->len = len;\n            __sync_lock_release(&is->lock);\n            return;\n        }\n    }\n    \n    /* Create new entry */\n    ve = malloc(sizeof(struct verified_extent));\n    if (ve) {\n        ve->start = start;\n        ve->len = len;\n        ve->verified_jiffies = jiffies;\n        rb_link_node(&ve->node, parent, link);\n        rb_insert_color(&ve->node, &is->verified_extents);\n    }\n    \n    __sync_lock_release(&is->lock);\n}\n\n/* Check if extent needs background scrubbing */\nstatic bool needs_scrub(struct integrated_scrubber *is, uint64_t start) {\n    struct rb_node *node = is->verified_extents.rb_node;\n    struct verified_extent *ve;\n    bool needs = true;\n    \n    /* Simple lock simulation for read */\n    while (__sync_lock_test_and_set(&is->lock, 1)) {}\n    \n    while (node) {\n        ve = (struct verified_extent *)node;\n        \n        if (start < ve->start) {\n            node = node->rb_left;\n        } else if (start > ve->start) {\n            node = node->rb_right;\n        } else {\n            /* Found - check if recent enough */\n            needs = time_after(jiffies,\n                              ve->verified_jiffies + is->scrub_interval_jiffies);\n            break;\n        }\n    }\n    \n    __sync_lock_release(&is->lock);\n    return needs;\n}\n\n/* Cleanup function to free tree memory */\nstatic void integrated_scrub_cleanup(struct integrated_scrubber *is) {\n    struct rb_node *node;\n    struct verified_extent *ve;\n    \n    while (__sync_lock_test_and_set(&is->lock, 1)) {}\n    \n    node = rb_first(&is->verified_extents);\n    while (node) {\n        ve = (struct verified_extent *)node;\n        node = rb_next(node);\n        free(ve);\n    }\n    \n    is->verified_extents.rb_node = NULL;\n    __sync_lock_release(&is->lock);\n}\n\n/* Calculate savings percentage based on access patterns */\nstatic int calculate_savings(struct integrated_scrubber *is) {\n    struct rb_node *node;\n    struct verified_extent *ve;\n    int recent_count = 0;\n    int total_count = 0;\n    \n    while (__sync_lock_test_and_set(&is->lock, 1)) {}\n    \n    node = rb_first(&is->verified_extents);\n    while (node) {\n        ve = (struct verified_extent *)node;\n        total_count++;\n        \n        if (!time_after(jiffies, ve->verified_jiffies + is->scrub_interval_jiffies)) {\n            recent_count++;\n        }\n        \n        node = rb_next(node);\n    }\n    \n    __sync_lock_release(&is->lock);\n    \n    if (total_count == 0) return 0;\n    return (recent_count * 100) / total_count;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "integration_covered": true,
+    "tracking_covered": true,
+    "savings_covered": true,
+    "integration_keywords_found": [
+      "integrat",
+      "read",
+      "track"
+    ],
+    "tracking_keywords_found": [
+      "track",
+      "time",
+      "interval",
+      "record",
+      "update"
+    ],
+    "savings_keywords_found": [
+      "savings",
+      "recent"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

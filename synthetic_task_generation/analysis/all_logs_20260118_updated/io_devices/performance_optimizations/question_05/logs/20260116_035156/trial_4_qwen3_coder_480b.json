@@ -1,0 +1,25 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-16T05:34:19.687452",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260116_035156",
+  "question_path": "io_devices/performance_optimizations/question_05",
+  "input_tokens": 872,
+  "output_tokens": 1098,
+  "total_tokens": 1970,
+  "prompt_length": 3830,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdbool.h>\n\nvoid hybrid_init(struct hybrid_strategy *s, int n, int n2) {\n    s->poll_threshold_us = n;\n    s->switch_threshold = n2;\n    s->total_completions = 0;\n    s->poll_completions = 0;\n    s->fast_completions = 0;\n    s->total_latency_us = 0;\n    s->total_poll_time_us = 0;\n    s->total_wait_time_us = 0;\n    s->prefer_polling = false;\n}\n\nvoid hybrid_start_io(struct hybrid_strategy *s) {\n    // No specific action needed at start of I/O\n}\n\nvoid hybrid_wait_completion(struct hybrid_strategy *s, void *dev_ptr) {\n    struct device *dev = (struct device *)dev_ptr;\n    uint64_t start_time = 0;\n    uint64_t poll_time = 0;\n    uint64_t wait_time = 0;\n    bool completed_during_poll = false;\n    \n    s->total_completions++;\n    \n    if (s->prefer_polling) {\n        // Poll for completion up to poll_threshold_us\n        while (poll_time < s->poll_threshold_us) {\n            if (*(dev->status_reg) != 0) {\n                completed_during_poll = true;\n                s->poll_completions++;\n                if (poll_time < dev->completion_time_us) {\n                    s->fast_completions++;\n                }\n                break;\n            }\n            poll_time++;\n        }\n        \n        s->total_poll_time_us += poll_time;\n        \n        // If not completed during polling, wait for interrupt\n        if (!completed_during_poll) {\n            // Simulate waiting for interrupt\n            wait_time = dev->completion_time_us > poll_time ? dev->completion_time_us - poll_time : 0;\n            s->total_wait_time_us += wait_time;\n        }\n        \n        // Update total latency\n        s->total_latency_us += poll_time + wait_time;\n        \n        // Adapt strategy based on recent behavior\n        if (s->total_completions >= s->switch_threshold) {\n            if (s->fast_completions * 2 > s->total_completions) {\n                s->prefer_polling = true;\n            } else {\n                s->prefer_polling = false;\n            }\n            // Reset counters for next adaptation period\n            s->total_completions = 0;\n            s->poll_completions = 0;\n            s->fast_completions = 0;\n            s->total_latency_us = 0;\n            s->total_poll_time_us = 0;\n            s->total_wait_time_us = 0;\n        }\n    } else {\n        // Interrupt-driven I/O\n        wait_time = dev->completion_time_us;\n        s->total_wait_time_us += wait_time;\n        s->total_latency_us += wait_time;\n        \n        // Adapt strategy based on recent behavior\n        if (s->total_completions >= s->switch_threshold) {\n            if (s->fast_completions * 2 > s->total_completions) {\n                s->prefer_polling = true;\n            } else {\n                s->prefer_polling = false;\n            }\n            // Reset counters for next adaptation period\n            s->total_completions = 0;\n            s->poll_completions = 0;\n            s->fast_completions = 0;\n            s->total_latency_us = 0;\n            s->total_poll_time_us = 0;\n            s->total_wait_time_us = 0;\n        }\n    }\n}\n\nint hybrid_get_poll_ratio(struct hybrid_strategy *s) {\n    if (s->total_completions == 0) return 0;\n    return (int)((s->poll_completions * 1000) / s->total_completions);\n}\n\nint hybrid_get_avg_latency(struct hybrid_strategy *s) {\n    if (s->total_completions == 0) return 0;\n    return (int)(s->total_latency_us / s->total_completions);\n}\n\nint hybrid_get_cpu_efficiency(struct hybrid_strategy *s) {\n    uint64_t total_time = s->total_poll_time_us + s->total_wait_time_us;\n    if (total_time == 0) return 1000; // 100% efficiency\n    \n    // For slow devices, efficiency = (1 - poll_time/total_time)\n    // Return as per mil (per thousand)\n    return (int)(((total_time - s->total_poll_time_us) * 1000) / total_time);\n}"
+  },
+  "score": 0.6,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6,
+    "passed": 3,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1 (fast device poll ratio 0.00): FAIL (target: >=0.8)\nTest 2 (slow device poll ratio 0.00): PASS\nTest 3 (slow device latency 0.00 us): PASS\nTest 4 (slow device CPU efficiency 1000.00): PASS\nTest 5 (mixed device poll ratio 0.00): FAIL (target: 0.3-0.7)\nScore: 3/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

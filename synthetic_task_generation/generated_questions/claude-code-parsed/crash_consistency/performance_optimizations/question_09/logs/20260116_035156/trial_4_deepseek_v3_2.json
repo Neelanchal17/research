@@ -1,0 +1,25 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-16T08:40:43.235831",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "crash_consistency/performance_optimizations/question_09",
+  "input_tokens": 858,
+  "output_tokens": 4010,
+  "total_tokens": 4868,
+  "prompt_length": 3377,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define MIN(a,b) ((a) < (b) ? (a) : (b))\n#define MAX(a,b) ((a) > (b) ? (a) : (b))\n\nbool dj_append(DeltaJournal *dj, uint64_t block_id, const uint8_t *old_block, const uint8_t *new_block) {\n    if (!dj || !old_block || !new_block || dj->entry_count >= dj->max_entries) {\n        return false;\n    }\n\n    DeltaEntry *entry = &dj->entries[dj->entry_count];\n    entry->block_id = block_id;\n    entry->delta_count = 0;\n    entry->total_delta_size = 0;\n\n    if (!dj_compute_delta(old_block, new_block, entry)) {\n        return false;\n    }\n\n    dj->full_blocks_saved++;\n    dj->bytes_saved += BLOCK_SIZE - entry->total_delta_size;\n    dj->entry_count++;\n    return true;\n}\n\nbool dj_apply_delta(const uint8_t *base_block, const DeltaEntry *delta, uint8_t *out_block) {\n    if (!base_block || !delta || !out_block) {\n        return false;\n    }\n\n    memcpy(out_block, base_block, BLOCK_SIZE);\n\n    for (int i = 0; i < delta->delta_count; i++) {\n        const Delta *d = &delta->deltas[i];\n        if (d->offset + d->length > BLOCK_SIZE || !d->data) {\n            return false;\n        }\n        memcpy(out_block + d->offset, d->data, d->length);\n    }\n\n    return true;\n}\n\nbool dj_compute_delta(const uint8_t *old_block, const uint8_t *new_block, DeltaEntry *out) {\n    if (!old_block || !new_block || !out) {\n        return false;\n    }\n\n    out->delta_count = 0;\n    out->total_delta_size = 0;\n    \n    int start = -1;\n    int length = 0;\n\n    for (int i = 0; i <= BLOCK_SIZE; i++) {\n        if (i < BLOCK_SIZE && old_block[i] != new_block[i]) {\n            if (start == -1) {\n                start = i;\n            }\n            length++;\n        } else {\n            if (start != -1) {\n                if (out->delta_count >= MAX_DELTAS) {\n                    for (int j = 0; j < out->delta_count; j++) {\n                        free(out->deltas[j].data);\n                    }\n                    out->delta_count = 0;\n                    return false;\n                }\n\n                Delta *d = &out->deltas[out->delta_count];\n                d->offset = start;\n                d->length = length;\n                d->data = malloc(length);\n                if (!d->data) {\n                    for (int j = 0; j < out->delta_count; j++) {\n                        free(out->deltas[j].data);\n                    }\n                    out->delta_count = 0;\n                    return false;\n                }\n                memcpy(d->data, new_block + start, length);\n                \n                out->total_delta_size += length;\n                out->delta_count++;\n                \n                start = -1;\n                length = 0;\n            }\n        }\n    }\n    \n    return true;\n}\n\nvoid dj_destroy(DeltaJournal *dj) {\n    if (!dj) return;\n    \n    for (int i = 0; i < dj->entry_count; i++) {\n        DeltaEntry *entry = &dj->entries[i];\n        for (int j = 0; j < entry->delta_count; j++) {\n            free(entry->deltas[j].data);\n        }\n    }\n    free(dj->entries);\n    dj->entries = NULL;\n    dj->entry_count = 0;\n    dj->max_entries = 0;\n    dj->full_blocks_saved = 0;\n    dj->bytes_saved = 0;\n}\n\nvoid dj_get_stats(DeltaJournal *dj, uint64_t *entries, uint64_t *bytes_saved, double *compression_ratio) {\n    if (!dj || !entries || !bytes_saved || !compression_ratio) return;\n    \n    *entries = dj->entry_count;\n    *bytes_saved = dj->bytes_saved;\n    \n    if (dj->entry_count > 0) {\n        uint64_t total_full_size = dj->entry_count * BLOCK_SIZE;\n        *compression_ratio = (double)(total_full_size - dj->bytes_saved) / total_full_size;\n    } else {\n        *compression_ratio = 0.0;\n    }\n}\n\nvoid dj_init(DeltaJournal *dj, int max_entries) {\n    if (!dj) return;\n    \n    dj->entries = calloc(max_entries, sizeof(DeltaEntry));\n    dj->entry_count = 0;\n    dj->max_entries = max_entries;\n    dj->full_blocks_saved = 0;\n    dj->bytes_saved = 0;\n}"
+  },
+  "score": 0.8,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8,
+    "passed": 4,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Initialize delta journal... PASS\nTest 2: Compute delta for small change... PASS\nTest 3: Apply delta reconstructs block... PASS\nTest 4: Append to journal tracks stats... PASS\nTest 5: Compression ratio calculation... FAIL\n\nScore: 4/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

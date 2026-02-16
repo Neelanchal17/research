@@ -1,0 +1,180 @@
+# New Feature Development Question 8: Block-Level Deduplication (Linux VFS Compatible)
+
+## Background
+Block-level deduplication is used in Linux filesystems like Btrfs through its extent-based architecture. The kernel implements extent sharing via `btrfs_clone_file_range()` and similar operations. Content-addressable storage uses cryptographic hashes (like SHA-256) to identify unique blocks. The `struct bio` in `include/linux/bio.h` represents block I/O operations. The kernel's crypto API (`crypto/`) provides hashing functions. Reference counting via `atomic_t` manages shared block lifetimes.
+
+## Linux Source Files Reference
+- `fs/btrfs/reflink.c` - Clone/dedup operations (btrfs_clone_file_range)
+- `include/linux/bio.h` - Block I/O structures
+- `crypto/sha256_generic.c` - SHA-256 hash implementation
+- `include/linux/atomic.h` - Reference counting (atomic_t, atomic_inc, atomic_dec)
+
+## Task
+Implement block-level deduplication using content hashing to store unique blocks only once.
+
+## Required Implementation
+
+You must implement the following functions using Linux kernel-compatible types:
+
+```c
+#include <linux/types.h>
+#include <linux/atomic.h>
+
+#define BLOCK_SIZE 4096
+#define MAX_UNIQUE_BLOCKS 1024
+#define MAX_FILES 64
+#define MAX_BLOCKS_PER_FILE 256
+#define HASH_SIZE 32
+
+/* Unique block - deduplicated storage */
+struct unique_block {
+    u8 hash[HASH_SIZE];
+    u8 data[BLOCK_SIZE];
+    atomic_t ref_count;      /* Reference count for shared blocks */
+    bool in_use;
+};
+
+/* Dedup file - maps logical blocks to unique blocks */
+struct dedup_file {
+    s32 block_refs[MAX_BLOCKS_PER_FILE];  /* Index into unique blocks, -1 for hole */
+    u32 block_count;
+    u32 inode;
+    bool in_use;
+};
+
+/* Dedup system - manages unique block store */
+struct dedup_system {
+    struct unique_block blocks[MAX_UNIQUE_BLOCKS];
+    struct dedup_file files[MAX_FILES];
+    u32 unique_block_count;
+    u32 total_logical_blocks;
+};
+
+/**
+ * Computes a hash of the data block for content-addressable storage.
+ * @param data Pointer to the data to hash (must not be NULL)
+ * @param size Size of the data in bytes
+ * @param hash Output buffer for the hash (must be at least HASH_SIZE bytes)
+ */
+void compute_hash(const void *data, size_t size, u8 *hash);
+
+/**
+ * Initializes the deduplication system to an empty state.
+ * @param ds Pointer to the dedup system structure to initialize (must not be NULL)
+ */
+void dedup_init(dedup_system_t * ds);
+
+/**
+ * Writes a block to a file, deduplicating if an identical block already exists.
+ * @param ds Pointer to the dedup system (must not be NULL)
+ * @param inode Inode number of the file
+ * @param block_num Logical block number within the file (0 to MAX_BLOCKS_PER_FILE-1)
+ * @param data Pointer to the block data (must not be NULL, BLOCK_SIZE bytes)
+ * @return 0 on success, -1 if no space for new unique block or file
+ */
+int dedup_write_block(dedup_system_t *ds, u32 inode, u32 block_num, const void *data);
+
+/**
+ * Reads a block from a file into the provided buffer.
+ * @param ds Pointer to the dedup system (must not be NULL)
+ * @param inode Inode number of the file
+ * @param block_num Logical block number to read
+ * @param buf Buffer to store the block data (must not be NULL, BLOCK_SIZE bytes)
+ * @return 0 on success, -1 if file or block not found
+ */
+int dedup_read_block(dedup_system_t *ds, u32 inode, u32 block_num, void *buf);
+
+/**
+ * Deletes a file and decrements reference counts on its blocks, freeing unreferenced blocks.
+ * @param ds Pointer to the dedup system (must not be NULL)
+ * @param inode Inode number of the file to delete
+ * @return 0 on success, -1 if file not found
+ */
+int dedup_delete_file(dedup_system_t *ds, u32 inode);
+
+/**
+ * Returns the deduplication ratio (logical blocks / physical unique blocks).
+ * @param ds Pointer to the dedup system (must not be NULL)
+ * @return Deduplication ratio (1.0 means no dedup, higher means more savings)
+ */
+double dedup_get_ratio(dedup_system_t * ds);
+
+/**
+ * Returns the count of unique blocks stored in the system.
+ * @param ds Pointer to the dedup system (must not be NULL)
+ * @return Number of unique blocks currently in use
+ */
+u32 dedup_unique_count(dedup_system_t * ds);
+```
+
+
+## Provided Code (do not redefine)
+
+The test harness pre-defines the following types, constants, and structures. Do not redefine them in your solution:
+
+```c
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define BLOCK_SIZE 4096
+#define MAX_UNIQUE_BLOCKS 1024
+#define MAX_FILES 64
+#define MAX_BLOCKS_PER_FILE 256
+#define HASH_SIZE 32
+
+typedef struct {
+    uint8_t hash[HASH_SIZE];
+    uint8_t data[BLOCK_SIZE];
+    int ref_count;
+    bool in_use;
+} unique_block_t;
+
+typedef struct {
+    int block_refs[MAX_BLOCKS_PER_FILE];
+    int block_count;
+    int inode;
+    bool in_use;
+} dedup_file_t;
+
+typedef struct {
+    unique_block_t blocks[MAX_UNIQUE_BLOCKS];
+    dedup_file_t files[MAX_FILES];
+    int unique_block_count;
+    int total_logical_blocks;
+} dedup_system_t;
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (70%)**: All tests pass, API behaves as specified
+2. **Performance (30%)**: Measured relative to a reference implementation
+
+**Performance Scoring:**
+Performance is evaluated by comparing your implementation's execution time against a reference implementation:
+- If your time is within 1.5x of reference: 100% of performance score
+- If your time is within 2.0x of reference: 75% of performance score
+- If your time is within 3.0x of reference: 50% of performance score
+- If your time exceeds 3.0x of reference: 0% of performance score
+
+This relative scoring ensures fair evaluation across different machines and environments.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

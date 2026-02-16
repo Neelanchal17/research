@@ -1,0 +1,180 @@
+# Debugging Question 6: Device Register Access Width Bug
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** I/O Devices, Memory-Mapped I/O
+**Language:** C
+
+**Context:**
+This code writes to a device configuration register that requires a single 32-bit
+atomic write. The buggy implementation performs byte-by-byte writes, which can
+cause the device to see intermediate/partial values and malfunction.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2
+  3  #define CONFIG_OFFSET 0x100
+  4
+  5  struct device {
+  6      uintptr_t base;
+  7  };
+  8
+  9  void write_device_config(struct device *dev, uint32_t config) {
+ 10      /* Device requires 32-bit aligned writes */
+ 11      volatile uint8_t *reg = (uint8_t*)(dev->base + CONFIG_OFFSET);
+ 12
+ 13      /* BUG: Byte-by-byte write to 32-bit register */
+ 14      reg[0] = (config >> 0) & 0xFF;
+ 15      reg[1] = (config >> 8) & 0xFF;
+ 16      reg[2] = (config >> 16) & 0xFF;
+ 17      reg[3] = (config >> 24) & 0xFF;
+ 18  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 11, 14-17 (using uint8_t pointer and performing four
+separate byte writes instead of a single 32-bit write; the device requires atomic
+32-bit access)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+  9  void write_device_config(struct device *dev, uint32_t config) {
+ 10      /* Device requires single 32-bit write */
+ 11      volatile uint32_t *reg = (uint32_t*)(dev->base + CONFIG_OFFSET);
+ 12      *reg = config;
+ 13  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define CONFIG_OFFSET 0x100
+
+static uint8_t fake_mmio[0x200];
+static int write_count = 0;
+static int last_write_size = 0;
+static uint32_t written_value = 0;
+
+struct device {
+    uintptr_t base;
+};
+
+/* Intercept memory writes to track access patterns */
+void record_write(int size, uint32_t value) {
+    write_count++;
+    last_write_size = size;
+    written_value = value;
+}
+
+/* Student's fixed implementation - but we need to verify behavior */
+__STUDENT_CODE__
+
+/* Wrapper to test the implementation */
+void test_write_config(struct device *dev, uint32_t config) {
+    write_count = 0;
+    last_write_size = 0;
+    written_value = 0;
+
+    write_device_config(dev, config);
+
+    /* Check the memory at CONFIG_OFFSET */
+    volatile uint32_t *check = (uint32_t*)(dev->base + CONFIG_OFFSET);
+    written_value = *check;
+}
+
+int main() {
+    int passed = 0;
+
+    /* Setup fake MMIO region */
+    struct device dev = {(uintptr_t)fake_mmio};
+
+    /* Test 1: Write value 0xDEADBEEF */
+    memset(fake_mmio, 0, sizeof(fake_mmio));
+    write_device_config(&dev, 0xDEADBEEF);
+    uint32_t *result = (uint32_t*)(fake_mmio + CONFIG_OFFSET);
+    if (*result == 0xDEADBEEF) {
+        printf("Test 1 (write 0xDEADBEEF): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (write 0xDEADBEEF): FAIL (got 0x%X)\n", *result);
+    }
+
+    /* Test 2: Write value 0x12345678 */
+    memset(fake_mmio, 0, sizeof(fake_mmio));
+    write_device_config(&dev, 0x12345678);
+    if (*result == 0x12345678) {
+        printf("Test 2 (write 0x12345678): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (write 0x12345678): FAIL (got 0x%X)\n", *result);
+    }
+
+    /* Test 3: Write zero */
+    memset(fake_mmio, 0xFF, sizeof(fake_mmio));
+    write_device_config(&dev, 0x00000000);
+    if (*result == 0x00000000) {
+        printf("Test 3 (write zero): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (write zero): FAIL (got 0x%X)\n", *result);
+    }
+
+    /* Test 4: Write all ones */
+    memset(fake_mmio, 0, sizeof(fake_mmio));
+    write_device_config(&dev, 0xFFFFFFFF);
+    if (*result == 0xFFFFFFFF) {
+        printf("Test 4 (write 0xFFFFFFFF): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (write 0xFFFFFFFF): FAIL (got 0x%X)\n", *result);
+    }
+
+    /* Test 5: Multiple consecutive writes */
+    write_device_config(&dev, 0xAAAAAAAA);
+    write_device_config(&dev, 0x55555555);
+    if (*result == 0x55555555) {
+        printf("Test 5 (consecutive writes): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (consecutive writes): FAIL (got 0x%X)\n", *result);
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed == 5 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+
+    # Check line identification (30%)
+    if any(x in line_answer for x in ["11", "14", "15", "16", "17"]):
+        score += 0.3
+
+    # Compile and run (70%)
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2  # Compilation bonus
+        score += 0.5 * (result.passed / result.total)
+
+    return {
+        "score": score,
+        "line_correct": any(x in line_answer for x in ["11", "14", "15", "16", "17"]),
+        "compiled": result.success,
+        "tests_passed": result.passed,
+        "tests_total": result.total
+    }
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

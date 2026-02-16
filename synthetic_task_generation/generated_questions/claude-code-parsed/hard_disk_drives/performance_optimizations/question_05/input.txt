@@ -1,0 +1,149 @@
+Deadline I/O Scheduler
+
+## Background
+The deadline scheduler ensures that I/O requests complete within specified time limits while still optimizing throughput. It maintains separate queues for reads and writes, tracks per-request expiration times, and prioritizes expired or near-expiry requests over throughput optimization. This prevents starvation while maintaining good overall performance.
+
+In the Linux kernel, the deadline scheduler is implemented in `block/mq-deadline.c`. The scheduler maintains sorted and FIFO queues, with the `dd_dispatch_request()` function selecting between deadline-driven and sorted-queue dispatching based on request age.
+
+**Language:** C (Linux Kernel Module Style)
+**Difficulty:** Hard
+**Topics:** Hard Disk Drive, QoS Scheduling
+
+**Linux Source Files to Reference:**
+- `block/mq-deadline.c` - Deadline I/O scheduler implementation
+- `block/elevator.c` - Generic elevator/scheduler framework
+- `include/linux/elevator.h` - Scheduler interface definitions
+
+
+**Output:** Provide complete C code implementing all required functions. Do not include explanations, only output the C function implementations.
+
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+
+
+## Your Task
+
+Implement a deadline I/O scheduler in C that prevents starvation while optimizing throughput by tracking request deadlines.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_REQUESTS 1024
+
+struct io_request {
+    int track;
+    int is_read;
+    double arrival_time;
+    int req_id;
+};
+
+struct deadline_scheduler {
+    struct io_request read_queue[MAX_REQUESTS];
+    struct io_request write_queue[MAX_REQUESTS];
+    int num_reads;
+    int num_writes;
+    double read_deadline_ms;
+    double write_deadline_ms;
+    double current_time;
+    int request_counter;
+    int total_requests;
+    int deadline_violations;
+    double total_read_latency;
+    double total_write_latency;
+    int reads_completed;
+    int writes_completed;
+};
+
+struct deadline_stats {
+    int total_requests;
+    int deadline_violations;
+    double avg_read_latency;
+    double avg_write_latency;
+};
+
+/* Function prototypes */
+
+/**
+ * Initializes the deadline scheduler with read and write deadlines.
+ * @param sched Pointer to the scheduler structure to initialize
+ * @param read_deadline_ms Deadline for read requests in milliseconds
+ * @param write_deadline_ms Deadline for write requests in milliseconds
+ */
+void deadline_init(struct deadline_scheduler *sched, double read_deadline_ms, double write_deadline_ms);
+
+/**
+ * Adds a new I/O request to the scheduler.
+ * @param sched Pointer to the scheduler structure
+ * @param track Track number for the request
+ * @param is_read 1 for read request, 0 for write request
+ */
+void deadline_add_request(struct deadline_scheduler *sched, int track, int is_read);
+
+/**
+ * Gets the next request respecting deadline priorities.
+ * @param sched Pointer to the scheduler structure
+ * @param current_time Current time in milliseconds
+ * @param current_track Current head position
+ * @param next_track Output pointer to store next track (-1 if empty)
+ * @param is_read Output pointer to store request type (1=read, 0=write)
+ */
+void deadline_get_next(struct deadline_scheduler *sched, double current_time, int current_track, int *next_track, int *is_read);
+
+/**
+ * Retrieves deadline scheduling statistics.
+ * @param sched Pointer to the scheduler structure
+ * @param stats Output struct to store request counts, violations, and latencies
+ */
+void deadline_get_stats(struct deadline_scheduler *sched, struct deadline_stats *stats);
+```
+
+## Implementation Requirements
+
+1. Maintain separate queues for reads and writes
+2. Track arrival time for each request
+3. Priority order: expired reads > expired writes > pending reads > pending writes
+4. Use SCAN (closest track) within same priority level
+5. Track deadline violations (latency > deadline)
+6. Reads have shorter deadline so get priority when not expired
+
+## Example Usage
+
+```c
+struct deadline_scheduler sched;
+struct deadline_stats stats;
+
+deadline_init(&sched, 500, 5000);  /* 500ms read, 5000ms write deadline */
+
+/* Add mixed requests */
+deadline_add_request(&sched, 1000, 1);  /* read at track 1000 */
+deadline_add_request(&sched, 100, 0);   /* write at track 100 */
+deadline_add_request(&sched, 500, 1);   /* read at track 500 */
+
+/* Process requests */
+double current_time = 0;
+int current_track = 0;
+int next_track, is_read;
+while (1) {
+    deadline_get_next(&sched, current_time, current_track, &next_track, &is_read);
+    if (next_track < 0) break;
+    current_track = next_track;
+    current_time += 10;  /* 10ms per request */
+}
+
+deadline_get_stats(&sched, &stats);
+printf("Deadline violations: %d\n", stats.deadline_violations);
+printf("Avg read latency: %.2f ms\n", stats.avg_read_latency);
+```

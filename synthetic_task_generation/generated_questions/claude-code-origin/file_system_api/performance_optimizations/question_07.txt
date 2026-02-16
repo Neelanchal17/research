@@ -1,0 +1,151 @@
+# Performance Optimizations Question 7: File Descriptor Pooling
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** File System API, Optimization, File Descriptors
+**Language:** C
+
+**Performance Metric:** File operations per second
+**Measurement Method:** Open/close same file 10,000 times
+**Baseline:** 500 ops/sec with open/close each time
+**Target:** >50,000 ops/sec with FD pooling
+
+**Potential Optimization Methods:**
+- Pool of open file descriptors
+- LRU eviction for least-used FDs
+- Reference counting for shared FDs
+- Lazy close on pool eviction
+
+**Scenario:**
+A web server serves static files, repeatedly opening and closing the same popular files. FD pooling avoids the overhead.
+
+**Required Implementation:**
+```c
+#define MAX_POOL_SIZE 32
+
+struct fd_entry {
+    char path[256];
+    int fd;
+    int ref_count;
+    int valid;
+    uint64_t last_use;
+};
+
+struct fd_pool {
+    struct fd_entry entries[MAX_POOL_SIZE];
+    int count;
+    int opens;
+    int closes;
+    int hits;
+};
+
+void fdp_init(struct fd_pool *pool);
+int fdp_open(struct fd_pool *pool, const char *path, int flags);
+void fdp_close(struct fd_pool *pool, int fd);
+int fdp_get_open_count(struct fd_pool *pool);
+float fdp_hit_rate(struct fd_pool *pool);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+#define MAX_POOL_SIZE 32
+
+static int real_opens = 0;
+static int real_closes = 0;
+static int next_fd = 10;
+
+struct fd_entry {
+    char path[256];
+    int fd;
+    int ref_count;
+    int valid;
+    uint64_t last_use;
+};
+
+struct fd_pool {
+    struct fd_entry entries[MAX_POOL_SIZE];
+    int count;
+    int opens;
+    int closes;
+    int hits;
+};
+
+int mock_open(const char *path, int flags) {
+    real_opens++;
+    return next_fd++;
+}
+
+int mock_close(int fd) {
+    real_closes++;
+    return 0;
+}
+
+#define open mock_open
+#define close mock_close
+
+__STUDENT_CODE__
+
+#undef open
+#undef close
+
+int main() {
+    int passed = 0;
+    struct fd_pool pool;
+
+    fdp_init(&pool);
+    real_opens = 0;
+    real_closes = 0;
+
+    /* Test 1: First open calls real open */
+    int fd1 = fdp_open(&pool, "/test/file.txt", 0);
+    if (fd1 >= 0 && real_opens == 1) {
+        printf("Test 1 (first open): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (first open): FAIL\n");
+    }
+
+    /* Test 2: Second open of same file reuses FD */
+    fdp_close(&pool, fd1);
+    int fd2 = fdp_open(&pool, "/test/file.txt", 0);
+    if (real_opens == 1 && fd2 >= 0) {
+        printf("Test 2 (reuse FD): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (reuse FD): FAIL (opens=%d)\n", real_opens);
+    }
+
+    /* Test 3: Many opens of same file */
+    real_opens = 0;
+    for (int i = 0; i < 100; i++) {
+        int fd = fdp_open(&pool, "/popular/file.txt", 0);
+        fdp_close(&pool, fd);
+    }
+    if (real_opens <= 2) {  /* Should reuse */
+        printf("Test 3 (pooling): PASS (opens=%d)\n", real_opens);
+        passed++;
+    } else {
+        printf("Test 3 (pooling): FAIL (opens=%d)\n", real_opens);
+    }
+
+    /* Test 4: Hit rate tracking */
+    float rate = fdp_hit_rate(&pool);
+    if (rate > 0.9) {
+        printf("Test 4 (hit rate %.2f): PASS\n", rate);
+        passed++;
+    } else {
+        printf("Test 4 (hit rate %.2f): FAIL\n", rate);
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed >= 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test: 25%
+- Pass threshold: 3/4 tests (75%)

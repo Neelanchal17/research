@@ -1,0 +1,81 @@
+# New Feature Development Question 9: Cross-Directory Locality Tracking
+**Type:** DESIGN_OPTIMIZATION
+**Difficulty:** Hard
+**Topics:** Fast File System, Feature Development, Cross-Directory Locality Tracking
+
+**Problem Statement:**
+Design a cross-directory locality tracking system for FFS that identifies files in different directories that are frequently accessed together.
+
+**Requirements:**
+1. Track file access correlations across directory boundaries
+2. Identify clusters of related files based on access patterns
+3. Suggest or automatically colocate related files
+4. Handle directory restructuring without losing correlation data
+5. Efficient storage of correlation metadata
+
+**Expected Design:**
+```python
+class CrossDirectoryLocalityTracker:
+    def __init__(self, filesystem):
+        self.fs = filesystem
+        self.correlations = {}  # (inode1, inode2) -> score
+        self.recent_accesses = []
+        self.correlation_window_sec = 5.0
+        self.clusters = {}
+        self.inode_to_cluster = {}
+
+    def record_access(self, inode, timestamp=None):
+        if timestamp is None:
+            timestamp = time.time()
+        cutoff = timestamp - self.correlation_window_sec
+        for prev_inode, prev_time in self.recent_accesses:
+            if prev_time >= cutoff and prev_inode != inode:
+                self._update_correlation(inode, prev_inode, timestamp)
+        self.recent_accesses.append((inode, timestamp))
+        self.recent_accesses = [(i, t) for i, t in self.recent_accesses if t >= cutoff][-1000:]
+
+    def _update_correlation(self, inode1, inode2, timestamp):
+        key = (min(inode1, inode2), max(inode1, inode2))
+        if key not in self.correlations:
+            self.correlations[key] = 0.0
+        self.correlations[key] = self.correlations[key] * 0.9 + 0.1
+
+    def build_clusters(self, min_cluster_size=2):
+        graph = {}
+        for (i1, i2), score in self.correlations.items():
+            if score >= 0.3:
+                graph.setdefault(i1, set()).add(i2)
+                graph.setdefault(i2, set()).add(i1)
+        # Find connected components
+        visited = set()
+        cluster_id = 0
+        for inode in graph:
+            if inode not in visited:
+                cluster = self._bfs(graph, inode, visited)
+                if len(cluster) >= min_cluster_size:
+                    self.clusters[cluster_id] = cluster
+                    cluster_id += 1
+
+    def suggest_colocation(self, inode):
+        correlated = [(i, s) for (i1, i2), s in self.correlations.items() 
+                      if s >= 0.3 and (i1 == inode or i2 == inode)]
+        if not correlated:
+            return None
+        bg_scores = {}
+        for other_inode, score in correlated:
+            bg = self.fs.get_inode_block_group(other_inode)
+            bg_scores[bg] = bg_scores.get(bg, 0) + score
+        return max(bg_scores.items(), key=lambda x: x[1])[0] if bg_scores else None
+```
+
+**Evaluation Script:**
+```python
+def evaluate(response: str) -> dict:
+    concepts = ["correlation", "cross-directory", "locality", "access pattern", "cluster", "colocation", "temporal", "window"]
+    response_lower = response.lower()
+    score = sum(1 for c in concepts if c in response_lower) / len(concepts)
+    return {"score": score}
+```
+
+**Answer Derivation:**
+Cross-directory locality tracking uses temporal proximity to detect correlations. Connected component analysis builds file clusters for colocation suggestions.

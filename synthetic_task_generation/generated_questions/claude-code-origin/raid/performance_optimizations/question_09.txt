@@ -1,0 +1,200 @@
+# Performance Optimization Question 9: RAID Hot Data Detection
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** RAID, Caching, Hot Data, Access Patterns
+**Language:** C
+
+**Performance Metric:** Hot data identification accuracy (%)
+**Measurement Method:** Track correctly predicted hot blocks vs total hot blocks
+**Baseline:** 50% (random guess)
+**Target:** >85% accuracy in identifying frequently accessed data
+
+**Potential Optimization Methods:**
+- LFU (Least Frequently Used) tracking
+- Access count with decay
+- Sliding window frequency counting
+- Exponential moving average of access rates
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define NUM_BLOCKS 256
+#define HOT_THRESHOLD 10
+#define TOP_K 16
+
+struct block_stats {
+    int access_count;
+    int last_access;
+    bool marked_hot;
+};
+
+struct hot_tracker {
+    struct block_stats blocks[NUM_BLOCKS];
+    int current_time;
+    int hot_predictions;
+    int correct_predictions;
+};
+
+void tracker_init(struct hot_tracker *ht);
+void tracker_access(struct hot_tracker *ht, int block);
+void tracker_identify_hot(struct hot_tracker *ht);
+bool tracker_is_hot(struct hot_tracker *ht, int block);
+double get_prediction_accuracy(struct hot_tracker *ht);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <stdlib.h>
+
+#define NUM_BLOCKS 256
+#define HOT_THRESHOLD 10
+#define TOP_K 16
+
+struct block_stats {
+    int access_count;
+    int last_access;
+    bool marked_hot;
+};
+
+struct hot_tracker {
+    struct block_stats blocks[NUM_BLOCKS];
+    int current_time;
+    int hot_predictions;
+    int correct_predictions;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct hot_tracker ht;
+    int passed = 0;
+
+    /* Generate workload with known hot blocks */
+    tracker_init(&ht);
+
+    /* Blocks 0-15 are "hot" - accessed frequently */
+    srand(42);
+    for (int i = 0; i < 1000; i++) {
+        int block;
+        if (rand() % 100 < 80) {
+            block = rand() % 16;  /* 80% to hot blocks */
+        } else {
+            block = 16 + rand() % (NUM_BLOCKS - 16);  /* 20% to cold */
+        }
+        tracker_access(&ht, block);
+    }
+
+    tracker_identify_hot(&ht);
+
+    /* Test 1: Check that actual hot blocks are identified */
+    int hot_found = 0;
+    for (int i = 0; i < 16; i++) {
+        if (tracker_is_hot(&ht, i)) hot_found++;
+    }
+
+    double accuracy = (double)hot_found / 16 * 100;
+    if (accuracy >= 85) {
+        printf("Test 1 (hot identification %.0f%%): PASS\n", accuracy);
+        passed++;
+    } else {
+        printf("Test 1 (hot identification %.0f%%): FAIL\n", accuracy);
+    }
+
+    /* Test 2: Cold blocks not marked as hot */
+    int false_positives = 0;
+    for (int i = 16; i < NUM_BLOCKS; i++) {
+        if (tracker_is_hot(&ht, i)) false_positives++;
+    }
+
+    double fp_rate = (double)false_positives / (NUM_BLOCKS - 16) * 100;
+    if (fp_rate < 20) {
+        printf("Test 2 (false positive rate %.1f%%): PASS\n", fp_rate);
+        passed++;
+    } else {
+        printf("Test 2 (false positive rate %.1f%%): FAIL\n", fp_rate);
+    }
+
+    /* Test 3: Access counts tracked correctly */
+    tracker_init(&ht);
+    for (int i = 0; i < 50; i++) {
+        tracker_access(&ht, 5);
+    }
+
+    if (ht.blocks[5].access_count >= 45) {
+        printf("Test 3 (access tracking): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (access tracking): FAIL\n");
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed >= 2 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void tracker_init(struct hot_tracker *ht) {
+    memset(ht, 0, sizeof(struct hot_tracker));
+    ht->current_time = 0;
+    ht->hot_predictions = 0;
+    ht->correct_predictions = 0;
+}
+
+void tracker_access(struct hot_tracker *ht, int block) {
+    if (block < 0 || block >= NUM_BLOCKS) return;
+
+    ht->current_time++;
+    ht->blocks[block].access_count++;
+    ht->blocks[block].last_access = ht->current_time;
+}
+
+void tracker_identify_hot(struct hot_tracker *ht) {
+    /* Find TOP_K blocks with highest access counts */
+
+    /* Reset all hot markers */
+    for (int i = 0; i < NUM_BLOCKS; i++) {
+        ht->blocks[i].marked_hot = false;
+    }
+
+    /* Find top-K by access count */
+    for (int k = 0; k < TOP_K; k++) {
+        int best = -1;
+        int max_count = -1;
+
+        for (int i = 0; i < NUM_BLOCKS; i++) {
+            if (!ht->blocks[i].marked_hot &&
+                ht->blocks[i].access_count > max_count) {
+                max_count = ht->blocks[i].access_count;
+                best = i;
+            }
+        }
+
+        if (best >= 0 && max_count >= HOT_THRESHOLD) {
+            ht->blocks[best].marked_hot = true;
+            ht->hot_predictions++;
+        }
+    }
+}
+
+bool tracker_is_hot(struct hot_tracker *ht, int block) {
+    if (block < 0 || block >= NUM_BLOCKS) return false;
+    return ht->blocks[block].marked_hot;
+}
+
+double get_prediction_accuracy(struct hot_tracker *ht) {
+    if (ht->hot_predictions == 0) return 0.0;
+    return (double)ht->correct_predictions / ht->hot_predictions * 100.0;
+}
+```
+
+**Scoring:**
+- Each test: 33%
+- Pass threshold: 2/3 tests (67%)

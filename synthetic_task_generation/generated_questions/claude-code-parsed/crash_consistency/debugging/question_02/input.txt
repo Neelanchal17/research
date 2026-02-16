@@ -1,0 +1,103 @@
+JBD2 Block Reuse Implementation Issue
+
+## Background
+The Linux kernel's jbd2 subsystem implements data journaling mode where both data and metadata are journaled together. In data journaling mode, data blocks must be written to the journal before the transaction commits to ensure crash consistency. Additionally, when a block is freed and reallocated, revoke records (fs/jbd2/revoke.c) are used to track blocks that should not be replayed from older journal entries. Proper coordination between block freeing, revoke records, data writes, and journal commits is critical for data integrity.
+
+**Language:** C (Linux Kernel Style)
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** jbd2 Crash Consistency, Journaling, struct block Reuse
+
+## Linux Source Files to Reference
+- fs/jbd2/revoke.c - jbd2_journal_revoke()
+- fs/jbd2/recovery.c - Revoke pass (PASS_REVOKE)
+- fs/ext4/inode.c - struct block freeing with revoke
+
+## Context
+Under heavy concurrent transaction load, occasionally a committed transaction references blocks that contain stale or corrupted data. The corruption is intermittent. The filesystem uses data journaling mode where data must be written before the journal commit.
+
+
+## Buggy Code
+
+```c
+ 1  void delete_and_create_file(struct fs *fs, const char *old_path, const char *new_path, void *new_data) {
+ 2      struct inode *old_inode = lookup(old_path);
+ 3      int freed_block = old_inode->data_block;
+ 4      free_block(fs, freed_block);
+ 5      free_inode(fs, old_inode);
+ 6
+ 7      struct inode *new_inode = alloc_inode(fs);
+ 8      new_inode->data_block = alloc_block(fs);
+ 9
+10      journal_write_metadata(fs->journal, new_inode);
+11      journal_commit(fs->journal);
+12
+13      write_block(new_inode->data_block, new_data);
+14  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Memory leak in transaction allocation at line 7
+B) Block reuse and ordering issues at lines 3-13 - freed blocks need revoke records, and data must be written before commit in data journaling mode
+C) Reference count error at line 13
+D) Lock ordering violation at line 4
+
+## Part 2 - FIX_IMPLEMENTATION
+
+Provide the corrected implementation with journal_add_revoke() to prevent stale replay, and ensure data is written before the journal commit (data journaling mode).
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+struct inode {
+int data_block;
+    int num_blocks;
+};
+
+struct fs {
+void *journal;
+    int *block_bitmap;
+};
+
+/* Helper functions available */
+void journal_add_revoke(void *journal, int block_id);
+void journal_write_metadata(void *journal, void *m);
+void journal_commit(void *journal);
+struct inode * lookup(const char *p);
+int alloc_block(struct fs *fs);
+void free_block(struct fs *fs, int b);
+struct inode * alloc_inode(struct fs *fs);
+void free_inode(struct fs *fs, struct inode *i);
+void write_block(int b, void *d);
+
+/* Function prototypes */
+
+/**
+ * Deletes a file and creates a new file with proper revoke handling.
+ * @param fs Pointer to the filesystem structure (must not be NULL)
+ * @param old_path Path of the file to delete (must not be NULL)
+ * @param new_path Path of the new file to create (must not be NULL)
+ * @param new_data Pointer to data to write to the new file (must not be NULL)
+ */
+void delete_and_create_file(struct fs *fs, char *old_path, char *new_path, void *new_data);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.

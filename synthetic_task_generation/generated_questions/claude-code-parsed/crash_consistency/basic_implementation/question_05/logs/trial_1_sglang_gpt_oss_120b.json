@@ -1,0 +1,23 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-12T14:08:00.891212",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "crash_consistency/basic_implementation/question_05",
+  "input_tokens": 876,
+  "output_tokens": 1057,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stddef.h>\n#include <errno.h>\n\n// Initialize the bitmap checker with the total number of blocks.\n// All bitmap entries are cleared, usage counters are set to 0, and\n// statistics are reset.\nvoid bitmap_checker_init(BitmapChecker *bc, int n)\n{\n    if (!bc || n < 0 || n > MAX_BLOCKS)\n        return; // Invalid parameters, nothing to do.\n\n    bc->total_blocks = n;\n    for (int i = 0; i < n; i++) {\n        bc->bitmap[i] = false;\n        bc->block_usage[i] = 0;\n    }\n    // Clear any remaining entries beyond n for safety.\n    for (int i = n; i < MAX_BLOCKS; i++) {\n        bc->bitmap[i] = false;\n        bc->block_usage[i] = 0;\n    }\n    bc->leak_count = 0;\n    bc->orphan_count = 0;\n    bc->dup_count = 0;\n}\n\n// Set the on\u2011disk bitmap status for block *n*.\n// ``flag`` == true  => block is marked allocated on disk.\n// ``flag`` == false => block is free on disk.\nvoid bitmap_checker_set_bitmap(BitmapChecker *bc, int n, bool flag)\n{\n    if (!bc || n < 0 || n >= bc->total_blocks)\n        return; // Out of range, ignore.\n    bc->bitmap[n] = flag;\n}\n\n// Record that block *blk* is referenced by an inode (or other structure).\n// ``owner`` is an opaque identifier \u2013 we only keep a count of how many\n// times the block is referenced.  Duplicate references increment the count\n// which later allows us to detect duplicate allocations.\nvoid bitmap_checker_mark_in_use(BitmapChecker *bc, int blk, int owner)\n{\n    (void)owner; // Unused in this simplified implementation.\n    if (!bc || blk < 0 || blk >= bc->total_blocks)\n        return;\n    bc->block_usage[blk]++;\n}\n\n// Perform the consistency check.\n// Returns true if the bitmap matches the usage map (i.e. no leaks,\n// orphans, or duplicate references).  The function also updates the\n// leak/orphan/dup counters inside the structure for later reporting.\nbool bitmap_checker_check(BitmapChecker *bc)\n{\n    if (!bc)\n        return false;\n\n    bc->leak_count = 0;\n    bc->orphan_count = 0;\n    bc->dup_count = 0;\n\n    for (int i = 0; i < bc->total_blocks; i++) {\n        bool allocated = bc->bitmap[i];\n        int usage = bc->block_usage[i];\n\n        if (allocated && usage == 0) {\n            // Orphan allocation \u2013 bitmap says allocated but nothing uses it.\n            bc->orphan_count++;\n        } else if (!allocated && usage > 0) {\n            // Leak \u2013 block is in use but bitmap says free.\n            bc->leak_count++;\n        }\n\n        if (usage > 1) {\n            // Duplicate references \u2013 more than one inode claims the block.\n            bc->dup_count += (usage - 1);\n        }\n    }\n\n    return (bc->leak_count == 0 && bc->orphan_count == 0 && bc->dup_count == 0);\n}\n\n// Attempt to fix the bitmap based on the usage information gathered.\n// For each block we apply the simple rule:\n//   * If bitmap says free but usage > 0, mark it allocated.\n//   * If bitmap says allocated but usage == 0, mark it free.\n// The function returns the number of changes made, or a negative errno\n// on error.\nint bitmap_checker_fix(BitmapChecker *bc)\n{\n    if (!bc)\n        return -EINVAL;\n\n    int changes = 0;\n    for (int i = 0; i < bc->total_blocks; i++) {\n        bool allocated = bc->bitmap[i];\n        int usage = bc->block_usage[i];\n\n        if (!allocated && usage > 0) {\n            bc->bitmap[i] = true;\n            changes++;\n        } else if (allocated && usage == 0) {\n            bc->bitmap[i] = false;\n            changes++;\n        }\n        // Duplicate references are not \"fixed\" by the bitmap; they are a\n        // higher\u2011level inode problem, so we leave them untouched.\n    }\n    return changes;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 4,
+    "total": 4,
+    "compiled": true,
+    "output": "Test 1: Space leak detection... PASS\nTest 2: Orphan allocation detection... PASS\nTest 3: Duplicate reference detection... PASS\nTest 4: Consistent state... PASS\n\nScore: 4/4\n"
+  },
+  "error": null,
+  "prompt_length": 3103,
+  "total_tokens": 1933
+}

@@ -1,0 +1,27 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-16T12:04:23.435348",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "fast_file_system/debugging/question_10",
+  "input_tokens": 1004,
+  "output_tokens": 2010,
+  "total_tokens": 3014,
+  "prompt_length": 3616,
+  "llm_response": {
+    "answer": "The bug is caused by an incorrect conversion from a local block number to a global block address. In `ext2_alloc_block_global` the global block is calculated as `local_block + bg` (line\u00a014), which ignores the size of each block group. The correct formula is `local_block + bg * EXT2_BLOCKS_PER_GROUP`. This mis\u2011calculation leads to wrong block addresses and can manifest as ENOSPC errors during inode allocation.",
+    "code": "/*\n * Preallocation pool management implementation.\n *\n * The pool stores a set of preallocation entries, each describing a range\n * of blocks (`start` .. `start+length-1`).  `used` counts how many blocks from\n * the range have already been handed out.\n *\n *   prealloc_reserve()  \u2013 add a new range to the pool (fails on overlap).\n *   prealloc_release()  \u2013 remove a range identified by its start address.\n *   prealloc_get_block() \u2013 obtain the next free block from a range that\n *                          begins at the supplied start address.\n *\n * The implementation expands the internal array automatically, detects\n * overlapping reservations, and returns standard Linux error codes.\n */\n\n#include <errno.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdint.h>\n\nint prealloc_reserve(struct prealloc_pool *pool, uint64_t start, uint32_t length)\n{\n    if (!pool || length == 0)\n        return -EINVAL;\n\n    /* Check for overlap with existing entries */\n    for (int i = 0; i < pool->count; ++i) {\n        struct prealloc *e = &pool->entries[i];\n        uint64_t e_end = e->start + e->length;\n        uint64_t new_end = start + (uint64_t)length;\n        if ((start < e_end) && (e->start < new_end))\n            return -EEXIST;   /* Overlapping reservation */\n    }\n\n    /* Ensure there is space for a new entry */\n    if (pool->count == pool->capacity) {\n        int new_cap = pool->capacity ? pool->capacity * 2 : 4;\n        struct prealloc *new_buf = realloc(pool->entries, new_cap * sizeof(*new_buf));\n        if (!new_buf)\n            return -ENOMEM;\n        pool->entries = new_buf;\n        pool->capacity = new_cap;\n    }\n\n    /* Insert the new entry */\n    struct prealloc *ent = &pool->entries[pool->count];\n    ent->start  = start;\n    ent->length = length;\n    ent->used   = 0;\n    pool->count++;\n\n    return 0;\n}\n\nint prealloc_release(struct prealloc_pool *pool, uint64_t start)\n{\n    if (!pool)\n        return -EINVAL;\n\n    int idx = -1;\n    for (int i = 0; i < pool->count; ++i) {\n        if (pool->entries[i].start == start) {\n            idx = i;\n            break;\n        }\n    }\n    if (idx == -1)\n        return -ENOENT;   /* No such reservation */\n\n    /* Shift remaining entries left to fill the gap */\n    memmove(&pool->entries[idx],\n            &pool->entries[idx + 1],\n            (pool->count - idx - 1) * sizeof(struct prealloc));\n    pool->count--;\n\n    return 0;\n}\n\nuint64_t prealloc_get_block(struct prealloc_pool *pool, uint64_t start)\n{\n    if (!pool)\n        return (uint64_t)-1;\n\n    for (int i = 0; i < pool->count; ++i) {\n        struct prealloc *e = &pool->entries[i];\n        if (e->start == start) {\n            if (e->used >= e->length)\n                return (uint64_t)-1;           /* No blocks left */\n            uint64_t blk = e->start + e->used;\n            e->used++;\n            return blk;\n        }\n    }\n    return (uint64_t)-1;   /* No matching reservation */\n}"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "mcq_correct": false,
+    "code_compiled": true,
+    "tests_passed": 4,
+    "tests_total": 4,
+    "output": "Test 1 (reserve): PASS\nTest 2 (use): PASS\nTest 3 (release): PASS\nTest 4 (multiple): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

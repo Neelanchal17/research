@@ -1,0 +1,155 @@
+# Debugging Question 6: Extent Tree Management Issue
+
+## Background
+The ext2 block allocator uses optimization hints to speed up free block searches. Modern filesystems like ext4 use extent trees to efficiently track contiguous ranges of blocks. Proper management of extent trees is critical for maintaining file locality and efficient storage utilization.
+
+## Linux Source Files to Reference
+- `fs/ext2/balloc.c` - ext2_new_blocks(), hint management
+- `fs/ext2/ext2.h` - struct ext2_group_desc, bg_free_blocks_count
+- `fs/ext4/mballoc.c` - ext4_mb_use_best_found()
+- `include/linux/ext2_fs.h` - Block group structures
+
+## Context
+Files are allocated in distant cylinder groups even when the current group has plenty of space. This causes excessive seeks for related files.
+
+
+## Buggy Code
+
+The following code contains a bug:
+
+```c
+ 1  #include <stdio.h>
+ 2  #include <stdint.h>
+ 3  #include <stdlib.h>
+ 4
+ 5  struct extent {
+ 6      uint64_t start_block;
+ 7      uint32_t length;
+ 8      uint32_t flags;
+ 9  };
+10
+11  struct extent_tree {
+12      struct extent *extents;
+13      int count;
+14      int capacity;
+15  };
+16
+17  struct extent* extent_tree_lookup(struct extent_tree *tree, uint64_t block) {
+18      for (int i = 0; i < tree->count; i++) {
+19          if (block >= tree->extents[i].start_block &&
+20              block < tree->extents[i].start_block + tree->extents[i].length) {
+21              return &tree->extents[i];
+22          }
+23      }
+24      return NULL;
+25  }
+26
+27  int extent_tree_insert(struct extent_tree *tree, uint64_t start, uint32_t length) {
+28      if (tree->count >= tree->capacity) return -1;
+29
+30      tree->extents[tree->count].start_block = start;
+31      tree->extents[tree->count].length = length;
+32      tree->extents[tree->count].flags = 0;
+33      tree->count++;
+34      return 0;
+35  }
+36
+37  int extent_tree_remove(struct extent_tree *tree, uint64_t start) {
+38      for (int i = 0; i < tree->count; i++) {
+39          if (tree->extents[i].start_block == start) {
+40              tree->extents[i] = tree->extents[tree->count - 1];
+41              tree->count--;
+42              return 0;
+43          }
+44      }
+45      return -1;
+46  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Free block threshold too low at line 17
+B) Locality preference not implemented at lines 27-34 - insert doesn't check for adjacent extents to merge
+C) Cylinder group lock contention at line 28
+D) Block reservation not working at line 30
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+## Required API
+
+The following types and structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined types and structs (DO NOT REDEFINE):**
+
+```c
+/* Standard includes already provided */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+/* Kernel-style type aliases */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+/* Structs */
+struct extent {
+    uint64_t start_block;
+    uint32_t length;
+    uint32_t flags;
+};
+
+struct extent_tree {
+    struct extent *extents;
+    int count;
+    int capacity;
+};
+
+/**
+ * Look up an extent containing the specified block number.
+ * @param tree Pointer to the extent tree structure. Must not be NULL.
+ * @param block Block number to search for within extents.
+ * @return Pointer to extent containing the block, or NULL if block is not in any extent.
+ */
+struct extent* extent_tree_lookup(struct extent_tree *tree, uint64_t block);
+
+/**
+ * Insert a new extent into the tree, merging with adjacent extents if possible.
+ * @param tree Pointer to the extent tree structure. Must not be NULL.
+ * @param start Starting block number of the extent.
+ * @param length Number of blocks in the extent.
+ * @return 0 on success, -1 if tree is at capacity.
+ */
+int extent_tree_insert(struct extent_tree *tree, uint64_t start, uint32_t length);
+
+/**
+ * Remove an extent from the tree by its starting block number.
+ * @param tree Pointer to the extent tree structure. Must not be NULL.
+ * @param start Starting block number of the extent to remove.
+ * @return 0 on success, -1 if extent with given start not found.
+ */
+int extent_tree_remove(struct extent_tree *tree, uint64_t start);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

@@ -1,0 +1,19 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-13T07:54:29.841829",
+  "model": "sglang-deepseek-v3.2",
+  "question_path": "distributed_fs/debugging/question_02",
+  "input_tokens": 865,
+  "output_tokens": 874,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdbool.h>\n#include <pthread.h>\n#include <unistd.h>\n#include <stdlib.h>\n\n// Problem: The race condition occurs because the handle_delegation_recall function\n// accesses deleg->stateid and deleg->valid outside of the mutex lock (lines 18-26).\n// Meanwhile, acquire_delegation might be running concurrently and could modify/deallocate\n// the delegation after the callback thread checks stateid but before it acquires the lock.\n// Additionally, the spinning unlock-sleep-lock pattern (lines 34-38) is inefficient and\n// prone to missed wakeups.\n// Solution: Move all accesses to delegation fields inside the mutex, and use a condition\n// variable to wait for refcount to drop to zero.\n\n// NOTE: Structs are pre-defined; we only implement the functions.\n// We'll need to add a condition variable to nfs_inode_t for proper waiting.\n// Since we cannot redefine structs, we assume the test harness provides:\n// typedef struct {\n//     delegation_t *delegation;\n//     pthread_mutex_t lock;\n//     pthread_cond_t cond;   // Added for proper synchronization\n// } nfs_inode_t;\n// If cond is not present, we cannot implement a proper fix. We assume it exists.\n\n// Corrected implementation:\n\nint handle_delegation_recall(nfs_inode_t *inode, uint64_t stateid) {\n    pthread_mutex_lock(&inode->lock);\n    \n    delegation_t *deleg = inode->delegation;\n    if (deleg == NULL) {\n        pthread_mutex_unlock(&inode->lock);\n        return -1;  // No delegation\n    }\n    \n    if (deleg->stateid != stateid) {\n        pthread_mutex_unlock(&inode->lock);\n        return -1;  // Wrong delegation\n    }\n    \n    // Mark delegation as invalid\n    deleg->valid = false;\n    \n    // Wait for all users to release\n    while (deleg->refcount > 0) {\n        pthread_cond_wait(&inode->cond, &inode->lock);\n    }\n    \n    // Free the delegation\n    free(deleg);\n    inode->delegation = NULL;\n    \n    pthread_mutex_unlock(&inode->lock);\n    return 0;\n}\n\ndelegation_t *acquire_delegation(nfs_inode_t *inode) {\n    pthread_mutex_lock(&inode->lock);\n    delegation_t *deleg = inode->delegation;\n    if (deleg && deleg->valid) {\n        deleg->refcount++;\n        pthread_mutex_unlock(&inode->lock);\n        return deleg;\n    }\n    pthread_mutex_unlock(&inode->lock);\n    return NULL;\n}\n\n// Additionally, we need a release function (not in original code) to decrement refcount\n// and signal the condition variable. Since it wasn't part of the problem, we assume\n// it exists in the test harness. But to be safe, we can implement a helper:\n// void release_delegation(nfs_inode_t *inode, delegation_t *deleg) {\n//     pthread_mutex_lock(&inode->lock);\n//     deleg->refcount--;\n//     if (deleg->refcount == 0) {\n//         pthread_cond_signal(&inode->cond);\n//     }\n//     pthread_mutex_unlock(&inode->lock);\n// }\n// However, the problem only asks to fix the given functions, so we don't include it\n// unless required. We'll assume the test harness has a matching release function."
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0
+  },
+  "error": null,
+  "prompt_length": 2850,
+  "total_tokens": 1739
+}

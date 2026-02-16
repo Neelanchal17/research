@@ -1,0 +1,22 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T22:45:26.876964",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_215529",
+  "question_path": "raid/debugging/question_12",
+  "input_tokens": 1249,
+  "output_tokens": 5247,
+  "total_tokens": 6496,
+  "prompt_length": 4638,
+  "llm_response": {
+    "answer": "B",
+    "code": "/* Write to raid-5 with journaling to fix write hole */\nint raid5_write(struct raid5_array *array, int stripe, int disk,\n                uint8_t *new_data) {\n    /* Validate inputs */\n    if (!array || !new_data || stripe < 0 || stripe >= 100 ||\n        disk < 0 || disk >= NUM_DISKS || disk == array->parity_disk)\n        return -1;\n\n    /* Step 1: Read old data and old parity */\n    uint8_t old_data[BLOCK_SIZE];\n    uint8_t old_parity[BLOCK_SIZE];\n    memcpy(old_data, array->disks[disk][stripe], BLOCK_SIZE);\n    memcpy(old_parity, array->disks[array->parity_disk][stripe], BLOCK_SIZE);\n\n    /* Step 2: Compute new parity: P_new = P_old XOR D_old XOR D_new */\n    uint8_t new_parity[BLOCK_SIZE];\n    for (int i = 0; i < BLOCK_SIZE; i++) {\n        new_parity[i] = old_parity[i] ^ old_data[i] ^ new_data[i];\n    }\n\n    /* Step 3: Write-ahead logging - record intent before writing */\n    array->valid = 1;\n    array->stripe = stripe;\n    array->disk = disk;\n    memcpy(array->old_data, old_data, BLOCK_SIZE);\n    memcpy(array->new_data, new_data, BLOCK_SIZE);\n    memcpy(array->new_parity, new_parity, BLOCK_SIZE);\n    \n    /* Ensure log is persisted (simulated with memory barrier) */\n    asm volatile(\"\" ::: \"memory\");\n\n    /* Step 4: Write data and parity atomically */\n    memcpy(array->disks[array->parity_disk][stripe], new_parity, BLOCK_SIZE);\n    asm volatile(\"\" ::: \"memory\");  /* Ensure parity write completes */\n    memcpy(array->disks[disk][stripe], new_data, BLOCK_SIZE);\n    asm volatile(\"\" ::: \"memory\");  /* Ensure data write completes */\n\n    /* Step 5: Clear journal after successful write */\n    array->valid = 0;\n    \n    /* Mark stripe as dirty in recovery bitmap */\n    used(array, stripe, disk);\n    \n    /* Verify parity consistency */\n    if (verify_parity(array, stripe) < 0) {\n        /* Should not happen - indicates hardware failure */\n        return -2;\n    }\n    \n    return 0;\n}\n\n/* Recovery function called after crash */\nint raid5_recover(struct raid5_array *array) {\n    if (!array) return -1;\n    \n    /* Check if there's an incomplete operation in the journal */\n    if (array->valid) {\n        int stripe = array->stripe;\n        int disk = array->disk;\n        \n        /* Check if data write completed */\n        if (memcmp(array->disks[disk][stripe], array->new_data, BLOCK_SIZE) == 0) {\n            /* Data was written, check parity */\n            if (memcmp(array->disks[array->parity_disk][stripe], \n                      array->new_parity, BLOCK_SIZE) != 0) {\n                /* Parity not updated - complete the operation */\n                memcpy(array->disks[array->parity_disk][stripe], \n                       array->new_parity, BLOCK_SIZE);\n            }\n        } else {\n            /* Data not written - check if parity was written */\n            if (memcmp(array->disks[array->parity_disk][stripe], \n                      array->new_parity, BLOCK_SIZE) == 0) {\n                /* Parity was written but data wasn't - roll back parity */\n                uint8_t rollback_parity[BLOCK_SIZE];\n                for (int i = 0; i < BLOCK_SIZE; i++) {\n                    rollback_parity[i] = array->new_parity[i] \n                                       ^ array->old_data[i] \n                                       ^ array->new_data[i];\n                }\n                memcpy(array->disks[array->parity_disk][stripe], \n                       rollback_parity, BLOCK_SIZE);\n            }\n            /* If neither was written, operation was not started */\n        }\n        \n        /* Clear journal after recovery */\n        array->valid = 0;\n    }\n    \n    /* Reverify all stripes */\n    for (int stripe = 0; stripe < 100; stripe++) {\n        if (verify_parity(array, stripe) < 0) {\n            /* Reconstruct corrupted stripe */\n            setup_stripe(array, stripe);\n        }\n    }\n    \n    return 0;\n}"
+  },
+  "score": 0.3,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.3
+  },
+  "error": null,
+  "error_traceback": null
+}

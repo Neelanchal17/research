@@ -1,0 +1,25 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-18T12:24:29.385871",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260117_195222",
+  "question_path": "crash_consistency/basic_implementation/question_04",
+  "input_tokens": 1142,
+  "output_tokens": 9685,
+  "total_tokens": 10827,
+  "prompt_length": 4914,
+  "llm_response": {
+    "code": "#include <string.h>\n#include <stdbool.h>\n\nvoid recovery_init(RecoveryManager *rm) {\n    rm->record_count = 0;\n    rm->committed_count = 0;\n    rm->aborted_count = 0;\n}\n\nvoid recovery_add_record(RecoveryManager *rm, RecordType type, int txn_id, int block_id, const uint8_t *data, size_t len) {\n    if (rm->record_count >= MAX_LOG_RECORDS) {\n        return;\n    }\n\n    LogRecord *rec = &rm->records[rm->record_count];\n    rec->type = type;\n    rec->txn_id = txn_id;\n    rec->block_id = block_id;\n    rec->data_len = 0;\n\n    if (type == REC_WRITE && data != NULL && len > 0) {\n        size_t to_copy = (len > MAX_DATA_SIZE) ? MAX_DATA_SIZE : len;\n        memcpy(rec->data, data, to_copy);\n        rec->data_len = to_copy;\n    }\n\n    rm->record_count++;\n\n    if (type == REC_COMMIT) {\n        bool found = false;\n        for (int i = 0; i < rm->committed_count; i++) {\n            if (rm->committed_txns[i] == txn_id) {\n                found = true;\n                break;\n            }\n        }\n        if (!found) {\n            for (int i = 0; i < rm->aborted_count; i++) {\n                if (rm->aborted_txns[i] == txn_id) {\n                    for (int j = i; j < rm->aborted_count - 1; j++) {\n                        rm->aborted_txns[j] = rm->aborted_txns[j + 1];\n                    }\n                    rm->aborted_count--;\n                    break;\n                }\n            }\n            if (rm->committed_count < 64) {\n                rm->committed_txns[rm->committed_count] = txn_id;\n                rm->committed_count++;\n            }\n        }\n    } else if (type == REC_ABORT) {\n        bool found = false;\n        for (int i = 0; i < rm->aborted_count; i++) {\n            if (rm->aborted_txns[i] == txn_id) {\n                found = true;\n                break;\n            }\n        }\n        if (!found) {\n            for (int i = 0; i < rm->committed_count; i++) {\n                if (rm->committed_txns[i] == txn_id) {\n                    for (int j = i; j < rm->committed_count - 1; j++) {\n                        rm->committed_txns[j] = rm->committed_txns[j + 1];\n                    }\n                    rm->committed_count--;\n                    break;\n                }\n            }\n            if (rm->aborted_count < 64) {\n                rm->aborted_txns[rm->aborted_count] = txn_id;\n                rm->aborted_count++;\n            }\n        }\n    }\n}\n\nbool recovery_is_aborted(RecoveryManager *rm, int txn_id) {\n    for (int i = 0; i < rm->aborted_count; i++) {\n        if (rm->aborted_txns[i] == txn_id) {\n            return true;\n        }\n    }\n    return false;\n}\n\nbool recovery_is_committed(RecoveryManager *rm, int txn_id) {\n    for (int i = 0; i < rm->committed_count; i++) {\n        if (rm->committed_txns[i] == txn_id) {\n            return true;\n        }\n    }\n    return false;\n}\n\nint recovery_recover(RecoveryManager *rm, ReplayWrite *out_writes, int max_writes) {\n    int count = 0;\n    for (int i = 0; i < rm->record_count; i++) {\n        if (count >= max_writes) {\n            break;\n        }\n        if (rm->records[i].type == REC_WRITE) {\n            if (recovery_is_committed(rm, rm->records[i].txn_id)) {\n                ReplayWrite *rw = &out_writes[count];\n                rw->block_id = rm->records[i].block_id;\n                rw->data_len = rm->records[i].data_len;\n                memcpy(rw->data, rm->records[i].data, rw->data_len);\n                count++;\n            }\n        }\n    }\n    return count;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Committed transaction replayed... PASS\nTest 2: Committed txn in set... PASS\nTest 3: Aborted not replayed... PASS\nTest 4: Aborted in set... PASS\nTest 5: Uncommitted not replayed... PASS\n\nScore: 5/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

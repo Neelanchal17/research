@@ -1,0 +1,35 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-13T01:30:56.727722",
+  "model": "sglang-deepseek-v3.2",
+  "question_path": "data_integrity/performance_optimizations/question_02",
+  "input_tokens": 867,
+  "output_tokens": 1029,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <time.h>\n\nstruct btrfs_device {\n    char *name;\n    int devid;\n    u32 error_count;\n    unsigned long last_error_jiffies;\n    struct list_head list;\n};\n\nstruct btrfs_fs_info {\n    int num_devices;\n    struct btrfs_device *devices;\n};\n\nstruct parallel_scrub_ctx {\n    struct btrfs_fs_info *fs_info;\n    struct workqueue_struct *scrub_wq;\n    atomic_t active_workers;\n    int max_parallel;\n    struct list_head disk_list;\n    spinlock_t lock;\n    struct {\n        struct btrfs_device *dev;\n        u32 error_count;\n        unsigned long last_error_jiffies;\n    } device_errors[MAX_DEVICES];\n};\n\ntypedef unsigned long u32;\ntypedef unsigned long long u64;\ntypedef long long time64_t;\n\ntime64_t ktime_get_real_seconds(void) {\n    return time(NULL);\n}\n\nint compare_error_count(void *priv, struct list_head *a, struct list_head *b) {\n    struct btrfs_device *dev_a = list_entry(a, struct btrfs_device, list);\n    struct btrfs_device *dev_b = list_entry(b, struct btrfs_device, list);\n    if (dev_a->error_count > dev_b->error_count) return -1;\n    if (dev_a->error_count < dev_b->error_count) return 1;\n    return 0;\n}\n\nstatic int get_current_parallelism(struct parallel_scrub_ctx *ctx) {\n    time_t rawtime;\n    struct tm *tm;\n    time(&rawtime);\n    tm = localtime(&rawtime);\n    if (tm->tm_hour >= 8 && tm->tm_hour < 18) {\n        return ctx->max_parallel / 2;\n    }\n    return ctx->max_parallel;\n}\n\nstatic void prioritize_disks(struct parallel_scrub_ctx *ctx) {\n    list_sort(NULL, &ctx->disk_list, compare_error_count);\n}\n\nstatic void scrub_worker(struct work_struct *work) {\n    struct scrub_work *sw = container_of(work, struct scrub_work, work);\n    struct btrfs_device *dev = sw->dev;\n    atomic_inc(&ctx->active_workers);\n    perform_scrub_on_device(dev);\n    atomic_dec(&ctx->active_workers);\n    kfree(sw);\n}\n\nvoid start_parallel_scrub(struct parallel_scrub_ctx *ctx) {\n    struct btrfs_device *dev;\n    int max_workers = get_current_parallelism(ctx);\n    int active = atomic_read(&ctx->active_workers);\n    prioritize_disks(ctx);\n    list_for_each_entry(dev, &ctx->disk_list, list) {\n        if (active >= max_workers) {\n            break;\n        }\n        struct scrub_work *sw = kmalloc(sizeof(*sw), GFP_KERNEL);\n        if (!sw) {\n            continue;\n        }\n        INIT_WORK(&sw->work, scrub_worker);\n        sw->dev = dev;\n        queue_work(ctx->scrub_wq, &sw->work);\n        active++;\n    }\n}\n\nint calculate_expected_scrub_time(int original_time, int max_parallel, int throttled_parallel) {\n    double effective_parallel = (max_parallel * 10 + throttled_parallel * 14) / 24.0;\n    return (int)(original_time / effective_parallel);\n}\n\nint main() {\n    int original_time = 168;\n    int max_parallel = 8;\n    int throttled_parallel = max_parallel / 2;\n    int expected_time = calculate_expected_scrub_time(original_time, max_parallel, throttled_parallel);\n    printf(\"Original scrub time: %d hours\\n\", original_time);\n    printf(\"Expected scrub time with parallelization: %d hours\\n\", expected_time);\n    return 0;\n}"
+  },
+  "score": 0.85,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.85,
+    "parallelization_covered": true,
+    "throttling_covered": false,
+    "calculation_covered": true,
+    "parallelization_keywords_found": [
+      "parallel",
+      "max_parallel",
+      "worker"
+    ],
+    "throttling_keywords_found": [
+      "throttl"
+    ],
+    "calculation_keywords_found": [
+      "168",
+      "priorit",
+      "error"
+    ]
+  },
+  "error": null,
+  "prompt_length": 3098,
+  "total_tokens": 1896
+}

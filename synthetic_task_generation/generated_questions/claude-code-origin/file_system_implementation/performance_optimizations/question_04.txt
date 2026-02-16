@@ -1,0 +1,133 @@
+# Performance Optimization Question 4: Buffer Cache Write-Back
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** File System Implementation, Buffer Cache, Write Performance
+**Language:** C
+
+**Performance Metric:** Write throughput (MB/s)
+**Measurement Method:** Time 1000 random block writes with flush
+**Baseline:** 10 MB/s with synchronous writes
+**Target:** >50 MB/s with delayed write-back
+
+**Potential Optimization Methods:**
+- Batch dirty blocks before writing
+- Use dirty list to track modified blocks
+- Coalesce adjacent dirty blocks
+- Background flush thread simulation
+
+**Task:**
+Optimize the buffer cache to batch writes and improve write throughput.
+
+**Unoptimized Code:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define CACHE_SIZE 64
+#define BLOCK_SIZE 512
+
+struct buffer {
+    uint32_t block_num;
+    uint8_t data[BLOCK_SIZE];
+    bool valid;
+    bool dirty;
+};
+
+struct buffer_cache {
+    struct buffer buffers[CACHE_SIZE];
+    int write_count;
+};
+
+/* Baseline: Immediate write-through */
+int cache_write_sync(struct buffer_cache *bc, uint32_t block, const void *data) {
+    for (int i = 0; i < CACHE_SIZE; i++) {
+        if (bc->buffers[i].valid && bc->buffers[i].block_num == block) {
+            memcpy(bc->buffers[i].data, data, BLOCK_SIZE);
+            /* Synchronous disk write simulated */
+            bc->write_count++;
+            return 0;
+        }
+    }
+    return -1;
+}
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define CACHE_SIZE 64
+#define BLOCK_SIZE 512
+
+struct buffer {
+    uint32_t block_num;
+    uint8_t data[BLOCK_SIZE];
+    bool valid;
+    bool dirty;
+};
+
+struct buffer_cache {
+    struct buffer buffers[CACHE_SIZE];
+    int write_count;
+    int dirty_count;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct buffer_cache bc;
+    uint8_t data[BLOCK_SIZE];
+    int passed = 0;
+
+    memset(data, 0xAA, BLOCK_SIZE);
+
+    /* Test 1: Write marks dirty without immediate disk write */
+    cache_init(&bc);
+    cache_write(&bc, 10, data);
+    if (bc.write_count == 0 && bc.dirty_count == 1) {
+        printf("Test 1 (delayed write): PASS\n"); passed++;
+    } else { printf("Test 1 (delayed write): FAIL\n"); }
+
+    /* Test 2: Multiple writes to same block don't increase dirty count */
+    cache_write(&bc, 10, data);
+    cache_write(&bc, 10, data);
+    if (bc.dirty_count == 1) {
+        printf("Test 2 (coalesce): PASS\n"); passed++;
+    } else { printf("Test 2 (coalesce): FAIL\n"); }
+
+    /* Test 3: Flush writes all dirty blocks */
+    cache_write(&bc, 20, data);
+    cache_write(&bc, 30, data);
+    int flushed = cache_flush(&bc);
+    if (flushed == 3 && bc.dirty_count == 0) {
+        printf("Test 3 (flush): PASS\n"); passed++;
+    } else { printf("Test 3 (flush %d): FAIL\n", flushed); }
+
+    /* Test 4: Batch efficiency */
+    cache_init(&bc);
+    for (int i = 0; i < 50; i++) {
+        cache_write(&bc, i, data);
+    }
+    if (bc.write_count == 0 && bc.dirty_count == 50) {
+        printf("Test 4 (batch): PASS\n"); passed++;
+    } else { printf("Test 4 (batch): FAIL\n"); }
+
+    printf("Score: %d/4\n", passed);
+    return passed >= 3 ? 0 : 1;
+}
+```
+
+**Required Implementation:**
+```c
+void cache_init(struct buffer_cache *bc);
+int cache_write(struct buffer_cache *bc, uint32_t block, const void *data);
+int cache_flush(struct buffer_cache *bc);
+```
+
+**Scoring:**
+- Correctness tests: 50%
+- Efficiency tests: 50%
+- Pass threshold: 3/4 tests

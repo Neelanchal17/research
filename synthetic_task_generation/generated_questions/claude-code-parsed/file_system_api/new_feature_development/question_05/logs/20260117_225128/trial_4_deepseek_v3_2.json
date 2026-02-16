@@ -1,0 +1,45 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T22:59:16.460679",
+  "model": "deepseek_v3",
+  "run_timestamp": "20260117_225128",
+  "question_path": "file_system_api/new_feature_development/question_05",
+  "input_tokens": 1876,
+  "output_tokens": 2347,
+  "total_tokens": 4223,
+  "llm_response": {
+    "code": "#include <errno.h>\n\nvoid acl_init_from_mode(acl_t *acl, s32 owner_perms, s32 group_perms, s32 other_perms) {\n    acl->count = 0;\n    \n    /* ACL_USER_OBJ - owner */\n    acl->entries[acl->count].tag = ACL_USER_OBJ;\n    acl->entries[acl->count].qualifier = 0;\n    acl->entries[acl->count].permissions = owner_perms;\n    acl->count++;\n    \n    /* ACL_GROUP_OBJ - owning group */\n    acl->entries[acl->count].tag = ACL_GROUP_OBJ;\n    acl->entries[acl->count].qualifier = 0;\n    acl->entries[acl->count].permissions = group_perms;\n    acl->count++;\n    \n    /* ACL_OTHER - others */\n    acl->entries[acl->count].tag = ACL_OTHER;\n    acl->entries[acl->count].qualifier = 0;\n    acl->entries[acl->count].permissions = other_perms;\n    acl->count++;\n}\n\nint acl_set_entry(acl_t *acl, s32 tag, s32 qualifier, s32 permissions) {\n    /* Check if ACL is full */\n    if (acl->count >= MAX_ACL_ENTRIES) {\n        return -1;\n    }\n    \n    /* Validate tag */\n    if (!(tag == ACL_USER_OBJ || tag == ACL_USER || tag == ACL_GROUP_OBJ || \n          tag == ACL_GROUP || tag == ACL_MASK || tag == ACL_OTHER)) {\n        return -1;\n    }\n    \n    /* Validate permissions */\n    if (permissions < 0 || permissions > 7) {\n        return -1;\n    }\n    \n    /* Check for existing entry with same tag and qualifier */\n    for (int i = 0; i < acl->count; i++) {\n        if (acl->entries[i].tag == tag && acl->entries[i].qualifier == qualifier) {\n            /* Update existing entry */\n            acl->entries[i].permissions = permissions;\n            return 0;\n        }\n    }\n    \n    /* Add new entry */\n    acl->entries[acl->count].tag = tag;\n    acl->entries[acl->count].qualifier = qualifier;\n    acl->entries[acl->count].permissions = permissions;\n    acl->count++;\n    \n    return 0;\n}\n\nint acl_remove_entry(acl_t *acl, s32 tag, s32 qualifier) {\n    for (int i = 0; i < acl->count; i++) {\n        if (acl->entries[i].tag == tag && acl->entries[i].qualifier == qualifier) {\n            /* Shift remaining entries left */\n            for (int j = i; j < acl->count - 1; j++) {\n                acl->entries[j] = acl->entries[j + 1];\n            }\n            acl->count--;\n            return 0;\n        }\n    }\n    return -1;\n}\n\nint acl_check_access(acl_t *acl, s32 owner_uid, s32 owner_gid, s32 user_uid, s32 user_gid, s32 *groups, int ngroups, s32 requested) {\n    int mask_perms = 7; /* Default mask if not present */\n    \n    /* Find mask entry if present */\n    for (int i = 0; i < acl->count; i++) {\n        if (acl->entries[i].tag == ACL_MASK) {\n            mask_perms = acl->entries[i].permissions;\n            break;\n        }\n    }\n    \n    /* Check ACL_USER_OBJ (owner) */\n    if (user_uid == owner_uid) {\n        for (int i = 0; i < acl->count; i++) {\n            if (acl->entries[i].tag == ACL_USER_OBJ) {\n                if ((acl->entries[i].permissions & requested) == requested) {\n                    return 0;\n                }\n                return -EACCES;\n            }\n        }\n    }\n    \n    /* Check ACL_USER entries */\n    for (int i = 0; i < acl->count; i++) {\n        if (acl->entries[i].tag == ACL_USER && acl->entries[i].qualifier == user_uid) {\n            int effective_perms = acl->entries[i].permissions & mask_perms;\n            if ((effective_perms & requested) == requested) {\n                return 0;\n            }\n            return -EACCES;\n        }\n    }\n    \n    /* Check ACL_GROUP_OBJ (owning group) */\n    if (user_gid == owner_gid) {\n        for (int i = 0; i < acl->count; i++) {\n            if (acl->entries[i].tag == ACL_GROUP_OBJ) {\n                int effective_perms = acl->entries[i].permissions & mask_perms;\n                if ((effective_perms & requested) == requested) {\n                    return 0;\n                }\n                /* Continue checking other groups */\n                break;\n            }\n        }\n    }\n    \n    /* Check supplementary groups against ACL_GROUP_OBJ */\n    for (int g = 0; g < ngroups; g++) {\n        if (groups[g] == owner_gid) {\n            for (int i = 0; i < acl->count; i++) {\n                if (acl->entries[i].tag == ACL_GROUP_OBJ) {\n                    int effective_perms = acl->entries[i].permissions & mask_perms;\n                    if ((effective_perms & requested) == requested) {\n                        return 0;\n                    }\n                    break;\n                }\n            }\n            break;\n        }\n    }\n    \n    /* Check ACL_GROUP entries */\n    for (int i = 0; i < acl->count; i++) {\n        if (acl->entries[i].tag == ACL_GROUP) {\n            int group_gid = acl->entries[i].qualifier;\n            \n            /* Check primary group */\n            if (user_gid == group_gid) {\n                int effective_perms = acl->entries[i].permissions & mask_perms;\n                if ((effective_perms & requested) == requested) {\n                    return 0;\n                }\n                continue;\n            }\n            \n            /* Check supplementary groups */\n            for (int g = 0; g < ngroups; g++) {\n                if (groups[g] == group_gid) {\n                    int effective_perms = acl->entries[i].permissions & mask_perms;\n                    if ((effective_perms & requested) == requested) {\n                        return 0;\n                    }\n                    break;\n                }\n            }\n        }\n    }\n    \n    /* Check ACL_OTHER */\n    for (int i = 0; i < acl->count; i++) {\n        if (acl->entries[i].tag == ACL_OTHER) {\n            if ((acl->entries[i].permissions & requested) == requested) {\n                return 0;\n            }\n            return -EACCES;\n        }\n    }\n    \n    /* Default deny */\n    return -EACCES;\n}\n\ns32 acl_get_effective(acl_t *acl, s32 tag, s32 qualifier) {\n    int mask_perms = 7; /* Default mask if not present */\n    \n    /* Find mask entry if present */\n    for (int i = 0; i < acl->count; i++) {\n        if (acl->entries[i].tag == ACL_MASK) {\n            mask_perms = acl->entries[i].permissions;\n            break;\n        }\n    }\n    \n    /* Find the requested entry */\n    for (int i = 0; i < acl->count; i++) {\n        if (acl->entries[i].tag == tag && acl->entries[i].qualifier == qualifier) {\n            if (tag == ACL_USER_OBJ || tag == ACL_OTHER) {\n                /* USER_OBJ and OTHER are not affected by mask */\n                return acl->entries[i].permissions;\n            } else {\n                /* USER, GROUP_OBJ, and GROUP entries are masked */\n                return acl->entries[i].permissions & mask_perms;\n            }\n        }\n    }\n    \n    /* Entry not found */\n    return 0;\n}\n\ns32 acl_to_mode(acl_t *acl) {\n    s32 mode = 0;\n    \n    /* Find USER_OBJ entry */\n    for (int i = 0; i < acl->count; i++) {\n        if (acl->entries[i].tag == ACL_USER_OBJ) {\n            mode |= (acl->entries[i].permissions << 6);\n            break;\n        }\n    }\n    \n    /* Find GROUP_OBJ entry */\n    for (int i = 0; i < acl->count; i++) {\n        if (acl->entries[i].tag == ACL_GROUP_OBJ) {\n            mode |= (acl->entries[i].permissions << 3);\n            break;\n        }\n    }\n    \n    /* Find OTHER entry */\n    for (int i = 0; i < acl->count; i++) {\n        if (acl->entries[i].tag == ACL_OTHER) {\n            mode |= acl->entries[i].permissions;\n            break;\n        }\n    }\n    \n    return mode;\n}"
+  },
+  "score": 0.7083333333333333,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7083333333333333,
+    "compiled": true,
+    "tests_passed": 7,
+    "tests_total": 12,
+    "passed_tests": [
+      "named user",
+      "named user no exec",
+      "mask effective",
+      "named group",
+      "remove entry",
+      "stress 500 ops",
+      "group priority"
+    ],
+    "failed_tests": [
+      "init from mode",
+      "owner access",
+      "complex groups",
+      "mask semantics",
+      "mode reconstruction"
+    ],
+    "correctness_score": 0.5833333333333334,
+    "performance_score": 1.0,
+    "student_time": 0.000793,
+    "reference_time": 0.000789,
+    "performance_ratio": 1.0050697084917617,
+    "output": "Test 1 (init from mode): FAIL (mode=77544)\nTest 2 (owner access): FAIL\nTest 3 (named user): PASS\nTest 4 (named user no exec): PASS\nTest 5 (mask effective): PASS\nTest 6 (named group): PASS\nTest 7 (remove entry): PASS\nTest 8 (stress 500 ops): PASS\nTest 9 (complex groups): FAIL\nTest 10 (mask semantics): FAIL\nTest 11 (group priority): PASS\nTest 12 (mode reconstruction): FAIL (mode=77544)\nScore: 7/12\nPERF_TIME: 0.000793\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

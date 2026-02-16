@@ -1,0 +1,192 @@
+# Debugging Question 3: DMA Buffer Alignment Bug
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** I/O Devices, DMA, Memory Alignment
+**Language:** C
+
+**Context:**
+This DMA setup code does not properly validate buffer alignment, which can cause
+data corruption or hardware errors on systems requiring aligned DMA transfers.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stddef.h>
+  3  #include <errno.h>
+  4
+  5  #define DMA_MAX_TRANSFER 65536
+  6  #define DMA_START        0x01
+  7  #define DMA_ALIGNMENT    64   /* Cache line alignment */
+  8
+  9  struct dma_controller {
+ 10      uintptr_t src_addr;
+ 11      size_t length;
+ 12      uint32_t control;
+ 13  };
+ 14
+ 15  int setup_dma_transfer(struct dma_controller *dma, void *buffer, size_t size) {
+ 16      dma->src_addr = (uintptr_t)buffer;
+ 17      dma->length = size;
+ 18
+ 19      if (size > DMA_MAX_TRANSFER) {
+ 20          return -1;
+ 21      }
+ 22
+ 23      dma->control = DMA_START;
+ 24      return 0;
+ 25  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 16-17 (buffer address is used without checking alignment,
+and length is set before size validation; no alignment check exists anywhere)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 15  int setup_dma_transfer(struct dma_controller *dma, void *buffer, size_t size) {
+ 16      /* Check alignment first */
+ 17      if ((uintptr_t)buffer % DMA_ALIGNMENT != 0) {
+ 18          return -EINVAL;
+ 19      }
+ 20
+ 21      /* Validate size before using */
+ 22      if (size == 0 || size > DMA_MAX_TRANSFER) {
+ 23          return -1;
+ 24      }
+ 25
+ 26      dma->src_addr = (uintptr_t)buffer;
+ 27      dma->length = size;
+ 28      dma->control = DMA_START;
+ 29      return 0;
+ 30  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <errno.h>
+#include <stdlib.h>
+
+#define DMA_MAX_TRANSFER 65536
+#define DMA_START        0x01
+#define DMA_ALIGNMENT    64
+
+struct dma_controller {
+    uintptr_t src_addr;
+    size_t length;
+    uint32_t control;
+};
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+int main() {
+    struct dma_controller dma;
+    int passed = 0;
+
+    /* Test 1: Aligned buffer should succeed */
+    void *aligned = aligned_alloc(DMA_ALIGNMENT, 4096);
+    if (aligned) {
+        dma.control = 0;
+        int ret = setup_dma_transfer(&dma, aligned, 4096);
+        if (ret == 0 && dma.control == DMA_START) {
+            printf("Test 1 (aligned buffer): PASS\n");
+            passed++;
+        } else {
+            printf("Test 1 (aligned buffer): FAIL (ret=%d)\n", ret);
+        }
+        free(aligned);
+    }
+
+    /* Test 2: Unaligned buffer should fail */
+    char unaligned_buf[128];
+    void *unaligned = (void*)((uintptr_t)(unaligned_buf + 1) | 1);  /* Ensure misaligned */
+    dma.control = 0;
+    int ret = setup_dma_transfer(&dma, unaligned, 64);
+    if (ret != 0 && dma.control != DMA_START) {
+        printf("Test 2 (unaligned buffer): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (unaligned buffer): FAIL (ret=%d, control=%d)\n", ret, dma.control);
+    }
+
+    /* Test 3: Size too large should fail */
+    aligned = aligned_alloc(DMA_ALIGNMENT, 4096);
+    if (aligned) {
+        dma.control = 0;
+        ret = setup_dma_transfer(&dma, aligned, DMA_MAX_TRANSFER + 1);
+        if (ret != 0) {
+            printf("Test 3 (size too large): PASS\n");
+            passed++;
+        } else {
+            printf("Test 3 (size too large): FAIL\n");
+        }
+        free(aligned);
+    }
+
+    /* Test 4: Zero size should fail */
+    aligned = aligned_alloc(DMA_ALIGNMENT, 4096);
+    if (aligned) {
+        dma.control = 0;
+        ret = setup_dma_transfer(&dma, aligned, 0);
+        if (ret != 0) {
+            printf("Test 4 (zero size): PASS\n");
+            passed++;
+        } else {
+            printf("Test 4 (zero size): FAIL\n");
+        }
+        free(aligned);
+    }
+
+    /* Test 5: Valid small transfer */
+    aligned = aligned_alloc(DMA_ALIGNMENT, 64);
+    if (aligned) {
+        dma.control = 0;
+        ret = setup_dma_transfer(&dma, aligned, 64);
+        if (ret == 0 && dma.src_addr == (uintptr_t)aligned && dma.length == 64) {
+            printf("Test 5 (small transfer): PASS\n");
+            passed++;
+        } else {
+            printf("Test 5 (small transfer): FAIL\n");
+        }
+        free(aligned);
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed == 5 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+
+    # Check line identification (30%)
+    if any(x in line_answer for x in ["16", "17"]):
+        score += 0.3
+
+    # Compile and run (70%)
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+
+    return {
+        "score": score,
+        "line_correct": any(x in line_answer for x in ["16", "17"]),
+        "compiled": result.success,
+        "tests_passed": result.passed,
+        "tests_total": result.total
+    }
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

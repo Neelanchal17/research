@@ -1,0 +1,38 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T15:27:45.611465",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "file_system_api/performance_optimizations/question_09",
+  "input_tokens": 1219,
+  "output_tokens": 1826,
+  "total_tokens": 3045,
+  "prompt_length": 4992,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <errno.h>\n#include <unistd.h>   // for pread\n#include <stdbool.h>\n\n/* The structures and types are provided by the test harness */\n/* typedefs for kernel\u2011style types are already defined there */\n\n/* Forward declaration of comparator used by qsort */\nstatic int cmp_req_offset(const void *a, const void *b)\n{\n    const struct read_request *ra = (const struct read_request *)a;\n    const struct read_request *rb = (const struct read_request *)b;\n\n    if (ra->offset < rb->offset)\n        return -1;\n    if (ra->offset > rb->offset)\n        return 1;\n    return 0;\n}\n\n/**\n * Initializes the read scheduler to an empty state.\n */\nvoid sched_init(struct read_scheduler *sched)\n{\n    if (!sched)\n        return;\n    sched->count = 0;\n    sched->seeks_performed = 0;\n    sched->bytes_read = 0;\n    /* Zero out the request array for good measure */\n    memset(sched->requests, 0, sizeof(sched->requests));\n}\n\n/**\n * Adds a read request to the scheduler.\n */\nint sched_add_read(struct read_scheduler *sched, u64 offset, size_t size, void *buffer)\n{\n    if (!sched)\n        return -EINVAL;\n    if (sched->count >= MAX_REQUESTS)\n        return -ENOSPC;\n\n    struct read_request *req = &sched->requests[sched->count];\n    req->offset = offset;\n    req->size = size;\n    req->buffer = buffer;\n    req->completed = 0;\n    sched->count++;\n    return 0;\n}\n\n/**\n * Executes all pending read requests, sorting by offset to minimise seeks.\n */\nint sched_execute(struct read_scheduler *sched, int fd)\n{\n    if (!sched)\n        return -EINVAL;\n    if (sched->count == 0)\n        return 0;\n\n    /* Sort the request array by offset \u2013 only the first \u2018count\u2019 elements are relevant */\n    qsort(sched->requests, (size_t)sched->count, sizeof(struct read_request), cmp_req_offset);\n\n    u64 last_end = 0;          /* End offset of the previous request */\n    bool first = true;\n    sched->seeks_performed = 0;\n    sched->bytes_read = 0;\n\n    for (u32 i = 0; i < (u32)sched->count; ++i) {\n        struct read_request *req = &sched->requests[i];\n        if (first) {\n            sched->seeks_performed++;      /* The first request always incurs a seek */\n            first = false;\n        } else {\n            if (req->offset != last_end) {\n                /* Non\u2011contiguous \u2013 a new seek is required */\n                sched->seeks_performed++;\n            }\n        }\n\n        /* Perform the actual read using pread to avoid changing the file pointer */\n        ssize_t ret = pread(fd, req->buffer, req->size, (off_t)req->offset);\n        if (ret < 0) {\n            /* On error we stop processing further requests */\n            return -errno;\n        }\n        req->completed = 1;\n        sched->bytes_read += (size_t)ret;\n        last_end = req->offset + req->size;\n        /* If fewer bytes than requested were read, we treat it as EOF \u2013 continue */\n    }\n\n    return (int)sched->bytes_read;\n}\n\n/**\n * Returns the number of seek operations performed during execution.\n */\nu32 sched_get_seeks(struct read_scheduler *sched)\n{\n    if (!sched)\n        return 0;\n    return (u32)sched->seeks_performed;\n}\n\n/**\n * Calculates the efficiency as bytes read per seek operation.\n */\nfloat sched_efficiency(struct read_scheduler *sched)\n{\n    if (!sched || sched->seeks_performed == 0)\n        return 0.0f;\n    return (float)sched->bytes_read / (float)sched->seeks_performed;\n}\n"
+  },
+  "score": 0.5249999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5249999999999999,
+    "compiled": true,
+    "tests_passed": 3,
+    "tests_total": 4,
+    "passed_tests": [
+      "add requests",
+      "sorted order",
+      "coalesce"
+    ],
+    "failed_tests": [
+      "efficiency 0.0"
+    ],
+    "correctness_score": 0.75,
+    "performance_score": 0.0,
+    "student_time": 0.000797,
+    "reference_time": 0.000236,
+    "performance_ratio": 3.3771186440677967,
+    "output": "Test 1 (add requests): PASS\nTest 2 (sorted order): PASS (seeks=0)\nTest 3 (coalesce): PASS (seeks=0)\nTest 4 (efficiency 0.0): FAIL\nScore: 3/4\nPERF_TIME: 0.000797\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

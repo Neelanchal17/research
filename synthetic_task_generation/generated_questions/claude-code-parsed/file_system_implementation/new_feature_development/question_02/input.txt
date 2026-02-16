@@ -1,0 +1,108 @@
+# New Feature Development Question 2: Fast Symlink Extension (Linux Kernel Compatible)
+
+## Background
+Ext4 supports "fast" symlinks where the target path is stored inline in the inode's `i_block[]` array (up to 60 bytes) and "slow" symlinks using a data block for longer paths. This task extends fast symlink support to use the extended attribute area for medium-length paths (61-256 bytes). The `ext4_symlink()` function in `namei.c` handles symlink creation, choosing storage based on path length.
+
+**Linux Source Files Reference:**
+- `fs/ext4/symlink.c` - Symlink read operations (`ext4_get_link`)
+- `fs/ext4/namei.c` - Symlink creation (`ext4_symlink`)
+- `fs/ext4/inode.c` - Inline data handling
+
+## Linux Source Files to Modify
+
+```
+fs/ext4/symlink.c        - Modify symlink read/create operations
+fs/ext4/inode.c          - Extend inline data handling for symlinks
+fs/ext4/namei.c          - Update symlink creation path
+fs/ext4/ext4.h           - Add constants and inline functions
+```
+
+## Task
+
+Implement symlink storage with three tiers:
+1. Fast symlink in `i_block[]` for paths <= 60 bytes
+2. Xattr storage for paths 61-256 bytes (new)
+3. Data block for paths > 256 bytes
+
+## Required Implementation
+
+```c
+#include <linux/types.h>
+
+#define EXT4_FAST_SYMLINK_MAX   60
+#define EXT4_XATTR_SYMLINK_MAX  256
+#define EXT4_INODE_SYMLINK_XATTR 0x00100000
+
+struct ext4_symlink_inode {
+    u32 i_ino;
+    __le32 i_size;
+    __le32 i_flags;
+    u8 i_block[60];           /* Fast symlink storage */
+    u8 i_xattr_data[256];     /* Xattr symlink storage */
+    __le32 i_data_block;      /* Block pointer for long symlinks */
+};
+
+/**
+ * Initialize a symlink inode with the given target path.
+ * @param si Pointer to the symlink_inode structure to initialize
+ * @param target Null-terminated target path string
+ */
+void symlink_init(struct symlink_inode *si, const char *target);
+
+/**
+ * Read the target path of a symbolic link.
+ * @param si Pointer to the symlink_inode structure
+ * @param buf Buffer to store the target path
+ * @param buflen Maximum size of the buffer
+ * @return Number of bytes read (target length) on success, limited by buflen
+ */
+int symlink_read(struct symlink_inode *si, char *buf, int buflen);
+```
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define MAX_PATH 256
+#define S_IFLNK 0120000
+
+struct symlink_inode {
+    uint32_t mode;
+    uint32_t size;
+    char target[MAX_PATH];
+};
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, file operations work correctly
+2. **Space Efficiency (30%)**: Fragmentation, utilization
+3. **Performance (30%)**: Read/write/seek times
+
+Different allocation and indexing algorithms may achieve different efficiency scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

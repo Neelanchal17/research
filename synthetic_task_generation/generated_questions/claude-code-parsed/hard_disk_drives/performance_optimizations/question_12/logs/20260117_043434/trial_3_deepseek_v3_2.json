@@ -1,0 +1,30 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T06:23:20.625122",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "hard_disk_drives/performance_optimizations/question_12",
+  "input_tokens": 935,
+  "output_tokens": 7939,
+  "total_tokens": 8874,
+  "prompt_length": 4042,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <math.h>\n\nvoid profiler_init(struct seek_profiler *prof) {\n    if (!prof) return;\n    memset(prof, 0, sizeof(struct seek_profiler));\n    prof->default_time_per_track = 0.0;\n}\n\nstatic int find_sample_index(struct seek_profiler *prof, int distance) {\n    for (int i = 0; i < prof->sample_count; i++) {\n        if (prof->samples[i].distance == distance) {\n            return i;\n        }\n    }\n    return -1;\n}\n\nstatic void update_default_time(struct seek_profiler *prof) {\n    if (prof->sample_count == 0) {\n        prof->default_time_per_track = 0.0;\n        return;\n    }\n    \n    double total_weight = 0.0;\n    double weighted_sum = 0.0;\n    \n    for (int i = 0; i < prof->sample_count; i++) {\n        struct seek_sample *s = &prof->samples[i];\n        if (s->distance > 0) {\n            double time_per_track = s->time_ms / s->distance;\n            weighted_sum += time_per_track * s->count;\n            total_weight += s->count;\n        }\n    }\n    \n    if (total_weight > 0.0) {\n        prof->default_time_per_track = weighted_sum / total_weight;\n    } else {\n        prof->default_time_per_track = 0.0;\n    }\n}\n\nvoid profiler_record_seek(struct seek_profiler *prof, int from_track, int to_track, double time_ms) {\n    if (!prof || time_ms < 0.0) return;\n    \n    int distance = abs(from_track - to_track);\n    if (distance == 0) return;\n    \n    int idx = find_sample_index(prof, distance);\n    \n    if (idx >= 0) {\n        struct seek_sample *s = &prof->samples[idx];\n        s->time_ms = (s->time_ms * s->count + time_ms) / (s->count + 1);\n        s->count++;\n    } else if (prof->sample_count < MAX_SAMPLES) {\n        struct seek_sample *s = &prof->samples[prof->sample_count];\n        s->distance = distance;\n        s->time_ms = time_ms;\n        s->count = 1;\n        prof->sample_count++;\n    }\n    \n    update_default_time(prof);\n}\n\nstatic int compare_samples(const void *a, const void *b) {\n    const struct seek_sample *sa = (const struct seek_sample *)a;\n    const struct seek_sample *sb = (const struct seek_sample *)b;\n    return sa->distance - sb->distance;\n}\n\ndouble profiler_predict_seek_time(struct seek_profiler *prof, int from_track, int to_track) {\n    if (!prof) return 0.0;\n    \n    int distance = abs(from_track - to_track);\n    if (distance == 0) return 0.0;\n    \n    int idx = find_sample_index(prof, distance);\n    if (idx >= 0) {\n        return prof->samples[idx].time_ms;\n    }\n    \n    if (prof->sample_count == 0) {\n        return distance * prof->default_time_per_track;\n    }\n    \n    struct seek_sample sorted[MAX_SAMPLES];\n    memcpy(sorted, prof->samples, sizeof(struct seek_sample) * prof->sample_count);\n    qsort(sorted, prof->sample_count, sizeof(struct seek_sample), compare_samples);\n    \n    if (distance < sorted[0].distance) {\n        return (double)distance * (sorted[0].time_ms / sorted[0].distance);\n    }\n    \n    if (distance > sorted[prof->sample_count - 1].distance) {\n        return (double)distance * (sorted[prof->sample_count - 1].time_ms / \n               sorted[prof->sample_count - 1].distance);\n    }\n    \n    for (int i = 0; i < prof->sample_count - 1; i++) {\n        if (sorted[i].distance <= distance && sorted[i + 1].distance >= distance) {\n            double x0 = sorted[i].distance;\n            double x1 = sorted[i + 1].distance;\n            double y0 = sorted[i].time_ms;\n            double y1 = sorted[i + 1].time_ms;\n            \n            if (x0 == x1) return y0;\n            \n            return y0 + (y1 - y0) * ((double)(distance - x0) / (x1 - x0));\n        }\n    }\n    \n    return distance * prof->default_time_per_track;\n}\n\nstatic int find_nearest_track(int current, const int *targets, bool *visited, int num_targets,\n                              struct seek_profiler *prof) {\n    int best_idx = -1;\n    double best_cost = 1e100;\n    \n    for (int i = 0; i < num_targets; i++) {\n        if (visited[i]) continue;\n        \n        double cost = profiler_predict_seek_time(prof, current, targets[i]);\n        if (cost < best_cost) {\n            best_cost = cost;\n            best_idx = i;\n        }\n    }\n    \n    return best_idx;\n}\n\nint profiler_optimize_path(struct seek_profiler *prof, int start_track, \n                          const int *targets, int num_targets, int *out_path) {\n    if (!prof || !targets || !out_path || num_targets <= 0) {\n        return 0;\n    }\n    \n    if (num_targets == 1) {\n        out_path[0] = targets[0];\n        return 1;\n    }\n    \n    bool visited[MAX_SAMPLES] = {0};\n    int current = start_track;\n    int path_len = 0;\n    \n    while (path_len < num_targets) {\n        int next_idx = find_nearest_track(current, targets, visited, num_targets, prof);\n        if (next_idx < 0) break;\n        \n        out_path[path_len++] = targets[next_idx];\n        visited[next_idx] = true;\n        current = targets[next_idx];\n    }\n    \n    return path_len;\n}\n\nint profiler_get_sample_count(struct seek_profiler *prof) {\n    return prof ? prof->sample_count : 0;\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "correctness_score": 1.0,
+    "performance_score": 0.0,
+    "passed": 3,
+    "total": 3,
+    "compiled": true,
+    "output": "Test 1 (predict 100 = 4.50): PASS\nTest 2 (interpolate 200 = 5.12): PASS\nTest 3 (optimize path): PASS\nScore: 3/3\nPERF_TIME: 0.016881\n",
+    "student_time": 0.016881,
+    "reference_time": 0.005296,
+    "time_ratio": 3.1875
+  },
+  "error": null,
+  "error_traceback": null
+}

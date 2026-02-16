@@ -1,0 +1,185 @@
+# Implement Read-ahead for Sequential File Access
+
+## Background
+Sequential file access is extremely common (reading logs, processing data files, etc.). When an application reads a file sequentially, the next read is highly predictable. NFS clients can exploit this by prefetching data before it's requested, hiding network latency.
+
+The Linux NFS client implements read-ahead in fs/nfs/read.c, using the kernel's readahead infrastructure to predict and prefetch sequential access patterns.
+
+## Problem
+The baseline implementation reads exactly what is requested, with no prefetching. Your task is to implement read-ahead optimization that:
+
+1. Detects sequential access patterns (consecutive reads)
+2. Prefetches upcoming blocks when sequential pattern is detected
+3. Caches prefetched data to serve future reads without RPC
+4. Adapts read-ahead window size based on pattern confidence
+
+## Required Implementation
+
+Implement the following functions for an optimized NFS read manager with read-ahead:
+
+```c
+/**
+ * Initialize the read manager with server latency and block size.
+ * @param mgr Pointer to the read manager structure to initialize; must not be NULL
+ * @param server_latency_ms Server latency in milliseconds
+ * @param block_size Size in bytes of each block for read-ahead
+ * @param max_readahead_blocks Maximum number of blocks to prefetch at once
+ */
+void read_manager_init(read_manager_t *mgr, double server_latency_ms,
+                       size_t block_size, int max_readahead_blocks);
+
+/**
+ * Create a file with data on the server.
+ * @param mgr Pointer to the initialized read manager
+ * @param path File path to create
+ * @param data Pointer to the file data
+ * @param data_len Length of data in bytes
+ * @return 0 on success, -1 on failure (e.g., max files reached)
+ */
+int create_file(read_manager_t *mgr, const char *path,
+                const unsigned char *data, size_t data_len);
+
+/**
+ * Read data from a file with read-ahead optimization.
+ * @param mgr Pointer to the initialized read manager
+ * @param path File path to read from
+ * @param offset Byte offset to start reading from
+ * @param length Number of bytes to read
+ * @param out_buffer Output buffer for the data; must be at least length bytes
+ * @return Actual bytes read, or -1 on error
+ */
+int read_file(read_manager_t *mgr, const char *path, size_t offset,
+              size_t length, unsigned char *out_buffer);
+
+/**
+ * Get the number of read RPCs performed to the server.
+ * @param mgr Pointer to the initialized read manager
+ * @return Total count of read RPC calls
+ */
+int get_read_rpc_count(read_manager_t *mgr);
+
+/**
+ * Get total bytes transferred from server including read-ahead.
+ * @param mgr Pointer to the initialized read manager
+ * @return Total bytes read from server
+ */
+size_t get_bytes_read(read_manager_t *mgr);
+```
+
+## Requirements
+- Reduce read RPC count by at least 60% for sequential reads
+- Read-ahead should not significantly impact random read performance
+- Prefetched data must be cached for actual reads
+- Read-ahead window should grow with sequential pattern confidence
+
+## Scoring
+
+Total 5 points, Pass threshold 2.5/5 (50%)
+
+- Test 1: Basic read functionality works correctly
+- Test 2: Sequential read reduces RPCs (at least 40% reduction)
+- Test 3: Data correctness with readahead enabled
+- Test 4: Random reads don't trigger excessive readahead
+- Test 5: Performance - at least 20% reduction for sequential
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+#include <unistd.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define MAX_FILES 64
+#define MAX_PATH_LEN 256
+#define MAX_FILE_SIZE (512 * 1024)
+#define MAX_CACHE_BLOCKS 1024
+
+/* Read-ahead state for tracking sequential access per file */
+typedef struct {
+    size_t last_offset;
+    size_t last_length;
+    int sequential_count;
+    int readahead_size;  /* Number of blocks to prefetch */
+} readahead_state_t;
+
+/* Cache entry for a single block */
+typedef struct {
+    char path[MAX_PATH_LEN];
+    int block_num;
+    unsigned char *data;
+    size_t data_len;
+    double timestamp;
+    bool in_use;
+} cache_entry_t;
+
+/* Server file storage */
+typedef struct {
+    char path[MAX_PATH_LEN];
+    unsigned char *data;
+    size_t data_len;
+    bool in_use;
+    readahead_state_t ra_state;
+} server_file_t;
+
+/* Main read manager structure */
+typedef struct {
+    double server_latency_ms;
+    size_t block_size;
+    int max_readahead_blocks;
+    int read_rpc_count;
+    size_t bytes_read;
+    server_file_t files[MAX_FILES];
+    cache_entry_t cache[MAX_CACHE_BLOCKS];
+} read_manager_t;
+
+/* Helper function to get current time as double */
+static inline double get_current_time(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+/**
+ * Provided API: Find a file by path in the files array.
+ * @param mgr Pointer to the read manager
+ * @param path File path to look up
+ * @return Pointer to server_file_t if found, NULL otherwise
+ */
+static server_file_t* find_file(read_manager_t *mgr, const char *path);
+
+/**
+ * Provided API: Server read RPC - reads data from server file storage.
+ * This function increments read_rpc_count and bytes_read counters.
+ * @param mgr Pointer to the read manager
+ * @param file Pointer to the server file to read from
+ * @param offset Byte offset within the file
+ * @param length Number of bytes to read
+ * @param out_buffer Output buffer for the data
+ * @return Actual bytes read, 0 if offset beyond file end
+ */
+static int server_read(read_manager_t *mgr, server_file_t *file,
+                                 size_t offset, size_t length,
+                                 unsigned char *out_buffer);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

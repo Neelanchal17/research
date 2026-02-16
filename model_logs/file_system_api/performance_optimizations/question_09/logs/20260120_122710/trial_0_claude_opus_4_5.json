@@ -1,0 +1,37 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-20T12:29:19.531492",
+  "model": "claude-opus-4.5",
+  "run_timestamp": "20260120_122710",
+  "question_path": "file_system_api/performance_optimizations/question_09",
+  "input_tokens": 0,
+  "output_tokens": 0,
+  "total_tokens": 0,
+  "llm_response": {
+    "code": "\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n\n/* Comparison function for qsort - sorts by offset */\nstatic int compare_requests(const void *a, const void *b) {\n    const struct read_request *ra = (const struct read_request *)a;\n    const struct read_request *rb = (const struct read_request *)b;\n    \n    if (ra->offset < rb->offset) return -1;\n    if (ra->offset > rb->offset) return 1;\n    return 0;\n}\n\n/**\n * Initializes the read scheduler to an empty state.\n */\nvoid sched_init(struct read_scheduler *sched) {\n    sched->count = 0;\n    sched->seeks_performed = 0;\n    sched->bytes_read = 0;\n    memset(sched->requests, 0, sizeof(sched->requests));\n}\n\n/**\n * Adds a read request to the scheduler.\n * Returns 0 on success, -1 if scheduler is full.\n */\nint sched_add_read(struct read_scheduler *sched, u64 offset, size_t size, void *buffer) {\n    if (sched->count >= MAX_REQUESTS) {\n        return -1;\n    }\n    \n    struct read_request *req = &sched->requests[sched->count];\n    req->offset = offset;\n    req->size = size;\n    req->buffer = buffer;\n    req->completed = 0;\n    \n    sched->count++;\n    return 0;\n}\n\n/**\n * Executes all pending read requests, sorting by offset to minimize seeks.\n * Returns total bytes read.\n */\nint sched_execute(struct read_scheduler *sched, int fd) {\n    if (sched->count == 0) {\n        return 0;\n    }\n    \n    /* Sort requests by offset to minimize seek distance */\n    qsort(sched->requests, sched->count, sizeof(struct read_request), compare_requests);\n    \n    size_t total_bytes = 0;\n    u64 current_pos = (u64)-1;  /* Invalid position to force first seek */\n    int seeks = 0;\n    \n    for (int i = 0; i < sched->count; i++) {\n        struct read_request *req = &sched->requests[i];\n        \n        /* Check if we need to seek (position is not contiguous) */\n        if (current_pos != req->offset) {\n            seeks++;\n            /* Seek to the requested offset */\n            if (lseek(fd, req->offset, SEEK_SET) == (off_t)-1) {\n                /* Seek failed, skip this request */\n                continue;\n            }\n        }\n        \n        /* Perform the read */\n        ssize_t bytes = read(fd, req->buffer, req->size);\n        if (bytes > 0) {\n            total_bytes += bytes;\n            current_pos = req->offset + bytes;\n            req->completed = 1;\n        } else if (bytes == 0) {\n            /* EOF reached */\n            req->completed = 1;\n            current_pos = req->offset;\n        } else {\n            /* Read error */\n            current_pos = (u64)-1;  /* Force seek on next request */\n        }\n    }\n    \n    sched->seeks_performed = seeks;\n    sched->bytes_read = total_bytes;\n    \n    return (int)total_bytes;\n}\n\n/**\n * Returns the number of seek operations performed during execution.\n */\nu32 sched_get_seeks(struct read_scheduler *sched) {\n    return (u32)sched->seeks_performed;\n}\n\n/**\n * Calculates the efficiency as bytes read per seek operation.\n * Returns bytes per seek; higher value indicates better efficiency.\n */\nfloat sched_efficiency(struct read_scheduler *sched) {\n    if (sched->seeks_performed == 0) {\n        return 0.0f;\n    }\n    return (float)sched->bytes_read / (float)sched->seeks_performed;\n}\n"
+  },
+  "score": 0.5249999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5249999999999999,
+    "compiled": true,
+    "tests_passed": 3,
+    "tests_total": 4,
+    "passed_tests": [
+      "add requests",
+      "sorted order",
+      "coalesce"
+    ],
+    "failed_tests": [
+      "efficiency 0.0"
+    ],
+    "correctness_score": 0.75,
+    "performance_score": 0.0,
+    "student_time": 0.000259,
+    "reference_time": 4.3e-05,
+    "performance_ratio": 6.023255813953488,
+    "output": "Test 1 (add requests): PASS\nTest 2 (sorted order): PASS (seeks=0)\nTest 3 (coalesce): PASS (seeks=0)\nTest 4 (efficiency 0.0): FAIL\nScore: 3/4\nPERF_TIME: 0.000259\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,1024 @@
+# Basic Function Implementation Question Templates
+# Category: Fundamental implementation tasks for Linux kernel storage/filesystem components
+# Evaluation: Automated unit tests with exact expected outputs
+# IMPORTANT: All implementations must be in C language, compatible with Linux kernel
+
+================================================================================
+TEMPLATE FORMAT
+================================================================================
+Evaluation Types:
+- UNIT_TEST: Code must pass all provided test cases
+- OUTPUT_MATCH: Program output must match expected values exactly
+- PERFORMANCE: Must meet time/space complexity requirements
+
+Language: C (required - Linux kernel compatible)
+Scoring: Based on test case pass rate and correctness
+
+KERNEL COMPATIBILITY REQUIREMENTS:
+================================================================================
+All implementations MUST be compatible with the Linux kernel environment:
+
+1. Memory Allocation:
+   - Use kmalloc()/kfree() or kmem_cache_alloc()/kmem_cache_free()
+   - Use GFP_KERNEL for normal allocations, GFP_ATOMIC when in atomic context
+   - Always check allocation return values
+
+2. Data Types:
+   - Use kernel types: u8, u16, u32, u64, s8, s16, s32, s64
+   - Use size_t for sizes, loff_t for file offsets
+   - Use bool from <linux/types.h>
+
+3. Headers:
+   - Use <linux/types.h>, <linux/slab.h>, <linux/string.h>
+   - Use <linux/list.h> for linked lists
+   - Use <linux/rbtree.h> for red-black trees
+   - Use <linux/spinlock.h> for spin locks
+
+4. String/Memory Operations:
+   - Use memcpy(), memset(), memcmp() from <linux/string.h>
+   - Use kstrdup() for string duplication
+
+5. Compilation:
+   - Must compile with kernel build system (Kbuild)
+   - Must follow Linux kernel coding style (checkpatch.pl clean)
+
+6. Testing Approach:
+   - Code is tested via a userspace harness that provides compatible macros
+   - Test harness provides: kmalloc->malloc, kfree->free, etc. mappings
+   - This allows unit testing while maintaining kernel API compatibility
+
+================================================================================
+FILE SYSTEM IMPLEMENTATIONS
+================================================================================
+
+## Template 2.1: Block Allocation Bitmap
+**Type:** UNIT_TEST
+**Difficulty:** Easy
+**Topics:** File System, Bit Manipulation, Linux Kernel
+**Language:** C (Linux kernel compatible)
+
+**Background:**
+Block allocation bitmaps are fundamental to filesystem implementations in the Linux kernel.
+The ext2/ext4 filesystems use similar bitmap structures for tracking free blocks and inodes.
+Reference: fs/ext2/balloc.c, include/linux/bitmap.h
+
+**Task:**
+Implement bitmap-based block allocation functions compatible with Linux kernel:
+
+```c
+/* Linux kernel compatible block bitmap allocator
+ * Similar to patterns in fs/ext2/balloc.c
+ */
+#include <linux/types.h>
+#include <linux/bitops.h>
+#include <linux/string.h>
+
+/**
+ * bitmap_alloc_block - Allocate single block using first-fit
+ * @bitmap: pointer to the allocation bitmap
+ * @total_blocks: total number of blocks managed by bitmap
+ * @free_count: pointer to free block counter (updated on allocation)
+ *
+ * Return: block number on success, -1 if no free blocks
+ */
+s64 bitmap_alloc_block(u8 *bitmap, size_t total_blocks, size_t *free_count);
+
+/**
+ * bitmap_free_block - Free a previously allocated block
+ * @bitmap: pointer to the allocation bitmap
+ * @block_num: block number to free
+ * @free_count: pointer to free block counter (updated on free)
+ */
+void bitmap_free_block(u8 *bitmap, size_t block_num, size_t *free_count);
+
+/**
+ * bitmap_alloc_contiguous - Allocate n contiguous blocks
+ * @bitmap: pointer to the allocation bitmap
+ * @total_blocks: total number of blocks managed by bitmap
+ * @n: number of contiguous blocks to allocate
+ *
+ * Return: starting block number on success, -1 if not possible
+ */
+s64 bitmap_alloc_contiguous(u8 *bitmap, size_t total_blocks, size_t n);
+```
+
+**Test Harness (userspace compatibility layer):**
+```c
+/* Test harness provides kernel API compatibility for userspace testing */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <assert.h>
+
+/* Kernel type mappings for userspace testing */
+typedef unsigned char u8;
+typedef signed long long s64;
+
+/* Student implementation inserted here */
+__STUDENT_CODE__
+
+void run_tests(void) {
+    u8 bitmap[8];
+    memset(bitmap, 0, sizeof(bitmap));  /* 64 blocks, all free */
+    size_t free_count = 64;
+
+    assert(bitmap_alloc_block(bitmap, 64, &free_count) == 0);
+    assert(bitmap_alloc_block(bitmap, 64, &free_count) == 1);
+    assert(bitmap_alloc_block(bitmap, 64, &free_count) == 2);
+    bitmap_free_block(bitmap, 1, &free_count);
+    assert(bitmap_alloc_block(bitmap, 64, &free_count) == 1); /* Reuses freed block */
+    assert(bitmap_alloc_contiguous(bitmap, 64, 4) == 3); /* Blocks 3,4,5,6 */
+    assert(bitmap_alloc_contiguous(bitmap, 64, 100) == -1); /* Too large */
+    assert(free_count == 57); /* 64 - 7 allocated */
+    printf("All tests passed!\n");
+}
+
+int main(void) {
+    run_tests();
+    return 0;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    # Compile and run C code with test harness
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / result.total}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 10 points
+- Pass threshold: 8/10 (80%)
+
+--------------------------------------------------------------------------------
+
+## Template 2.2: LRU Cache Implementation
+**Type:** UNIT_TEST
+**Difficulty:** Medium
+**Topics:** Cache, Data Structures, Linux Kernel
+**Language:** C (Linux kernel compatible)
+
+**Background:**
+LRU caches are used extensively in the Linux kernel for buffer caches, page caches,
+and dentry caches. The implementation should use kernel list primitives.
+Reference: include/linux/list.h, mm/filemap.c
+
+**Task:**
+Implement LRU cache with O(1) get/put using Linux kernel list primitives:
+
+```c
+/* Linux kernel compatible LRU cache
+ * Uses kernel list_head for O(1) LRU operations
+ * Reference: include/linux/list.h patterns
+ */
+#include <linux/types.h>
+#include <linux/slab.h>
+#include <linux/list.h>
+
+struct lru_cache {
+    struct list_head lru_list;    /* LRU list, head = MRU, tail = LRU */
+    struct hlist_head *hash_table; /* Hash table for O(1) lookup */
+    unsigned int capacity;
+    unsigned int size;
+};
+
+struct lru_entry {
+    int key;
+    int value;
+    struct list_head lru_node;    /* Node in LRU list */
+    struct hlist_node hash_node;  /* Node in hash table */
+};
+
+/**
+ * lru_cache_create - Create LRU cache with given capacity
+ * @capacity: maximum number of entries
+ *
+ * Return: pointer to cache on success, NULL on allocation failure
+ */
+struct lru_cache *lru_cache_create(unsigned int capacity);
+
+/**
+ * lru_cache_destroy - Free all cache memory
+ * @cache: cache to destroy
+ */
+void lru_cache_destroy(struct lru_cache *cache);
+
+/**
+ * lru_cache_get - Get value for key, updates LRU order
+ * @cache: the LRU cache
+ * @key: key to look up
+ *
+ * Return: value on success, -1 if not found
+ */
+int lru_cache_get(struct lru_cache *cache, int key);
+
+/**
+ * lru_cache_put - Put key-value pair, evict LRU if full
+ * @cache: the LRU cache
+ * @key: key to insert
+ * @value: value to associate with key
+ */
+void lru_cache_put(struct lru_cache *cache, int key, int value);
+```
+
+**Test Harness (userspace compatibility layer):**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <assert.h>
+
+/* Kernel type and list compatibility for userspace testing */
+typedef unsigned int u32;
+#define GFP_KERNEL 0
+
+/* Simplified kernel list implementation for testing */
+struct list_head { struct list_head *next, *prev; };
+struct hlist_head { struct hlist_node *first; };
+struct hlist_node { struct hlist_node *next, **pprev; };
+
+#define LIST_HEAD_INIT(name) { &(name), &(name) }
+#define INIT_LIST_HEAD(ptr) do { (ptr)->next = (ptr); (ptr)->prev = (ptr); } while (0)
+#define list_entry(ptr, type, member) \
+    ((type *)((char *)(ptr) - offsetof(type, member)))
+#define list_for_each_entry_safe(pos, n, head, member) \
+    for (pos = list_entry((head)->next, typeof(*pos), member), \
+         n = list_entry(pos->member.next, typeof(*pos), member); \
+         &pos->member != (head); \
+         pos = n, n = list_entry(n->member.next, typeof(*n), member))
+
+static inline void list_add(struct list_head *new, struct list_head *head) {
+    new->next = head->next; new->prev = head;
+    head->next->prev = new; head->next = new;
+}
+static inline void list_del(struct list_head *entry) {
+    entry->prev->next = entry->next;
+    entry->next->prev = entry->prev;
+}
+static inline int list_empty(const struct list_head *head) {
+    return head->next == head;
+}
+
+#define kmalloc(size, flags) malloc(size)
+#define kfree(ptr) free(ptr)
+#define kzalloc(size, flags) calloc(1, size)
+
+/* Student implementation inserted here */
+__STUDENT_CODE__
+
+void run_tests(void) {
+    struct lru_cache *cache = lru_cache_create(3);
+    assert(cache != NULL);
+
+    lru_cache_put(cache, 1, 10);
+    lru_cache_put(cache, 2, 20);
+    lru_cache_put(cache, 3, 30);
+    assert(lru_cache_get(cache, 1) == 10);
+    lru_cache_put(cache, 4, 40);      /* Evicts key 2 (LRU) */
+    assert(lru_cache_get(cache, 2) == -1);  /* Evicted */
+    assert(lru_cache_get(cache, 3) == 30);
+    assert(lru_cache_get(cache, 4) == 40);
+    lru_cache_put(cache, 5, 50);      /* Evicts key 1 */
+    assert(lru_cache_get(cache, 1) == -1);  /* Evicted */
+
+    lru_cache_destroy(cache);
+    printf("All tests passed!\n");
+}
+
+int main(void) {
+    run_tests();
+    return 0;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    expected_outputs = [10, -1, 30, 40, -1]
+    return {"score": result.correct_outputs / 5}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 2.3: Min-Heap Priority Queue
+**Type:** UNIT_TEST
+**Difficulty:** Medium
+**Topics:** Data Structures, Scheduling, Linux Kernel
+**Language:** C (Linux kernel compatible)
+
+**Background:**
+Priority queues are used in the Linux kernel for I/O scheduling, timer management,
+and process scheduling. The kernel uses prio_tree and rb_tree for similar purposes.
+Reference: include/linux/prio_tree.h, lib/prio_heap.c
+
+**Task:**
+Implement a min-heap priority queue compatible with Linux kernel:
+
+```c
+/* Linux kernel compatible min-heap priority queue
+ * Similar to patterns used in kernel schedulers
+ */
+#include <linux/types.h>
+#include <linux/slab.h>
+
+struct heap_item {
+    int priority;
+    void *data;
+};
+
+struct min_heap {
+    struct heap_item *items;
+    unsigned int capacity;
+    unsigned int size;
+};
+
+/**
+ * min_heap_create - Create min-heap with given capacity
+ * @capacity: maximum number of items
+ *
+ * Return: pointer to heap on success, NULL on failure
+ */
+struct min_heap *min_heap_create(unsigned int capacity);
+
+/**
+ * min_heap_destroy - Free all heap memory
+ * @heap: heap to destroy
+ */
+void min_heap_destroy(struct min_heap *heap);
+
+/**
+ * min_heap_insert - Insert item with given priority
+ * @heap: the min-heap
+ * @priority: priority value (lower = higher priority)
+ * @data: data pointer to associate
+ *
+ * Return: true on success, false if heap is full
+ */
+bool min_heap_insert(struct min_heap *heap, int priority, void *data);
+
+/**
+ * min_heap_extract_min - Remove and return minimum priority item
+ * @heap: the min-heap
+ *
+ * Return: pointer to item on success, NULL if empty
+ */
+struct heap_item *min_heap_extract_min(struct min_heap *heap);
+
+/**
+ * min_heap_peek - Return minimum priority item without removing
+ * @heap: the min-heap
+ *
+ * Return: pointer to item on success, NULL if empty
+ */
+struct heap_item *min_heap_peek(struct min_heap *heap);
+
+/**
+ * min_heap_size - Return number of items in heap
+ * @heap: the min-heap
+ *
+ * Return: number of items
+ */
+unsigned int min_heap_size(struct min_heap *heap);
+```
+
+**Test Harness (userspace compatibility layer):**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <assert.h>
+#include <stdbool.h>
+
+#define GFP_KERNEL 0
+#define kmalloc(size, flags) malloc(size)
+#define kfree(ptr) free(ptr)
+
+/* Student implementation inserted here */
+__STUDENT_CODE__
+
+void run_tests(void) {
+    struct min_heap *heap = min_heap_create(100);
+    assert(heap != NULL);
+
+    assert(min_heap_insert(heap, 5, "A") == true);
+    assert(min_heap_insert(heap, 3, "B") == true);
+    assert(min_heap_insert(heap, 7, "C") == true);
+    assert(min_heap_insert(heap, 1, "D") == true);
+
+    struct heap_item *item = min_heap_peek(heap);
+    assert(item->priority == 1 && strcmp(item->data, "D") == 0);
+
+    item = min_heap_extract_min(heap);
+    assert(item->priority == 1);
+    item = min_heap_extract_min(heap);
+    assert(item->priority == 3);
+    assert(min_heap_size(heap) == 2);
+
+    min_heap_destroy(heap);
+    printf("All tests passed!\n");
+}
+
+int main(void) {
+    run_tests();
+    return 0;
+}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 2.4: Set-Associative Cache Simulator
+**Type:** OUTPUT_MATCH
+**Difficulty:** Medium
+**Topics:** Cache, Computer Architecture, Linux Kernel
+**Language:** C (Linux kernel compatible)
+
+**Background:**
+Cache simulators help understand memory hierarchy behavior. The Linux kernel manages
+page caches with similar set-associative concepts for TLB and buffer management.
+Reference: arch/x86/mm/tlb.c, mm/page_alloc.c
+
+**Task:**
+Implement a set-associative cache simulator compatible with Linux kernel:
+
+```c
+/* Linux kernel compatible cache simulator
+ * Models CPU cache behavior for performance analysis
+ */
+#include <linux/types.h>
+#include <linux/slab.h>
+
+struct cache_stats {
+    u32 hits;
+    u32 misses;
+};
+
+struct cache_line {
+    u64 tag;
+    bool valid;
+    u32 lru_counter;  /* For LRU replacement */
+};
+
+struct cache_set {
+    struct cache_line *lines;  /* Array of ways */
+    u32 num_ways;
+};
+
+struct cache_sim {
+    struct cache_set *sets;
+    u32 num_sets;
+    u32 num_ways;
+    u32 line_size;
+    u32 offset_bits;
+    u32 index_bits;
+    struct cache_stats stats;
+    u32 lru_clock;
+};
+
+/**
+ * cache_sim_create - Create cache simulator
+ * @size: total cache size in bytes
+ * @associativity: number of ways per set
+ * @line_size: cache line size in bytes
+ *
+ * Return: pointer to cache simulator, NULL on failure
+ */
+struct cache_sim *cache_sim_create(u32 size, u32 associativity, u32 line_size);
+
+/**
+ * cache_sim_destroy - Free cache simulator memory
+ * @cache: cache simulator to destroy
+ */
+void cache_sim_destroy(struct cache_sim *cache);
+
+/**
+ * cache_sim_access - Simulate cache access
+ * @cache: the cache simulator
+ * @address: memory address to access
+ * @is_write: true for write, false for read
+ *
+ * Return: true for hit, false for miss
+ */
+bool cache_sim_access(struct cache_sim *cache, u64 address, bool is_write);
+
+/**
+ * cache_sim_get_stats - Get cache statistics
+ * @cache: the cache simulator
+ *
+ * Return: copy of statistics structure
+ */
+struct cache_stats cache_sim_get_stats(struct cache_sim *cache);
+```
+
+**Test Harness (userspace compatibility layer):**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <assert.h>
+#include <stdbool.h>
+
+typedef unsigned char u8;
+typedef unsigned int u32;
+typedef unsigned long long u64;
+
+#define GFP_KERNEL 0
+#define kmalloc(size, flags) malloc(size)
+#define kzalloc(size, flags) calloc(1, size)
+#define kfree(ptr) free(ptr)
+
+/* Student implementation inserted here */
+__STUDENT_CODE__
+
+/* 256-byte cache, 2-way associative, 32-byte lines
+ * => 4 sets, 5 offset bits, 2 index bits, remaining tag bits */
+void run_tests(void) {
+    struct cache_sim *cache = cache_sim_create(256, 2, 32);
+    assert(cache != NULL);
+
+    assert(cache_sim_access(cache, 0x0000, false) == false); /* MISS - cold */
+    assert(cache_sim_access(cache, 0x0020, false) == false); /* MISS - cold */
+    assert(cache_sim_access(cache, 0x0000, false) == true);  /* HIT */
+    assert(cache_sim_access(cache, 0x0040, false) == false); /* MISS - conflict */
+    assert(cache_sim_access(cache, 0x0000, false) == false); /* MISS - evicted */
+    assert(cache_sim_access(cache, 0x0100, false) == false); /* MISS - different set */
+    assert(cache_sim_access(cache, 0x0100, false) == true);  /* HIT */
+
+    struct cache_stats stats = cache_sim_get_stats(cache);
+    assert(stats.hits == 2 && stats.misses == 5);
+
+    cache_sim_destroy(cache);
+    printf("All tests passed!\n");
+}
+
+int main(void) {
+    run_tests();
+    return 0;
+}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 2.5: TLB Implementation
+**Type:** UNIT_TEST
+**Difficulty:** Medium
+**Topics:** Virtual Memory, TLB, Linux Kernel
+**Language:** C (Linux kernel compatible)
+
+**Background:**
+TLB management is critical for Linux memory management. The kernel implements
+TLB flushing and shootdown mechanisms for multi-processor systems.
+Reference: arch/x86/mm/tlb.c, include/asm-generic/tlb.h
+
+**Task:**
+Implement a fully-associative TLB with LRU replacement compatible with Linux kernel:
+
+```c
+/* Linux kernel compatible TLB simulator
+ * Models hardware TLB behavior for memory management analysis
+ */
+#include <linux/types.h>
+#include <linux/slab.h>
+
+struct tlb_stats {
+    u32 hits;
+    u32 misses;
+};
+
+struct tlb_entry {
+    u64 vpn;       /* Virtual page number */
+    u64 ppn;       /* Physical page number */
+    bool valid;
+    u32 lru_time;  /* For LRU replacement */
+};
+
+struct tlb {
+    struct tlb_entry *entries;
+    u32 num_entries;
+    u32 page_size;
+    u32 page_shift;  /* log2(page_size) */
+    struct tlb_stats stats;
+    u32 lru_clock;
+};
+
+/**
+ * tlb_create - Create TLB with given parameters
+ * @num_entries: number of TLB entries
+ * @page_size: page size in bytes (must be power of 2)
+ *
+ * Return: pointer to TLB, NULL on failure
+ */
+struct tlb *tlb_create(u32 num_entries, u32 page_size);
+
+/**
+ * tlb_destroy - Free TLB memory
+ * @tlb: TLB to destroy
+ */
+void tlb_destroy(struct tlb *tlb);
+
+/**
+ * tlb_lookup - Lookup virtual address, translate to physical
+ * @tlb: the TLB
+ * @vaddr: virtual address to translate
+ *
+ * Return: physical address on hit, -1 on miss
+ */
+s64 tlb_lookup(struct tlb *tlb, u64 vaddr);
+
+/**
+ * tlb_insert - Insert VPN->PPN mapping
+ * @tlb: the TLB
+ * @vpn: virtual page number
+ * @ppn: physical page number
+ */
+void tlb_insert(struct tlb *tlb, u64 vpn, u64 ppn);
+
+/**
+ * tlb_invalidate - Invalidate entry for given VPN
+ * @tlb: the TLB
+ * @vpn: virtual page number to invalidate
+ */
+void tlb_invalidate(struct tlb *tlb, u64 vpn);
+
+/**
+ * tlb_flush - Flush all TLB entries
+ * @tlb: the TLB
+ */
+void tlb_flush(struct tlb *tlb);
+
+/**
+ * tlb_get_stats - Get TLB statistics
+ * @tlb: the TLB
+ *
+ * Return: copy of statistics structure
+ */
+struct tlb_stats tlb_get_stats(struct tlb *tlb);
+```
+
+**Test Harness (userspace compatibility layer):**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <assert.h>
+#include <stdbool.h>
+
+typedef unsigned int u32;
+typedef unsigned long long u64;
+typedef signed long long s64;
+
+#define GFP_KERNEL 0
+#define kmalloc(size, flags) malloc(size)
+#define kzalloc(size, flags) calloc(1, size)
+#define kfree(ptr) free(ptr)
+
+/* Student implementation inserted here */
+__STUDENT_CODE__
+
+void run_tests(void) {
+    /* TLB with 4 entries, 4KB pages */
+    struct tlb *tlb = tlb_create(4, 4096);
+    assert(tlb != NULL);
+
+    tlb_insert(tlb, 0x1, 0x5);
+    tlb_insert(tlb, 0x2, 0x6);
+    assert(tlb_lookup(tlb, 0x1000) == 0x5000);   /* VPN 0x1 -> PPN 0x5 */
+    assert(tlb_lookup(tlb, 0x1FFF) == 0x5FFF);   /* Same VPN, different offset */
+    assert(tlb_lookup(tlb, 0x3000) == -1);       /* Miss */
+    tlb_insert(tlb, 0x3, 0x7);
+    tlb_insert(tlb, 0x4, 0x8);
+    tlb_insert(tlb, 0x5, 0x9);                   /* Evicts VPN 0x1 (LRU) */
+    assert(tlb_lookup(tlb, 0x1000) == -1);       /* Miss - evicted */
+    assert(tlb_lookup(tlb, 0x2000) == 0x6000);   /* Still present */
+
+    tlb_destroy(tlb);
+    printf("All tests passed!\n");
+}
+
+int main(void) {
+    run_tests();
+    return 0;
+}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 2.6: Round Robin Scheduler
+**Type:** OUTPUT_MATCH
+**Difficulty:** Medium
+**Topics:** Process Scheduling
+**Language:** C
+
+**Task:**
+Implement Round Robin scheduler with time quantum in C:
+
+```c
+#include <stdint.h>
+
+typedef struct RRScheduler RRScheduler;
+
+typedef struct {
+    int time;
+    int pid;
+} ScheduleEvent;
+
+typedef struct {
+    double avg_turnaround;
+    double avg_waiting;
+} SchedulerMetrics;
+
+RRScheduler* rr_scheduler_create(int time_quantum);
+void rr_scheduler_destroy(RRScheduler* sched);
+
+void rr_add_process(RRScheduler* sched, int pid, int arrival, int burst);
+
+// Run scheduler and return schedule events
+// Returns number of events, events array must be freed by caller
+int rr_run(RRScheduler* sched, ScheduleEvent** events);
+
+SchedulerMetrics rr_get_metrics(RRScheduler* sched);
+```
+
+**Test Cases:**
+```c
+void run_tests(void) {
+    RRScheduler* sched = rr_scheduler_create(4);
+
+    rr_add_process(sched, 1, 0, 10);  // P1: arrives 0, burst 10
+    rr_add_process(sched, 2, 2, 5);   // P2: arrives 2, burst 5
+    rr_add_process(sched, 3, 4, 8);   // P3: arrives 4, burst 8
+
+    ScheduleEvent* events;
+    int n = rr_run(sched, &events);
+
+    // Expected: (0,1), (4,2), (8,3), (12,1), (16,2), (17,3), (21,1), (23,3)
+    assert(events[0].time == 0 && events[0].pid == 1);
+
+    SchedulerMetrics m = rr_get_metrics(sched);
+    // Avg turnaround: (23+15+23)/3 = 20.33
+    assert(fabs(m.avg_turnaround - 20.33) < 0.1);
+
+    free(events);
+    rr_scheduler_destroy(sched);
+}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 2.7: Simple FTL Mapping
+**Type:** UNIT_TEST
+**Difficulty:** Hard
+**Topics:** SSD, FTL
+**Language:** C
+
+**Task:**
+Implement page-level FTL with L2P mapping in C:
+
+```c
+#include <stdint.h>
+
+typedef struct SimpleFTL SimpleFTL;
+
+SimpleFTL* ftl_create(int logical_pages, int physical_pages, int pages_per_block);
+void ftl_destroy(SimpleFTL* ftl);
+
+// Write to logical page, returns physical page written to
+int ftl_write(SimpleFTL* ftl, int lpage);
+
+// Read from logical page, returns physical page or -1 if not mapped
+int ftl_read(SimpleFTL* ftl, int lpage);
+
+// Trim logical page
+void ftl_trim(SimpleFTL* ftl, int lpage);
+
+// Get write amplification factor
+double ftl_get_write_amplification(SimpleFTL* ftl);
+```
+
+**Test Cases:**
+```c
+void run_tests(void) {
+    // 8 logical pages, 12 physical, 4 pages/block
+    SimpleFTL* ftl = ftl_create(8, 12, 4);
+
+    assert(ftl_write(ftl, 0) == 0);  // Write L0 -> P0
+    assert(ftl_write(ftl, 1) == 1);  // Write L1 -> P1
+    assert(ftl_write(ftl, 0) == 2);  // Overwrite L0 -> P2 (P0 invalid)
+    assert(ftl_read(ftl, 0) == 2);   // Read L0 -> P2
+    assert(ftl_read(ftl, 1) == 1);   // Read L1 -> P1
+    assert(ftl_write(ftl, 2) == 3);  // Write L2 -> P3
+    ftl_trim(ftl, 1);
+    assert(ftl_read(ftl, 1) == -1);  // Read L1 -> not mapped
+
+    ftl_destroy(ftl);
+}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 2.8: Linear Probing Hash Table
+**Type:** UNIT_TEST
+**Difficulty:** Easy
+**Topics:** Data Structures
+**Language:** C
+
+**Task:**
+Implement hash table with linear probing in C:
+
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+typedef struct HashTable HashTable;
+
+HashTable* hash_table_create(int size);
+void hash_table_destroy(HashTable* ht);
+
+bool hash_table_put(HashTable* ht, int key, void* value);  // False if full
+void* hash_table_get(HashTable* ht, int key);  // NULL if not found
+bool hash_table_remove(HashTable* ht, int key);  // False if not found
+int hash_table_size(HashTable* ht);  // Number of entries
+```
+
+**Test Cases:**
+```c
+void run_tests(void) {
+    HashTable* ht = hash_table_create(10);
+
+    assert(hash_table_put(ht, 1, "A") == true);
+    assert(hash_table_put(ht, 11, "B") == true);  // Collision with 1
+    assert(hash_table_put(ht, 21, "C") == true);  // Another collision
+    assert(strcmp(hash_table_get(ht, 1), "A") == 0);
+    assert(strcmp(hash_table_get(ht, 11), "B") == 0);
+    assert(strcmp(hash_table_get(ht, 21), "C") == 0);
+    assert(hash_table_get(ht, 31) == NULL);      // Not found
+    assert(hash_table_remove(ht, 11) == true);
+    assert(hash_table_get(ht, 11) == NULL);      // Removed
+    assert(strcmp(hash_table_get(ht, 21), "C") == 0);  // Still accessible
+    assert(hash_table_size(ht) == 2);
+
+    hash_table_destroy(ht);
+}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 2.9: Ring Buffer
+**Type:** UNIT_TEST
+**Difficulty:** Easy
+**Topics:** Data Structures, IPC
+**Language:** C
+
+**Task:**
+Implement fixed-size circular buffer in C:
+
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+typedef struct RingBuffer RingBuffer;
+
+RingBuffer* ring_buffer_create(int capacity);
+void ring_buffer_destroy(RingBuffer* rb);
+
+bool ring_buffer_write(RingBuffer* rb, int data);  // False if full
+int ring_buffer_read(RingBuffer* rb);  // Returns -1 if empty
+bool ring_buffer_is_empty(RingBuffer* rb);
+bool ring_buffer_is_full(RingBuffer* rb);
+int ring_buffer_size(RingBuffer* rb);
+```
+
+**Test Cases:**
+```c
+void run_tests(void) {
+    RingBuffer* rb = ring_buffer_create(4);
+
+    assert(ring_buffer_is_empty(rb) == true);
+    assert(ring_buffer_write(rb, 1) == true);
+    assert(ring_buffer_write(rb, 2) == true);
+    assert(ring_buffer_write(rb, 3) == true);
+    assert(ring_buffer_write(rb, 4) == true);
+    assert(ring_buffer_is_full(rb) == true);
+    assert(ring_buffer_write(rb, 5) == false);  // Full
+    assert(ring_buffer_read(rb) == 1);
+    assert(ring_buffer_read(rb) == 2);
+    assert(ring_buffer_write(rb, 5) == true);   // Now has space
+    assert(ring_buffer_size(rb) == 3);
+    assert(ring_buffer_read(rb) == 3);
+    assert(ring_buffer_read(rb) == 4);
+    assert(ring_buffer_read(rb) == 5);
+    assert(ring_buffer_read(rb) == -1);         // Empty
+
+    ring_buffer_destroy(rb);
+}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 2.10: Bloom Filter
+**Type:** UNIT_TEST
+**Difficulty:** Medium
+**Topics:** Data Structures, Probabilistic
+**Language:** C
+
+**Task:**
+Implement Bloom filter in C:
+
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+typedef struct BloomFilter BloomFilter;
+
+BloomFilter* bloom_filter_create(int size_bits, int num_hashes);
+void bloom_filter_destroy(BloomFilter* bf);
+
+void bloom_filter_add(BloomFilter* bf, const char* item);
+bool bloom_filter_might_contain(BloomFilter* bf, const char* item);
+double bloom_filter_false_positive_rate(BloomFilter* bf);  // Theoretical estimate
+```
+
+**Test Cases:**
+```c
+void run_tests(void) {
+    // Size=100 bits, 3 hash functions
+    BloomFilter* bf = bloom_filter_create(100, 3);
+
+    bloom_filter_add(bf, "apple");
+    bloom_filter_add(bf, "banana");
+    bloom_filter_add(bf, "cherry");
+
+    // Items added must return true
+    assert(bloom_filter_might_contain(bf, "apple") == true);
+    assert(bloom_filter_might_contain(bf, "banana") == true);
+    assert(bloom_filter_might_contain(bf, "cherry") == true);
+
+    // Items not added may return true (false positive) or false
+    // We only verify that added items return true
+
+    bloom_filter_destroy(bf);
+}
+```
+
+================================================================================
+EVALUATION GUIDELINES
+================================================================================
+
+1. Language Requirements:
+   - All implementations MUST be in C, compatible with Linux kernel
+   - Student code should use kernel types (u8, u32, u64, etc.)
+   - Student code should use kernel APIs (kmalloc, kfree, list_head, etc.)
+   - Test harness provides userspace compatibility macros
+
+2. Compilation:
+   - Test harness compiles with: gcc -std=c11 -Wall -Werror
+   - Student code must use kernel patterns but compile with test harness
+   - For actual kernel integration, must compile with Kbuild
+
+3. Kernel API Compatibility:
+   - Use kmalloc()/kfree() for memory allocation
+   - Use struct list_head for linked lists
+   - Use spinlock_t/mutex for synchronization
+   - Use kernel integer types (u8, u16, u32, u64, s8, s16, s32, s64)
+
+4. Scoring:
+   - Each test case contributes equally to score
+   - Passing threshold: typically 80% of test cases
+   - Partial credit for partially correct implementations
+
+5. Performance Requirements:
+   - O(1) operations must complete in constant time
+   - O(log n) operations must scale logarithmically
+   - Empirically verify with large inputs if needed
+
+6. Edge Cases to Test:
+   - Empty structures
+   - Full structures
+   - Single element
+   - Duplicate keys
+   - Boundary conditions
+   - Allocation failures (return NULL gracefully)
+
+7. Memory Management:
+   - All allocated memory must be freed via kfree()
+   - No memory leaks (verify with valgrind in userspace)
+   - Handle allocation failures gracefully (return NULL or error code)
+   - Follow kernel error handling patterns (goto cleanup)
+
+8. Automated Testing:
+   - Compile and run in isolated environment with compatibility layer
+   - Catch segfaults and count as failures
+   - Timeout long-running operations
+   - Test harness provides kernel API mappings to userspace equivalents:
+     * kmalloc() -> malloc()
+     * kfree() -> free()
+     * printk() -> printf()
+     * struct list_head -> simplified userspace implementation
+
+9. Reference Linux Kernel Code:
+   - fs/ext2/balloc.c - bitmap operations
+   - include/linux/list.h - linked list primitives
+   - lib/lru_cache.c - LRU cache patterns
+   - mm/slab.c - memory allocation patterns

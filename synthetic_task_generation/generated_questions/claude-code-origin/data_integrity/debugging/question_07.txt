@@ -1,0 +1,132 @@
+# Debugging Question 7: Lost Write False Negative
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** Lost Writes, Detection Failure
+**Language:** C
+
+**Context:**
+Why can't this code detect lost writes?
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3
+  4  struct lost_write_detector {
+  5      uint32_t checksums[1024];
+  6  };
+  7
+  8  void lwd_write(struct lost_write_detector *d, uint32_t block_id,
+  9                 const uint8_t *data, size_t len) {
+ 10      uint32_t new_cs = compute_checksum(data, len);
+ 11
+ 12      disk_write(block_id, data, len);
+ 13
+ 14      /* BUG: Update checksum even if write was lost! */
+ 15      d->checksums[block_id] = new_cs;
+ 16  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 15 (checksum is updated before confirming write success)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+bool lwd_write(struct lost_write_detector *d, uint32_t block_id,
+               const uint8_t *data, size_t len) {
+    uint32_t new_cs = compute_checksum(data, len);
+
+    /* Write data to disk */
+    if (!disk_write(block_id, data, len)) {
+        return false;
+    }
+
+    /* Read back and verify before updating checksum */
+    uint8_t verify_buf[4096];
+    disk_read(block_id, verify_buf, len);
+    uint32_t verify_cs = compute_checksum(verify_buf, len);
+
+    if (verify_cs != new_cs) {
+        return false;  /* Lost write detected */
+    }
+
+    /* Only update checksum after verified write */
+    d->checksums[block_id] = new_cs;
+    return true;
+}
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+static uint8_t disk_storage[1024][64];
+static uint32_t lost_block = 5;
+
+uint32_t compute_checksum(const uint8_t *data, size_t len) {
+    uint32_t sum = 0;
+    for (size_t i = 0; i < len; i++) sum += data[i];
+    return sum;
+}
+
+bool disk_write(uint32_t block_id, const uint8_t *data, size_t len) {
+    if (block_id != lost_block) {
+        memcpy(disk_storage[block_id], data, len);
+    }
+    return true;  /* Always returns success */
+}
+
+void disk_read(uint32_t block_id, uint8_t *buffer, size_t len) {
+    memcpy(buffer, disk_storage[block_id], len);
+}
+
+struct lost_write_detector {
+    uint32_t checksums[1024];
+};
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct lost_write_detector d = {0};
+
+    /* Test 1: Normal write succeeds */
+    uint8_t data1[] = "test data!";
+    if (lwd_write(&d, 1, data1, 10)) {
+        printf("Test 1 (normal write): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (normal write): FAIL\n");
+    }
+
+    /* Test 2: Lost write detected */
+    if (!lwd_write(&d, 5, data1, 10)) {
+        printf("Test 2 (lost write detected): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (lost write detected): FAIL\n");
+    }
+
+    /* Test 3: Checksum not updated on lost write */
+    if (d.checksums[5] == 0) {
+        printf("Test 3 (checksum not updated): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (checksum not updated): FAIL\n");
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed == 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

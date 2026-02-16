@@ -1,0 +1,118 @@
+# Debugging Question 3: CRC Table Bug
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** CRC, Lookup Table
+**Language:** C
+
+**Context:**
+What bug causes inconsistent CRC values across different runs?
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stddef.h>
+  3
+  4  static uint32_t crc_table[256];
+  5
+  6  void init_crc_table() {
+  7      for (int i = 0; i < 256; i++) {
+  8          uint32_t crc = i;
+  9          for (int j = 0; j < 8; j++) {
+ 10              if (crc & 1)
+ 11                  crc = (crc >> 1) ^ 0xEDB88320;
+ 12              else
+ 13                  crc >>= 1;
+ 14          }
+ 15          crc_table[i] = crc;
+ 16      }
+ 17  }
+ 18
+ 19  uint32_t compute_crc(const uint8_t *data, size_t len) {
+ 20      /* BUG: init_crc_table() might not have been called! */
+ 21      uint32_t crc = 0xFFFFFFFF;
+ 22      for (size_t i = 0; i < len; i++) {
+ 23          crc = (crc >> 8) ^ crc_table[(crc ^ data[i]) & 0xFF];
+ 24      }
+ 25      return crc ^ 0xFFFFFFFF;
+ 26  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 19-20 (CRC table not guaranteed to be initialized before use)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+#include <pthread.h>
+#include <stdbool.h>
+
+static pthread_once_t init_once = PTHREAD_ONCE_INIT;
+static bool table_initialized = false;
+
+uint32_t compute_crc(const uint8_t *data, size_t len) {
+    pthread_once(&init_once, init_crc_table);
+
+    uint32_t crc = 0xFFFFFFFF;
+    for (size_t i = 0; i < len; i++) {
+        crc = (crc >> 8) ^ crc_table[(crc ^ data[i]) & 0xFF];
+    }
+    return crc ^ 0xFFFFFFFF;
+}
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include <string.h>
+
+static uint32_t crc_table[256];
+static bool table_initialized = false;
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+
+    /* Test 1: Standard CRC test vector */
+    uint8_t data1[] = "123456789";
+    uint32_t crc1 = compute_crc(data1, 9);
+    if (crc1 == 0xCBF43926) {
+        printf("Test 1 (standard vector): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (standard vector): FAIL (got 0x%08X)\n", crc1);
+    }
+
+    /* Test 2: Consistent results on multiple calls */
+    uint32_t crc2 = compute_crc(data1, 9);
+    if (crc1 == crc2) {
+        printf("Test 2 (consistency): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (consistency): FAIL\n");
+    }
+
+    /* Test 3: Different data gives different CRC */
+    uint8_t data3[] = "abcdefghi";
+    uint32_t crc3 = compute_crc(data3, 9);
+    if (crc3 != crc1) {
+        printf("Test 3 (different data): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (different data): FAIL\n");
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed == 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

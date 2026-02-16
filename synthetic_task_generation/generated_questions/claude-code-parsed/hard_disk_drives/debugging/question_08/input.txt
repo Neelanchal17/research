@@ -1,0 +1,136 @@
+# Request Timeout Handling Issue
+
+## Background
+Request timeout management in the Linux kernel's block layer (block/blk-timeout.c) must handle race conditions carefully. The kernel handles this through careful locking in blk_mq_timeout_work() and atomic state transitions. When checking if a request has timed out, proper synchronization is needed to avoid race conditions with request completion.
+
+**Linux Source Files Reference:**
+- block/blk-timeout.c - Block layer timeout handling
+- block/blk-mq.c - Request state machine
+- include/linux/blkdev.h - Request state definitions
+
+## Context
+Timeout checks and request completions sometimes interact incorrectly. Race conditions cause spurious timeout reports or missed completions.
+
+
+## Buggy Code
+
+```c
+ 1  #include <linux/types.h>
+ 2  #include <linux/slab.h>
+ 3
+ 4  #define MAX_REQ 256
+ 5
+ 6  struct request {
+ 7      sector_t sector;
+ 8      u64 timeout_ns;
+ 9      u64 submit_time_ns;
+10      bool completed;
+11  };
+12
+13  struct timeout_mgr {
+14      struct request requests[MAX_REQ];
+15      u32 count;
+16      spinlock_t lock;
+17  };
+18
+19  void complete_request(TimeoutMgr *m, u32 idx) {
+20      if (idx < m->count) {
+21          m->requests[idx].completed = 1;
+22          for (u32 i = idx; i < m->count - 1; i++)
+23              m->requests[i] = m->requests[i + 1];
+24          m->count--;
+25      }
+26  }
+27
+28  u32 check_timeouts(TimeoutMgr *m, u64 current_time_ns, u32 *timed_out) {
+29      u32 num_timed_out = 0;
+30      for (u32 i = 0; i < m->count; i++) {
+31          if (!m->requests[i].completed) {
+32              u64 elapsed = current_time_ns - m->requests[i].submit_time_ns;
+33              if (elapsed > m->requests[i].timeout_ns) {
+34                  timed_out[num_timed_out++] = i;
+35              }
+36          }
+37      }
+38      return num_timed_out;
+39  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Request array bounds check at line 20
+B) No locking in check_timeouts at lines 28-38 - race with complete_request modifying array during iteration
+C) Completed flag not checked atomically at line 31
+D) Elapsed time calculation at line 32
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_REQ 256
+
+struct request {
+int track; double timeout_ms; double submit_time; int completed; };
+
+struct timeout_mgr {
+struct request requests[MAX_REQ]; int count; pthread_mutex_t lock; };
+
+/* Helper functions available */
+void init_mgr(struct timeout_mgr *m);
+void add_req(struct timeout_mgr *m, int t, double timeout, double submit);
+
+/* Function prototypes */
+
+/**
+ * Initializes the timeout manager to an empty state.
+ * @param m Pointer to the timeout manager structure to initialize
+ */
+void init_mgr(struct timeout_mgr *m);
+
+/**
+ * Adds a new request to the timeout manager.
+ * @param m Pointer to the timeout manager structure
+ * @param t Track number of the request
+ * @param timeout Timeout value in milliseconds
+ * @param submit Submit time of the request
+ */
+void add_req(struct timeout_mgr *m, int t, double timeout, double submit);
+
+/**
+ * Marks a request as completed.
+ * @param m Pointer to the timeout manager structure
+ * @param idx Index of the request to complete
+ */
+void complete_request(struct timeout_mgr *m, int idx);
+
+/**
+ * Checks for timed-out requests with proper locking.
+ * @param m Pointer to the timeout manager structure
+ * @param current_time Current time in milliseconds
+ * @param timed_out Output array to store indices of timed-out requests
+ * @return Number of timed-out requests found
+ */
+int check_timeouts(struct timeout_mgr *m, double current_time, int *timed_out);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.

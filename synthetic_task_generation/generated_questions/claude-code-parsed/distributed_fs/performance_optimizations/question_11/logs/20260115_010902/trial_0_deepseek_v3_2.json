@@ -1,0 +1,28 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T03:36:08.505799",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "distributed_fs/performance_optimizations/question_11",
+  "input_tokens": 946,
+  "output_tokens": 5851,
+  "total_tokens": 6797,
+  "prompt_length": 3849,
+  "llm_response": {
+    "code": "import time\nimport threading\nfrom typing import Dict, List, Optional\nfrom collections import deque\nimport queue\n\nclass PipelinedFileTransfer:\n    \"\"\"Optimized: Pipelined request-response for file transfer\"\"\"\n\n    def __init__(self, network_latency_ms: float = 20.0,\n                 bandwidth_mbps: float = 100.0,\n                 pipeline_depth: int = 8):\n        self.network_latency_ms = network_latency_ms\n        self.bandwidth_mbps = bandwidth_mbps\n        self.pipeline_depth = pipeline_depth\n        self.rpc_count = 0\n        self._files: Dict[str, bytes] = {}\n        self._lock = threading.Lock()\n\n    def _transfer_time(self, size_bytes: int) -> float:\n        \"\"\"Calculate transfer time for data\"\"\"\n        return size_bytes / (self.bandwidth_mbps * 1000000 / 8)\n\n    def create_file(self, path: str, size: int):\n        \"\"\"Create file with given size\"\"\"\n        self._files[path] = b'x' * size\n\n    def read_chunk(self, path: str, offset: int, length: int) -> bytes:\n        \"\"\"Read a chunk - waits for full round trip\"\"\"\n        time.sleep(self.network_latency_ms / 1000.0)\n        with self._lock:\n            self.rpc_count += 1\n\n        if path not in self._files:\n            return b''\n\n        data = self._files[path][offset:offset+length]\n        time.sleep(self._transfer_time(len(data)))\n        return data\n\n    def read_file(self, path: str, chunk_size: int = 65536) -> bytes:\n        \"\"\"Read entire file in chunks - PIPELINED\"\"\"\n        if path not in self._files:\n            return b''\n\n        file_size = len(self._files[path])\n        num_chunks = (file_size + chunk_size - 1) // chunk_size\n        result_chunks = [None] * num_chunks\n        result = bytearray()\n        \n        # Thread function to process a chunk request\n        def worker(chunk_queue, result_list):\n            while True:\n                try:\n                    idx, offset, length = chunk_queue.get(block=False)\n                except queue.Empty:\n                    break\n                \n                chunk_data = self.read_chunk(path, offset, length)\n                result_list[idx] = chunk_data\n                chunk_queue.task_done()\n\n        # Create queue of chunk requests\n        chunk_queue = queue.Queue()\n        for i in range(num_chunks):\n            offset = i * chunk_size\n            length = min(chunk_size, file_size - offset)\n            chunk_queue.put((i, offset, length))\n        \n        # Start worker threads\n        workers = []\n        for _ in range(min(self.pipeline_depth, num_chunks)):\n            t = threading.Thread(target=worker, args=(chunk_queue, result_chunks))\n            t.start()\n            workers.append(t)\n        \n        # Wait for all chunks to be processed\n        chunk_queue.join()\n        \n        # Wait for all threads to complete\n        for t in workers:\n            t.join()\n        \n        # Assemble results in order\n        for chunk in result_chunks:\n            if chunk is not None:\n                result.extend(chunk)\n        \n        return bytes(result)\n\n    def get_stats(self) -> Dict[str, int]:\n        return {\"rpc_count\": self.rpc_count}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "tests_passed": 5,
+    "total_tests": 5,
+    "test1_basic": "PASS",
+    "test2_integrity": "PASS",
+    "test3_speedup": "PASS: 23.0ms vs 200.0ms seq",
+    "test4_depth": "PASS: deep=12.3ms <= shallow=41.7ms",
+    "test5_2x_speedup": "PASS: 7.2x speedup",
+    "score": 1.0
+  },
+  "error": null,
+  "error_traceback": null
+}

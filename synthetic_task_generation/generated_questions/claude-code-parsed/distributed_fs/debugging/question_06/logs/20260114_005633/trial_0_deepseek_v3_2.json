@@ -1,0 +1,20 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-14T07:26:16.092288",
+  "model": "sglang-deepseek-v3.2",
+  "run_timestamp": "20260114_005633",
+  "question_path": "distributed_fs/debugging/question_06",
+  "input_tokens": 848,
+  "output_tokens": 751,
+  "llm_response": {
+    "code": "#include <time.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <string.h>\n\n#define ATTR_CACHE_TIMEOUT 30  // seconds\n\ntypedef struct {\n    uint64_t mtime;\n    uint64_t size;\n    time_t cache_time;\n} cached_attrs_t;\n\ntypedef struct {\n    char *data;\n    size_t size;\n    uint64_t data_mtime;  // mtime when data was cached\n} cached_data_t;\n\ntypedef struct {\n    cached_attrs_t attrs;\n    cached_data_t data;\n    bool attrs_valid;\n    bool data_valid;\n} nfs_cache_entry_t;\n\n// Returns server's current mtime for the file\nuint64_t get_server_mtime(int fh);\n\nbool is_attr_cache_valid(nfs_cache_entry_t *entry) {\n    if (!entry->attrs_valid) return false;\n    time_t now = time(NULL);\n    return (now - entry->attrs.cache_time) < ATTR_CACHE_TIMEOUT;\n}\n\nint read_cached_data(nfs_cache_entry_t *entry, char *buf, size_t count, int fh) {\n    // Check if we have cached data\n    if (!entry->data_valid) {\n        return -1;  // Need to fetch from server\n    }\n\n    // Check if attribute cache is valid\n    if (is_attr_cache_valid(entry)) {\n        // Attributes are fresh, use cached data\n        size_t to_copy = count < entry->data.size ? count : entry->data.size;\n        memcpy(buf, entry->data.data, to_copy);\n        return to_copy;\n    }\n\n    // Attribute cache expired, need to revalidate\n    uint64_t server_mtime = get_server_mtime(fh);\n\n    // Bug: The code doesn't compare the cached data's mtime with the server's mtime.\n    // Even if attributes are updated, stale data may still be used if the file was modified on the server.\n    // Fix: Compare server_mtime with cached data's mtime (data_mtime).\n    // If server mtime is newer, cached data is stale and must be invalidated.\n    if (server_mtime != entry->data.data_mtime) {\n        // The server file has been modified, invalidate cached data.\n        entry->data_valid = false;\n        // Optionally free the old data if it's dynamically allocated (but the given struct doesn't specify).\n        return -1;  // Need to fetch from server\n    }\n\n    // Server mtime matches cached data mtime, data is still valid.\n    // Update cached attributes with fresh values.\n    entry->attrs.mtime = server_mtime;\n    entry->attrs.cache_time = time(NULL);\n    entry->attrs_valid = true;\n\n    // Use cached data\n    size_t to_copy = count < entry->data.size ? count : entry->data.size;\n    memcpy(buf, entry->data.data, to_copy);\n    return to_copy;\n}\n\n// Note: The buggy code also doesn't update attrs_valid flag when updating attributes after revalidation.\n// Added setting attrs_valid to true after updating the attributes."
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0
+  },
+  "error": null,
+  "prompt_length": 3073,
+  "total_tokens": 1599
+}

@@ -1,0 +1,43 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-13T15:46:05.671618",
+  "model": "sglang-qwen3-235b",
+  "question_path": "data_integrity/new_feature_development/question_02",
+  "input_tokens": 2650,
+  "output_tokens": 1471,
+  "llm_response": {
+    "code": "/* Kernel-compatible self-healing storage design */\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define HEAL_LOG_SIZE 1024\n\nenum heal_result {\n    HEAL_SUCCESS,\n    HEAL_NO_REPLICA,\n    HEAL_ALL_CORRUPTED,\n    HEAL_WRITE_FAILED,\n};\n\nstruct heal_log_entry {\n    struct heal_log_entry *next;\n    uint64_t block_id;\n    unsigned long timestamp_jiffies;\n    enum heal_result result;\n    int source_replica;\n};\n\nstruct self_healing_ctx {\n    void *fs_info;\n    void *primary;\n    void **replicas;\n    int num_replicas;\n\n    /* Repair logging */\n    struct heal_log_entry *heal_log;\n    int log_size;\n    /* Spinlock replaced with simple lock flag for user space */\n    int lock;\n    int heal_count;\n    int fail_count;\n\n    /* Async repair workqueue - replaced with simple function pointer */\n    void (*heal_wq)(void);\n};\n\nstatic uint32_t crc32(uint32_t crc, const void *buf, size_t size) {\n    /* Simplified CRC32 implementation */\n    static const uint32_t table[256] = { /* CRC32 table */ };\n    const uint8_t *p = buf;\n    crc = crc ^ ~0U;\n    while (size--)\n        crc = table[(crc ^ *p++) & 0xFF] ^ (crc >> 8);\n    return crc ^ ~0U;\n}\n\nstatic int read_block_with_checksum(void *bdev, uint64_t block_id, void *buffer,\n                                 size_t len, uint32_t *stored_cs) {\n    /* Simulated read with checksum */\n    FILE *f = (FILE *)bdev;\n    fseek(f, block_id * len, SEEK_SET);\n    size_t read = fread(buffer, 1, len, f);\n    if (read != len) return -EIO;\n    \n    /* Read checksum (assumed to be stored after data) */\n    fread(stored_cs, sizeof(uint32_t), 1, f);\n    return 0;\n}\n\nstatic int repair_primary(struct self_healing_ctx *ctx, uint64_t block_id,\n                        void *buffer, size_t len) {\n    FILE *f = (FILE *)ctx->primary;\n    uint32_t cs = crc32(0, buffer, len);\n    \n    fseek(f, block_id * len, SEEK_SET);\n    size_t written = fwrite(buffer, 1, len, f);\n    if (written != len) return -1;\n    \n    /* Write checksum */\n    fwrite(&cs, sizeof(uint32_t), 1, f);\n    return 0;\n}\n\nstatic void log_heal_event(struct self_healing_ctx *ctx,\n                         uint64_t block_id, enum heal_result result,\n                         int source_replica) {\n    struct heal_log_entry *entry = malloc(sizeof(*entry));\n    if (!entry) return;\n\n    entry->block_id = block_id;\n    entry->timestamp_jiffies = (unsigned long)time(NULL);\n    entry->result = result;\n    entry->source_replica = source_replica;\n\n    /* Simple lock implementation */\n    while (__sync_lock_test_and_set(&ctx->lock, 1));\n    \n    /* Maintain fixed-size log */\n    if (ctx->log_size >= HEAL_LOG_SIZE) {\n        struct heal_log_entry *to_remove = ctx->heal_log;\n        ctx->heal_log = to_remove->next;\n        free(to_remove);\n        ctx->log_size--;\n    }\n\n    entry->next = NULL;\n    if (!ctx->heal_log) {\n        ctx->heal_log = entry;\n    } else {\n        struct heal_log_entry *last = ctx->heal_log;\n        while (last->next) last = last->next;\n        last->next = entry;\n    }\n    ctx->log_size++;\n\n    __sync_lock_release(&ctx->lock);\n\n    if (result == HEAL_SUCCESS)\n        ctx->heal_count++;\n}\n\nint healing_read(struct self_healing_ctx *ctx,\n                uint64_t block_id, void *buffer, size_t len) {\n    uint32_t stored_cs, computed_cs;\n    int i, ret;\n\n    /* Try primary first */\n    ret = read_block_with_checksum(ctx->primary, block_id, buffer, len,\n                                &stored_cs);\n    if (ret == 0) {\n        computed_cs = crc32(0, buffer, len);\n        if (computed_cs == stored_cs)\n            return 0;  /* Primary is good */\n    }\n\n    /* Primary corrupted - try replicas */\n    fprintf(stderr, \"block %llu corrupted on primary, attempting heal\\n\",\n            (unsigned long long)block_id);\n\n    for (i = 0; i < ctx->num_replicas; i++) {\n        ret = read_block_with_checksum(ctx->replicas[i], block_id,\n                                    buffer, len, &stored_cs);\n        if (ret != 0)\n            continue;\n\n        computed_cs = crc32(0, buffer, len);\n        if (computed_cs == stored_cs) {\n            /* Found good copy - repair primary */\n            ret = repair_primary(ctx, block_id, buffer, len);\n            log_heal_event(ctx, block_id,\n                        ret == 0 ? HEAL_SUCCESS : HEAL_WRITE_FAILED, i);\n            return ret == 0 ? 0 : -EIO;\n        }\n    }\n\n    /* All copies corrupted */\n    log_heal_event(ctx, block_id, HEAL_ALL_CORRUPTED, -1);\n    ctx->fail_count++;\n    fprintf(stderr, \"block %llu unrecoverable - all copies corrupted\\n\",\n            (unsigned long long)block_id);\n\n    return -EIO;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "healing_workflow_covered": true,
+    "replica_covered": true,
+    "error_escalation_covered": true,
+    "logging_covered": true,
+    "healing_keywords_found": [
+      "repair",
+      "heal",
+      "read",
+      "checksum"
+    ],
+    "replica_keywords_found": [
+      "replica",
+      "copy",
+      "primary"
+    ],
+    "error_keywords_found": [
+      "unrecoverable",
+      "fail"
+    ],
+    "logging_keywords_found": [
+      "log",
+      "event",
+      "timestamp"
+    ]
+  },
+  "error": null,
+  "prompt_length": 5007,
+  "total_tokens": 4121
+}

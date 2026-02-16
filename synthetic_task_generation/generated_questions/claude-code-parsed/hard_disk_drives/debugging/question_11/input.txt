@@ -1,0 +1,115 @@
+# Zone Bit Recording Capacity Issue
+
+## Background
+Zone Bit Recording (ZBR) divides the disk into zones with different sector densities. The Linux kernel's SCSI layer (drivers/scsi/sd.c) handles disk capacity calculations, and the block layer (block/blk-core.c) manages sector addressing. When calculating total capacity or sector offsets, the track count for each zone must be computed correctly.
+
+**Linux Source Files Reference:**
+- drivers/scsi/sd.c - SCSI disk capacity
+- block/blk-core.c - Block device sectors
+- include/linux/blkdev.h - Sector calculations
+
+## Context
+Disk capacity is reported incorrectly. Some sectors at the end of the disk cannot be accessed.
+
+
+## Buggy Code
+
+```c
+ 1  #include <linux/types.h>
+ 2
+ 3  #define MAX_ZONES 16
+ 4
+ 5  struct zone {
+ 6      u32 start_track;
+ 7      u32 end_track;
+ 8      u32 sectors_per_track;
+ 9  };
+10
+11  struct zbr_disk {
+12      struct zone zones[MAX_ZONES];
+13      u32 num_zones;
+14  };
+15
+16  u64 get_total_sectors(ZbrDisk *disk) {
+17      u64 total = 0;
+18      for (u32 i = 0; i < disk->num_zones; i++) {
+19          u32 num_tracks = disk->zones[i].end_track - disk->zones[i].start_track;
+20          total += (u64)num_tracks * disk->zones[i].sectors_per_track;
+21      }
+22      return total;
+23  }
+24
+25  u64 get_sector_offset(ZbrDisk *disk, u32 track) {
+26      u64 offset = 0;
+27      for (u32 i = 0; i < disk->num_zones; i++) {
+28          if (track < disk->zones[i].start_track) break;
+29          if (track <= disk->zones[i].end_track) {
+30              offset += (u64)(track - disk->zones[i].start_track) *
+31                        disk->zones[i].sectors_per_track;
+32              break;
+33          }
+34          u32 num_tracks = disk->zones[i].end_track - disk->zones[i].start_track;
+35          offset += (u64)num_tracks * disk->zones[i].sectors_per_track;
+36      }
+37      return offset;
+38  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Zone array size at line 3
+B) Off-by-one in track count at lines 19 and 34 - should be (end_track - start_track + 1) to include both boundaries
+C) Sector offset calculation at line 30
+D) Zone iteration bounds at line 18
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_ZONES 16
+
+struct zone {
+int start_track; int end_track; int sectors_per_track; };
+
+struct zbr_disk {
+struct zone zones[MAX_ZONES]; int num_zones; };
+
+/* Function prototypes */
+
+/**
+ * Gets the sector offset for a given track number.
+ * @param disk Pointer to the ZBR disk structure
+ * @param track Track number to get offset for
+ * @return Sector offset (starting LBA) for the given track
+ */
+long long get_sector_offset(struct zbr_disk *disk, int track);
+
+/**
+ * Calculates the total number of sectors across all zones.
+ * @param disk Pointer to the ZBR disk structure
+ * @return Total number of sectors (with correct track count calculation)
+ */
+long long get_total_sectors(struct zbr_disk *disk);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.

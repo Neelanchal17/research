@@ -1,0 +1,27 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-16T11:14:09.212003",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "hard_disk_drives/debugging/question_05",
+  "input_tokens": 967,
+  "output_tokens": 1110,
+  "total_tokens": 2077,
+  "prompt_length": 3630,
+  "llm_response": {
+    "answer": "None of the above",
+    "code": "/*\n * Fixed implementation of the scheduler queue handling.\n * The original bug was a classic dead\u2011lock caused by acquiring the\n * two mutexes in opposite order in the two functions:\n *   submit_request()  \u2013 queue_lock \u2192 process_lock\n *   get_next_request() \u2013 process_lock \u2192 queue_lock\n * When two threads called these functions concurrently one could hold\n * queue_lock and wait for process_lock while the other held process_lock\n * and waited for queue_lock, producing a dead\u2011lock.\n *\n * The fix is to use a single, consistent lock acquisition order in both\n * functions.  Here we choose the order used by get_next_request(): first\n * lock process_lock, then lock queue_lock.  The locks are released in the\n * opposite order.  The code is written for the test harness which defines\n * the scheduler struct with pthread_mutex_t members.\n */\n\n#include <pthread.h>\n#include <stddef.h>\n\n#define MAX_REQ 256\n\n/* The scheduler struct is predefined in the test harness:\n * struct scheduler {\n *     pthread_mutex_t queue_lock;\n *     pthread_mutex_t process_lock;\n *     int pending[MAX_REQ];\n *     int count;\n * };\n */\n\n/* Submit a new sector request to the scheduler. */\nvoid submit_request(struct scheduler *s, int sector)\n{\n    /* Acquire the locks in the same order as get_next_request():\n     * first the process lock, then the queue lock.\n     */\n    pthread_mutex_lock(&s->process_lock);\n    pthread_mutex_lock(&s->queue_lock);\n\n    if (s->count < MAX_REQ) {\n        s->pending[s->count++] = sector;\n        /* In a real driver we would notify the processing thread here. */\n    }\n    /* If the queue is full we simply drop the request \u2013 the caller may\n     * decide to retry.  No special handling is needed for this educational\n     * example.\n     */\n\n    pthread_mutex_unlock(&s->queue_lock);\n    pthread_mutex_unlock(&s->process_lock);\n}\n\n/* Retrieve the next pending sector request from the scheduler.\n * Returns -1 if the queue is empty.\n */\nint get_next_request(struct scheduler *s)\n{\n    int result = -1;\n\n    pthread_mutex_lock(&s->process_lock);\n    pthread_mutex_lock(&s->queue_lock);\n\n    if (s->count > 0) {\n        result = s->pending[0];\n        /* Shift the remaining entries forward. */\n        for (int i = 0; i < s->count - 1; ++i)\n            s->pending[i] = s->pending[i + 1];\n        s->count--;\n    }\n\n    pthread_mutex_unlock(&s->queue_lock);\n    pthread_mutex_unlock(&s->process_lock);\n\n    return result;\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "mcq_correct": 0.0,
+    "code_passed": 4,
+    "code_total": 4,
+    "compiled": true,
+    "output": "Test 1 PASS\nTest 2 PASS\nTest 3 PASS\nTest 4 PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

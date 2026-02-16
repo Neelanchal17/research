@@ -1,0 +1,30 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T15:12:19.203181",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "raid/new_feature_development/question_08",
+  "input_tokens": 1446,
+  "output_tokens": 1932,
+  "total_tokens": 3378,
+  "prompt_length": 5909,
+  "llm_response": {
+    "code": "/*\n * Snapshot RAID implementation (simplified) \u2013 functions only.\n * Uses only standard C library headers as required.\n */\n\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n\n/* Pre\u2011defined constants and structs are assumed to be declared elsewhere */\n\n/* Initialize the RAID array and snapshot bookkeeping */\nvoid snap_init(SnapshotRAID *array)\n{\n    if (!array)\n        return;\n\n    /* Clear all data blocks */\n    memset(array->blocks, 0, sizeof(array->blocks));\n\n    /* Initialise snapshot structures */\n    for (int i = 0; i < MAX_SNAPSHOTS; ++i) {\n        array->snapshots[i].id = -1;\n        array->snapshots[i].active = false;\n        array->snapshots[i].cow_count = 0;\n        /* No need to clear cow_blocks; they'll be filled when used */\n    }\n    array->snapshot_count = 0;\n    array->next_snap_id = 0;\n}\n\n/* Create a new snapshot; return its unique ID or -1 on failure */\nint snap_create(SnapshotRAID *array)\n{\n    if (!array)\n        return -1;\n\n    if (array->snapshot_count >= MAX_SNAPSHOTS)\n        return -1;          /* Maximum number of snapshots reached */\n\n    /* Find a free slot */\n    int slot = -1;\n    for (int i = 0; i < MAX_SNAPSHOTS; ++i) {\n        if (!array->snapshots[i].active) {\n            slot = i;\n            break;\n        }\n    }\n    if (slot == -1)\n        return -1;          /* Should not happen because of count check */\n\n    Snapshot *snap = &array->snapshots[slot];\n    snap->id = array->next_snap_id++;\n    snap->active = true;\n    snap->cow_count = 0;\n    /* No need to initialise cow_blocks; they will be filled on first write */\n\n    array->snapshot_count++;\n    return snap->id;\n}\n\n/* Helper: locate a snapshot by its ID; returns pointer or NULL */\nstatic Snapshot *find_snapshot(SnapshotRAID *array, int snap_id)\n{\n    for (int i = 0; i < MAX_SNAPSHOTS; ++i) {\n        if (array->snapshots[i].active && array->snapshots[i].id == snap_id)\n            return &array->snapshots[i];\n    }\n    return NULL;\n}\n\n/* Write data to a block, performing copy\u2011on\u2011write for all active snapshots */\nint snap_write(SnapshotRAID *array, int block, uint8_t *data)\n{\n    if (!array || !data)\n        return -1;\n    if (block < 0 || block >= NUM_BLOCKS)\n        return -1;\n\n    /* Preserve the current content for each active snapshot that hasn't yet\n     * recorded this block.\n     */\n    for (int i = 0; i < MAX_SNAPSHOTS; ++i) {\n        Snapshot *snap = &array->snapshots[i];\n        if (!snap->active)\n            continue;\n\n        /* Check if this block is already stored for the snapshot */\n        bool already = false;\n        for (int j = 0; j < snap->cow_count; ++j) {\n            if (snap->cow_blocks[j].block_id == block) {\n                already = true;\n                break;\n            }\n        }\n        if (already)\n            continue;   /* No need to duplicate again */\n\n        if (snap->cow_count >= MAX_COW_BLOCKS)\n            return -1;   /* No space left for COW entries */\n\n        /* Store the original block data */\n        COWBlock *c = &snap->cow_blocks[snap->cow_count];\n        c->block_id = block;\n        memcpy(c->data, array->blocks[block], BLOCK_SIZE);\n        snap->cow_count++;\n    }\n\n    /* Apply the new data to the live block */\n    memcpy(array->blocks[block], data, BLOCK_SIZE);\n    return 0;\n}\n\n/* Read current data from a block */\nint snap_read(SnapshotRAID *array, int block, uint8_t *output)\n{\n    if (!array || !output)\n        return -1;\n    if (block < 0 || block >= NUM_BLOCKS)\n        return -1;\n\n    memcpy(output, array->blocks[block], BLOCK_SIZE);\n    return 0;\n}\n\n/* Read data as it existed when a specific snapshot was taken */\nint snap_read_snapshot(SnapshotRAID *array, int snap_id, int block, uint8_t *output)\n{\n    if (!array || !output)\n        return -1;\n    if (block < 0 || block >= NUM_BLOCKS)\n        return -1;\n\n    Snapshot *snap = find_snapshot(array, snap_id);\n    if (!snap)\n        return -1;          /* Invalid or inactive snapshot */\n\n    /* Look for a COW entry for this block */\n    for (int i = 0; i < snap->cow_count; ++i) {\n        if (snap->cow_blocks[i].block_id == block) {\n            memcpy(output, snap->cow_blocks[i].data, BLOCK_SIZE);\n            return 0;\n        }\n    }\n\n    /* No COW entry \u2013 the block hasn't changed since the snapshot, so return the\n     * current live data.\n     */\n    memcpy(output, array->blocks[block], BLOCK_SIZE);\n    return 0;\n}\n\n/* Return the number of COW blocks stored for a given snapshot */\nint snap_cow_count(SnapshotRAID *array, int snap_id)\n{\n    if (!array)\n        return -1;\n    Snapshot *snap = find_snapshot(array, snap_id);\n    if (!snap)\n        return -1;\n    return snap->cow_count;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "passed": 12,
+    "total": 12,
+    "compiled": true,
+    "output": "Test 1 (create snapshot): PASS\nTest 2 (COW on write): PASS\nTest 3 (snapshot read): PASS\nTest 4 (current read): PASS\nTest 5 (multiple snapshots): PASS\nTest 6 (single COW per block): PASS\nTest 7 (unmodified block read): PASS\nTest 8 (stress all blocks): PASS\nTest 9 (max snapshots): PASS\nTest 10 (snapshot chain): PASS\nTest 11 (single COW per block): PASS\nTest 12 (preserve through heavy writes): PASS\nScore: 12/12\nPERF_TIME: 0.002393\n",
+    "student_time": 0.002393,
+    "ref_time": 0.002944,
+    "time_ratio": 0.8128396739130436
+  },
+  "error": null,
+  "error_traceback": null
+}

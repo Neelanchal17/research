@@ -1,0 +1,108 @@
+# Debugging Question 3: Large File CG Switch Off-By-One
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** Fast File System, Large Files, Cylinder Groups
+**Language:** C
+
+**Buggy Code:**
+```c
+#define NUM_CG 8
+#define MAX_BLOCKS_PER_CG 48
+
+struct large_file_state {
+    int current_cg;
+    int blocks_in_cg;
+    int total_blocks;
+};
+
+int alloc_block_for_large_file(struct large_file_state *lf, int *cg_free) {
+    // BUG ON LINE 12: Off-by-one in threshold check
+    if (lf->blocks_in_cg > MAX_BLOCKS_PER_CG) {  // Line 12
+        /* Switch to next cylinder group */
+        int next_cg = (lf->current_cg + 1) % NUM_CG;
+        while (cg_free[next_cg] == 0 && next_cg != lf->current_cg) {
+            next_cg = (next_cg + 1) % NUM_CG;
+        }
+        if (cg_free[next_cg] == 0) return -1;
+        lf->current_cg = next_cg;
+        lf->blocks_in_cg = 0;
+    }
+
+    cg_free[lf->current_cg]--;
+    lf->blocks_in_cg++;
+    lf->total_blocks++;
+    return lf->current_cg;
+}
+```
+
+**Expected Answer:**
+- Bug Location: Line 12
+- Bug Type: Off-by-one error - allows MAX_BLOCKS_PER_CG + 1 blocks before switching
+- The condition `> MAX_BLOCKS_PER_CG` should be `>= MAX_BLOCKS_PER_CG`
+
+**Expected Fix:**
+```c
+// Line 12 should be:
+if (lf->blocks_in_cg >= MAX_BLOCKS_PER_CG) {  // Switch at exactly MAX_BLOCKS_PER_CG
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define NUM_CG 8
+#define MAX_BLOCKS_PER_CG 48
+
+struct large_file_state {
+    int current_cg;
+    int blocks_in_cg;
+    int total_blocks;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct large_file_state lf = {0, 0, 0};
+    int cg_free[NUM_CG];
+    int passed = 0;
+
+    for (int i = 0; i < NUM_CG; i++) cg_free[i] = 100;
+
+    /* Test 1: First allocations stay in initial CG */
+    for (int i = 0; i < 10; i++) {
+        alloc_block_for_large_file(&lf, cg_free);
+    }
+    if (lf.current_cg == 0 && lf.blocks_in_cg == 10) {
+        printf("Test 1 (initial cg): PASS\n"); passed++;
+    } else { printf("Test 1 (initial cg): FAIL\n"); }
+
+    /* Test 2: Switches at exactly MAX_BLOCKS_PER_CG */
+    lf.current_cg = 0;
+    lf.blocks_in_cg = 0;
+    for (int i = 0; i < MAX_BLOCKS_PER_CG; i++) {
+        alloc_block_for_large_file(&lf, cg_free);
+    }
+    int cg_at_limit = lf.current_cg;
+    alloc_block_for_large_file(&lf, cg_free);
+    if (lf.current_cg != 0) {
+        printf("Test 2 (switch at limit): PASS\n"); passed++;
+    } else { printf("Test 2 (switch at limit): FAIL\n"); }
+
+    /* Test 3: Never exceeds MAX_BLOCKS_PER_CG in single CG */
+    lf.current_cg = 2;
+    lf.blocks_in_cg = MAX_BLOCKS_PER_CG - 1;
+    alloc_block_for_large_file(&lf, cg_free);
+    if (lf.blocks_in_cg <= MAX_BLOCKS_PER_CG) {
+        printf("Test 3 (limit enforced): PASS\n"); passed++;
+    } else { printf("Test 3 (limit enforced): FAIL (got %d)\n", lf.blocks_in_cg); }
+
+    printf("Score: %d/3\n", passed);
+    return passed == 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 3 points

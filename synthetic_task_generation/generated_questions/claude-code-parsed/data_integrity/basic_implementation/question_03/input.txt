@@ -1,0 +1,182 @@
+# Basic Implementation Question 3: Checksum Versioning for dm-integrity
+
+## Background
+Modern storage systems require comprehensive data integrity protection. The Linux kernel's dm-integrity target uses the crypto API which supports multiple hash algorithms. Supporting versioned checksums enables online migration to stronger algorithms while maintaining backward compatibility. The dm-integrity superblock stores the algorithm name and can be extended for version tracking.
+
+## Linux Source Files Reference
+- drivers/md/dm-integrity.c - Device mapper integrity target
+- crypto/algapi.c - Crypto algorithm API
+- include/crypto/hash.h - Hash algorithm interfaces
+
+## Feature Request
+Design a versioned checksum system that can upgrade algorithms while maintaining backward compatibility.
+
+## Requirements
+- Support multiple checksum algorithms simultaneously
+- Online migration to stronger checksums
+- Backward compatibility with old data
+- Forward compatibility for future algorithms
+
+## Expected Design
+```c
+/* Kernel-compatible versioned checksum design */
+#include <crypto/hash.h>
+
+#define CS_VERSION_CRC32C   1
+#define CS_VERSION_XXHASH   2
+#define CS_VERSION_BLAKE2B  3
+
+struct versioned_checksum {
+    u8 version;
+    u8 reserved[3];
+    union {
+        u32 crc32c;
+        u64 xxhash;
+        u8 blake2b[32];
+    } value;
+} __packed;
+
+struct versioned_checksum_ctx {
+    u8 default_version;
+    struct crypto_shash *tfm_crc32c;
+    struct crypto_shash *tfm_xxhash;
+    struct crypto_shash *tfm_blake2b;
+    spinlock_t lock;
+};
+
+/*
+ * versioned_cs_init - Initialize versioned checksum context
+ * @ctx: context structure
+ * @default_version: default version for new blocks
+ *
+ * Return: 0 on success. Returns negative error code on failure:
+ *         -1 if crypto allocation fails for required crc32c transform.
+ *         Optional transforms (xxhash, blake2b) may fail without error.
+ */
+static int versioned_cs_init(struct versioned_checksum_ctx *ctx,
+                              u8 default_version)
+{
+    int ret = 0;
+
+    spin_lock_init(&ctx->lock);
+    ctx->default_version = default_version;
+
+    /* Allocate transforms for all supported versions */
+    ctx->tfm_crc32c = crypto_alloc_shash("crc32c", 0, 0);
+    if (IS_ERR(ctx->tfm_crc32c)) {
+        ret = PTR_ERR(ctx->tfm_crc32c);
+        ctx->tfm_crc32c = NULL;
+        goto out;
+    }
+
+    ctx->tfm_xxhash = crypto_alloc_shash("xxhash64", 0, 0);
+    if (IS_ERR(ctx->tfm_xxhash)) {
+        ctx->tfm_xxhash = NULL;  /* Optional */
+    }
+
+    ctx->tfm_blake2b = crypto_alloc_shash("blake2b-256", 0, 0);
+    if (IS_ERR(ctx->tfm_blake2b)) {
+        ctx->tfm_blake2b = NULL;  /* Optional */
+    }
+
+out:
+    return ret;
+}
+
+/*
+ * versioned_cs_compute - Compute checksum with version tag
+ * @ctx: context structure
+ * @data: data to checksum
+ * @len: data length
+ * @version: checksum version (0 for default)
+ * @out: output versioned checksum
+ *
+ * Return: 0 on success. Returns negative error code on failure:
+ *         -1 if requested algorithm (xxhash, blake2b) is not available.
+ *         -1 if version is unknown/unsupported.
+ */
+static int versioned_cs_compute(struct versioned_checksum_ctx *ctx,
+                                 const void *data, size_t len,
+                                 u8 version, struct versioned_checksum *out)
+{
+    SHASH_DESC_ON_STACK(desc, ctx->tfm_crc32c);
+    u8 v = version ? version : ctx->default_version;
+
+    out->version = v;
+    memset(out->reserved, 0, sizeof(out->reserved));
+
+    switch (v) {
+    case CS_VERSION_CRC32C:
+        desc->tfm = ctx->tfm_crc32c;
+        return crypto_shash_digest(desc, data, len, (u8 *)&out->value.crc32c);
+
+    case CS_VERSION_XXHASH:
+        if (!ctx->tfm_xxhash)
+            return -1;
+        desc->tfm = ctx->tfm_xxhash;
+        return crypto_shash_digest(desc, data, len, (u8 *)&out->value.xxhash);
+
+    case CS_VERSION_BLAKE2B:
+        if (!ctx->tfm_blake2b)
+            return -1;
+        desc->tfm = ctx->tfm_blake2b;
+        return crypto_shash_digest(desc, data, len, out->value.blake2b);
+
+    default:
+        return -1;
+    }
+}
+
+/*
+ * versioned_cs_verify - Verify checksum using stored version
+ * @ctx: context structure
+ * @data: data to verify
+ * @len: data length
+ * @stored: stored versioned checksum
+ *
+ * Return: 0 if checksum verification passes (data integrity confirmed).
+ *         -EBADMSG if computed checksum does not match stored checksum
+ *         (data corruption detected).
+ */
+static int versioned_cs_verify(struct versioned_checksum_ctx *ctx,
+                                const void *data, size_t len,
+                                const struct versioned_checksum *stored);
+
+/*
+ * versioned_cs_migrate - Migrate block to current checksum version
+ * @ctx: context structure
+ * @data: block data
+ * @len: data length
+ * @old_cs: old versioned checksum
+ * @new_cs: output new versioned checksum
+ *
+ * Return: 0 on success (old checksum verified and new checksum computed).
+ *         -EBADMSG if old checksum verification fails (data corrupted,
+ *         migration aborted).
+ */
+static int versioned_cs_migrate(struct versioned_checksum_ctx *ctx,
+                                 const void *data, size_t len,
+                                 const struct versioned_checksum *old_cs,
+                                 struct versioned_checksum *new_cs);
+```
+
+## Linux Source Files to Modify
+- drivers/md/dm-integrity.c (add versioned_checksum support)
+
+## Evaluation Criteria
+- Version tagging approach (30%)
+- Migration strategy (30%)
+- Backward compatibility (20%)
+- Extensibility (20%)
+
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

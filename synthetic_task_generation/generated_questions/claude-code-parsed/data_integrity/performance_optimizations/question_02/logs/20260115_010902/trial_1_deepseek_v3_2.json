@@ -1,0 +1,38 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T01:21:42.921932",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "data_integrity/performance_optimizations/question_02",
+  "input_tokens": 785,
+  "output_tokens": 6006,
+  "total_tokens": 6791,
+  "prompt_length": 3098,
+  "llm_response": {
+    "code": "#include <time.h>\n#include <stdlib.h>\n#include <string.h>\n\nstatic int get_current_parallelism(struct parallel_scrub_ctx *ctx)\n{\n    time_t current_time;\n    struct tm *time_info;\n    int hour;\n    \n    time(&current_time);\n    time_info = localtime(&current_time);\n    hour = time_info->tm_hour;\n    \n    /* Reduce parallelism during business hours (8-18) */\n    if (hour >= 8 && hour < 18) {\n        return ctx->max_parallel / 2;\n    }\n    return ctx->max_parallel;\n}\n\nstatic int compare_error_count(void *priv, const struct list_head *a, const struct list_head *b)\n{\n    struct disk_entry *entry_a = container_of(a, struct disk_entry, list);\n    struct disk_entry *entry_b = container_of(b, struct disk_entry, list);\n    \n    /* Sort by error_count descending */\n    if (entry_a->error_count > entry_b->error_count) {\n        return -1;\n    } else if (entry_a->error_count < entry_b->error_count) {\n        return 1;\n    }\n    \n    /* If error counts equal, prioritize more recent errors */\n    if (entry_a->last_error_jiffies > entry_b->last_error_jiffies) {\n        return -1;\n    } else if (entry_a->last_error_jiffies < entry_b->last_error_jiffies) {\n        return 1;\n    }\n    \n    return 0;\n}\n\nstatic void prioritize_disks(struct parallel_scrub_ctx *ctx)\n{\n    /* Sort by error_count descending using list_sort() */\n    list_sort(NULL, &ctx->disk_list, compare_error_count);\n}\n\nstatic void scrub_worker(struct work_struct *work)\n{\n    struct scrub_work *scrub_work = container_of(work, struct scrub_work, work);\n    struct parallel_scrub_ctx *ctx = scrub_work->ctx;\n    struct btrfs_device *dev = scrub_work->dev;\n    \n    /* Perform actual scrub operations on dev */\n    btrfs_scrub_device(dev);\n    \n    /* Clean up work struct */\n    kfree(scrub_work);\n    \n    /* Decrement active worker count */\n    atomic_dec(&ctx->active_workers);\n    \n    /* Schedule next disk if available */\n    schedule_next_scrub(ctx);\n}\n\nstatic void schedule_next_scrub(struct parallel_scrub_ctx *ctx)\n{\n    struct disk_entry *entry;\n    struct scrub_work *work;\n    int current_parallelism;\n    \n    spin_lock(&ctx->lock);\n    \n    /* Get current allowed parallelism */\n    current_parallelism = get_current_parallelism(ctx);\n    \n    /* While we have capacity and disks to scrub */\n    while (atomic_read(&ctx->active_workers) < current_parallelism && \n           !list_empty(&ctx->disk_list)) {\n        \n        /* Get next disk from prioritized list */\n        entry = list_first_entry(&ctx->disk_list, struct disk_entry, list);\n        list_del_init(&entry->list);\n        \n        /* Create work item */\n        work = kmalloc(sizeof(*work), GFP_KERNEL);\n        if (!work) {\n            /* Out of memory, break */\n            break;\n        }\n        \n        INIT_WORK(&work->work, scrub_worker);\n        work->ctx = ctx;\n        work->dev = entry->dev;\n        \n        /* Increment active worker count */\n        atomic_inc(&ctx->active_workers);\n        \n        /* Submit work to queue */\n        queue_work(ctx->scrub_wq, &work->work);\n    }\n    \n    spin_unlock(&ctx->lock);\n}\n\nvoid start_parallel_scrub(struct parallel_scrub_ctx *ctx)\n{\n    /* Initialize active workers count */\n    atomic_set(&ctx->active_workers, 0);\n    \n    /* Prioritize disks based on error history */\n    prioritize_disks(ctx);\n    \n    /* Start initial batch of scrubbing */\n    schedule_next_scrub(ctx);\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "parallelization_covered": true,
+    "throttling_covered": true,
+    "calculation_covered": true,
+    "parallelization_keywords_found": [
+      "parallel",
+      "max_parallel",
+      "worker"
+    ],
+    "throttling_keywords_found": [
+      "reduce",
+      "business hours",
+      "schedule"
+    ],
+    "calculation_keywords_found": [
+      "priorit",
+      "error"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

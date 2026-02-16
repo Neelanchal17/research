@@ -1,0 +1,23 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-12T14:05:27.403265",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "crash_consistency/debugging/question_06",
+  "input_tokens": 1048,
+  "output_tokens": 648,
+  "llm_response": {
+    "answer": "B",
+    "code": "\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n\n/* Assume the following helper is provided to compute a simple 32\u2011bit checksum\n * over a buffer.  It mirrors the kernel's jbd2 checksum algorithm used for the\n * commit block \u2013 the exact polynomial is not important for the exercise, only\n * that the same function is used for both the descriptor (begin) and the commit\n * (end) blocks.\n */\nstatic uint32_t simple_checksum(const void *buf, size_t len)\n{\n    const uint8_t *p = (const uint8_t *)buf;\n    uint32_t sum = 0;\n    for (size_t i = 0; i < len; ++i)\n        sum = (sum * 31) ^ p[i];\n    return sum;\n}\n\n/* Validate a transaction that starts at \"start_idx\" inside the mock journal.\n * The layout is:\n *   [TxnBeginBlock]  <-- descriptor block (contains txn_id, num_blocks, checksum)\n *   [num_blocks] data blocks (opaque, not inspected here)\n *   [TxnEndBlock]    <-- commit block (contains txn_id, checksum over the whole\n *                       transaction \u2013 descriptor + data blocks)\n */\nint is_transaction_valid(MockJournal *j, int start_idx)\n{\n    if (!j || start_idx < 0 || start_idx >= j->block_count)\n        return 0;\n\n    /* Read the descriptor (begin) block */\n    TxnBeginBlock desc;\n    memcpy(&desc, j->blocks[start_idx], sizeof(TxnBeginBlock));\n\n    /* Basic sanity checks on the descriptor values */\n    if (desc.num_blocks < 0 ||\n        start_idx + 1 + desc.num_blocks >= j->block_count)\n        return 0;   /* out\u2011of\u2011bounds \u2013 corrupted journal */\n\n    /* Compute checksum over the descriptor + all data blocks */\n    uint32_t computed = 0;\n    computed = simple_checksum(&desc, sizeof(TxnBeginBlock));\n    for (uint32_t i = 0; i < desc.num_blocks; ++i) {\n        computed = simple_checksum(j->blocks[start_idx + 1 + i], BLOCK_SIZE);\n    }\n\n    /* Read the commit (end) block */\n    TxnEndBlock commit;\n    memcpy(&commit, j->blocks[start_idx + 1 + desc.num_blocks], sizeof(TxnEndBlock));\n\n    /* Verify transaction IDs match and the stored checksum equals the\n     * recomputed one.\n     */\n    if (desc.txn_id != commit.txn_id)\n        return 0;\n    if (commit.checksum != computed)\n        return 0;\n\n    return 1;   /* valid */\n}\n"
+  },
+  "score": 0.5,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5,
+    "mcq_correct": true,
+    "compiled": false,
+    "error": "/tmp/tmp72nd0lf6/solution.c:27:2: error: expected \u2018;\u2019 before \u2018static\u2019\n   27 | B\n      |  ^\n      |  ;\n......\n   39 | static uint32_t simple_checksum(const void *buf, size_t len)\n      | ~~~~~~\n/tmp/tmp72nd0lf6/solution.c: In function \u2018main\u2019:\n/tmp/tmp72nd0lf6/solution.c:98:9: warning: implicit declaration of function \u2018journal_init\u2019 [-Wimplicit-function-declaration]\n   98 |         journal_init(&j);\n      |         ^~~~~~~~~~~~\n/tmp/tmp72nd0lf6/solution.c:102:9: warning: implicit declaration of function \u2018write_transaction\u2019 [-Wimplicit-function-declaration]\n  102 |         write_transaction(&j, 1, data, 2);\n      |         ^~~~~~~~~~~~~~~~~\n"
+  },
+  "error": null,
+  "prompt_length": 3618,
+  "total_tokens": 1696
+}

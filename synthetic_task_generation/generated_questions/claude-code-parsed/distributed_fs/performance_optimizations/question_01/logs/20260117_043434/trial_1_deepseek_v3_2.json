@@ -1,0 +1,30 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-17T09:38:38.367844",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "distributed_fs/performance_optimizations/question_01",
+  "input_tokens": 1645,
+  "output_tokens": 2684,
+  "total_tokens": 4329,
+  "prompt_length": 6844,
+  "llm_response": {
+    "code": "#include <string.h>\n#include <time.h>\n\nvoid nfs_manager_init(nfs_attr_manager_t *mgr, double server_latency_ms, double cache_timeout_sec) {\n    if (!mgr) return;\n    mgr->server_latency_ms = server_latency_ms;\n    mgr->cache_timeout_sec = cache_timeout_sec;\n    mgr->getattr_count = 0;\n    for (int i = 0; i < MAX_FILES; i++) {\n        mgr->server_files[i].in_use = false;\n        mgr->cache[i].in_use = false;\n    }\n}\n\nstatic int find_server_file(const nfs_attr_manager_t *mgr, const char *path) {\n    for (int i = 0; i < MAX_FILES; i++) {\n        if (mgr->server_files[i].in_use && strcmp(mgr->server_files[i].path, path) == 0) {\n            return i;\n        }\n    }\n    return -1;\n}\n\nstatic int find_cache_entry(const nfs_attr_manager_t *mgr, const char *path) {\n    for (int i = 0; i < MAX_FILES; i++) {\n        if (mgr->cache[i].in_use && strcmp(mgr->cache[i].path, path) == 0) {\n            return i;\n        }\n    }\n    return -1;\n}\n\nstatic int allocate_server_slot(nfs_attr_manager_t *mgr) {\n    for (int i = 0; i < MAX_FILES; i++) {\n        if (!mgr->server_files[i].in_use) {\n            mgr->server_files[i].in_use = true;\n            return i;\n        }\n    }\n    return -1;\n}\n\nstatic int allocate_cache_slot(nfs_attr_manager_t *mgr) {\n    for (int i = 0; i < MAX_FILES; i++) {\n        if (!mgr->cache[i].in_use) {\n            mgr->cache[i].in_use = true;\n            return i;\n        }\n    }\n    return -1;\n}\n\nvoid nfs_create_file(nfs_attr_manager_t *mgr, const char *path, uint64_t size,\n                     int mode, int uid, int gid) {\n    if (!mgr || !path) return;\n    \n    int server_idx = allocate_server_slot(mgr);\n    if (server_idx < 0) return;\n    \n    strncpy(mgr->server_files[server_idx].path, path, MAX_PATH_LEN - 1);\n    mgr->server_files[server_idx].path[MAX_PATH_LEN - 1] = '\\0';\n    \n    mgr->server_files[server_idx].attrs.size = size;\n    mgr->server_files[server_idx].attrs.mode = mode;\n    mgr->server_files[server_idx].attrs.uid = uid;\n    mgr->server_files[server_idx].attrs.gid = gid;\n    double now = get_current_time();\n    mgr->server_files[server_idx].attrs.mtime = now;\n    mgr->server_files[server_idx].attrs.atime = now;\n    \n    int cache_idx = allocate_cache_slot(mgr);\n    if (cache_idx < 0) {\n        mgr->server_files[server_idx].in_use = false;\n        return;\n    }\n    \n    strncpy(mgr->cache[cache_idx].path, path, MAX_PATH_LEN - 1);\n    mgr->cache[cache_idx].path[MAX_PATH_LEN - 1] = '\\0';\n    mgr->cache[cache_idx].attrs = mgr->server_files[server_idx].attrs;\n    mgr->cache[cache_idx].expires_at = now + mgr->cache_timeout_sec;\n}\n\nstatic int fetch_from_server(nfs_attr_manager_t *mgr, const char *path, file_attributes_t *attrs_out) {\n    int server_idx = find_server_file(mgr, path);\n    if (server_idx < 0) return -1;\n    \n    mgr->getattr_count++;\n    simulate_latency(mgr->server_latency_ms);\n    *attrs_out = mgr->server_files[server_idx].attrs;\n    \n    return 0;\n}\n\nint nfs_get_attributes(nfs_attr_manager_t *mgr, const char *path, file_attributes_t *attrs_out) {\n    if (!mgr || !path || !attrs_out) return -1;\n    \n    int cache_idx = find_cache_entry(mgr, path);\n    double now = get_current_time();\n    \n    if (cache_idx >= 0 && now < mgr->cache[cache_idx].expires_at) {\n        *attrs_out = mgr->cache[cache_idx].attrs;\n        return 0;\n    }\n    \n    if (fetch_from_server(mgr, path, attrs_out) < 0) return -1;\n    \n    if (cache_idx < 0) {\n        cache_idx = allocate_cache_slot(mgr);\n        if (cache_idx >= 0) {\n            strncpy(mgr->cache[cache_idx].path, path, MAX_PATH_LEN - 1);\n            mgr->cache[cache_idx].path[MAX_PATH_LEN - 1] = '\\0';\n        }\n    }\n    \n    if (cache_idx >= 0) {\n        mgr->cache[cache_idx].attrs = *attrs_out;\n        mgr->cache[cache_idx].expires_at = now + mgr->cache_timeout_sec;\n    }\n    \n    return 0;\n}\n\nint nfs_get_size(nfs_attr_manager_t *mgr, const char *path, uint64_t *size_out) {\n    if (!size_out) return -1;\n    \n    file_attributes_t attrs;\n    if (nfs_get_attributes(mgr, path, &attrs) < 0) return -1;\n    \n    *size_out = attrs.size;\n    return 0;\n}\n\nint nfs_get_mtime(nfs_attr_manager_t *mgr, const char *path, double *mtime_out) {\n    if (!mtime_out) return -1;\n    \n    file_attributes_t attrs;\n    if (nfs_get_attributes(mgr, path, &attrs) < 0) return -1;\n    \n    *mtime_out = attrs.mtime;\n    return 0;\n}\n\nvoid nfs_invalidate(nfs_attr_manager_t *mgr, const char *path) {\n    if (!mgr || !path) return;\n    \n    int cache_idx = find_cache_entry(mgr, path);\n    if (cache_idx >= 0) {\n        mgr->cache[cache_idx].in_use = false;\n    }\n}\n\nint nfs_get_getattr_count(nfs_attr_manager_t *mgr) {\n    return mgr ? mgr->getattr_count : 0;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "code_compiled": true,
+    "output": "Test 1 (Basic functionality): PASS\nTest 2 (Cache reduces calls): PASS - 0 calls for 10 accesses\nTest 3 (Cache expiration): PASS\nTest 4 (Invalidation): PASS\nTest 5 (Performance): PASS - 100.0% reduction in calls\nScore: 5/5\nPERF_TIME: 0.004388\n",
+    "tests_passed": 5,
+    "tests_total": 5,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "student_time": 0.004388,
+    "reference_time": 0.004113,
+    "performance_ratio": 1.0668611718939947
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,148 @@
+# Performance Optimizations Question 5: Directory Listing Cache
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** File System API, Optimization, Directory Caching
+**Language:** C
+
+**Performance Metric:** Directory listing operations per second
+**Measurement Method:** List same directory 1000 times
+**Baseline:** 100 ops/sec with syscall per listing
+**Target:** >10,000 ops/sec with caching
+
+**Potential Optimization Methods:**
+- Cache directory entries with timestamps
+- Invalidate on inotify events
+- TTL-based expiration
+- Lazy refresh on access
+
+**Scenario:**
+A build system repeatedly checks directory contents to detect file changes. Caching can dramatically improve performance.
+
+**Required Implementation:**
+```c
+#define MAX_ENTRIES 256
+#define MAX_NAME 64
+#define CACHE_TTL_MS 1000
+
+struct dir_entry {
+    char name[MAX_NAME];
+    int valid;
+};
+
+struct dir_cache {
+    char path[256];
+    struct dir_entry entries[MAX_ENTRIES];
+    int entry_count;
+    uint64_t cache_time_ms;
+    int hits;
+    int misses;
+};
+
+void dc_init(struct dir_cache *dc);
+int dc_list(struct dir_cache *dc, const char *path, struct dir_entry **entries);
+void dc_invalidate(struct dir_cache *dc, const char *path);
+float dc_hit_rate(struct dir_cache *dc);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+#define MAX_ENTRIES 256
+#define MAX_NAME 64
+#define CACHE_TTL_MS 1000
+
+static int readdir_calls = 0;
+static uint64_t current_time_ms = 0;
+
+struct dir_entry {
+    char name[MAX_NAME];
+    int valid;
+};
+
+struct dir_cache {
+    char path[256];
+    struct dir_entry entries[MAX_ENTRIES];
+    int entry_count;
+    uint64_t cache_time_ms;
+    int hits;
+    int misses;
+};
+
+/* Mock time function */
+uint64_t get_time_ms(void) {
+    return current_time_ms;
+}
+
+/* Mock directory read */
+int mock_readdir(const char *path, struct dir_entry *entries, int max) {
+    readdir_calls++;
+    strcpy(entries[0].name, "file1.txt");
+    entries[0].valid = 1;
+    strcpy(entries[1].name, "file2.txt");
+    entries[1].valid = 1;
+    return 2;
+}
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct dir_cache dc;
+    struct dir_entry *entries;
+
+    dc_init(&dc);
+    current_time_ms = 1000;
+
+    /* Test 1: First access causes readdir */
+    readdir_calls = 0;
+    dc_list(&dc, "/test/dir", &entries);
+    if (readdir_calls == 1) {
+        printf("Test 1 (first miss): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (first miss): FAIL\n");
+    }
+
+    /* Test 2: Cached access doesn't call readdir */
+    readdir_calls = 0;
+    for (int i = 0; i < 100; i++) {
+        dc_list(&dc, "/test/dir", &entries);
+    }
+    if (readdir_calls == 0) {
+        printf("Test 2 (cached hits): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (cached hits): FAIL (calls=%d)\n", readdir_calls);
+    }
+
+    /* Test 3: Different path causes miss */
+    readdir_calls = 0;
+    dc_list(&dc, "/other/dir", &entries);
+    if (readdir_calls == 1) {
+        printf("Test 3 (different path): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (different path): FAIL\n");
+    }
+
+    /* Test 4: Hit rate tracking */
+    float rate = dc_hit_rate(&dc);
+    if (rate > 0.9) {
+        printf("Test 4 (hit rate %.2f): PASS\n", rate);
+        passed++;
+    } else {
+        printf("Test 4 (hit rate %.2f): FAIL\n", rate);
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed >= 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test: 25%
+- Pass threshold: 3/4 tests (75%)

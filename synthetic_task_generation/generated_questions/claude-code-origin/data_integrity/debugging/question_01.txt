@@ -1,0 +1,101 @@
+# Debugging Question 1: Checksum Mismatch False Positive
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** Checksums, Endianness
+**Language:** C
+
+**Context:**
+The system reports false checksum mismatches when reading data written by a different machine.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stddef.h>
+  3  #include <stdbool.h>
+  4
+  5  uint32_t compute_checksum(const void *data, size_t len) {
+  6      const uint32_t *words = (const uint32_t*)data;
+  7      uint32_t cs = 0;
+  8      for (size_t i = 0; i < len / 4; i++) {
+  9          cs ^= words[i];
+ 10      }
+ 11      return cs;
+ 12  }
+ 13
+ 14  bool verify_block(const void *data, size_t len, uint32_t stored_cs) {
+ 15      uint32_t computed = compute_checksum(data, len);
+ 16      return computed == stored_cs;  /* BUG: Works on same machine, fails across different architectures */
+ 17  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 16 (endianness mismatch when comparing stored checksum)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+#include <arpa/inet.h>  /* For htonl/ntohl */
+
+bool verify_block(const void *data, size_t len, uint32_t stored_cs) {
+    uint32_t computed = compute_checksum(data, len);
+    /* Convert stored checksum from network byte order to host order */
+    uint32_t expected = ntohl(stored_cs);
+    return computed == expected;
+}
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include <string.h>
+#include <arpa/inet.h>
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+
+    /* Test 1: Same machine verification */
+    uint8_t data1[] = {0x12, 0x34, 0x56, 0x78};
+    uint32_t cs1 = compute_checksum(data1, 4);
+    uint32_t stored1 = htonl(cs1);  /* Store in network byte order */
+    if (verify_block(data1, 4, stored1)) {
+        printf("Test 1 (same machine): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (same machine): FAIL\n");
+    }
+
+    /* Test 2: Different data should fail */
+    uint8_t data2[] = {0xFF, 0xFF, 0xFF, 0xFF};
+    if (!verify_block(data2, 4, stored1)) {
+        printf("Test 2 (different data): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (different data): FAIL\n");
+    }
+
+    /* Test 3: Cross-architecture simulation */
+    uint32_t cs3 = compute_checksum(data1, 4);
+    uint32_t stored3 = htonl(cs3);
+    if (verify_block(data1, 4, stored3)) {
+        printf("Test 3 (cross-arch): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (cross-arch): FAIL\n");
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed == 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

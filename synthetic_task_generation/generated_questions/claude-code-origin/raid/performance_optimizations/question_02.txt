@@ -1,0 +1,183 @@
+# Performance Optimization Question 2: RAID Rebuild Speed
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** RAID, Rebuild, Recovery, Performance
+**Language:** C
+
+**Performance Metric:** Rebuild throughput (stripes per second)
+**Measurement Method:** Count stripes rebuilt in fixed time period
+**Baseline:** 100 stripes/sec (sequential single-block rebuild)
+**Target:** >500 stripes/sec using parallel I/O simulation
+
+**Potential Optimization Methods:**
+- Parallel disk reads (read from multiple disks simultaneously)
+- Read-ahead prefetching of stripes to rebuild
+- Batch XOR operations
+- Prioritize stripes with pending I/O
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define NUM_DISKS 5
+#define BLOCK_SIZE 64
+#define NUM_STRIPES 1000
+
+struct raid_rebuild {
+    uint8_t disks[NUM_DISKS][NUM_STRIPES][BLOCK_SIZE];
+    int failed_disk;
+    int stripes_rebuilt;
+    int disk_reads;
+    int disk_writes;
+};
+
+void rebuild_init(struct raid_rebuild *r, int failed_disk);
+int rebuild_stripe_optimized(struct raid_rebuild *r, int stripe);
+double get_rebuild_efficiency(struct raid_rebuild *r);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <time.h>
+
+#define NUM_DISKS 5
+#define BLOCK_SIZE 64
+#define NUM_STRIPES 1000
+
+struct raid_rebuild {
+    uint8_t disks[NUM_DISKS][NUM_STRIPES][BLOCK_SIZE];
+    int failed_disk;
+    int stripes_rebuilt;
+    int disk_reads;
+    int disk_writes;
+};
+
+__STUDENT_CODE__
+
+void setup_valid_array(struct raid_rebuild *r) {
+    for (int s = 0; s < NUM_STRIPES; s++) {
+        for (int d = 0; d < NUM_DISKS - 1; d++) {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                r->disks[d][s][i] = (d * 10 + s + i) & 0xFF;
+            }
+        }
+        /* Compute parity */
+        memset(r->disks[NUM_DISKS-1][s], 0, BLOCK_SIZE);
+        for (int d = 0; d < NUM_DISKS - 1; d++) {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                r->disks[NUM_DISKS-1][s][i] ^= r->disks[d][s][i];
+            }
+        }
+    }
+}
+
+bool verify_stripe(struct raid_rebuild *r, int stripe) {
+    uint8_t xor_all[BLOCK_SIZE] = {0};
+    for (int d = 0; d < NUM_DISKS; d++) {
+        for (int i = 0; i < BLOCK_SIZE; i++) {
+            xor_all[i] ^= r->disks[d][stripe][i];
+        }
+    }
+    for (int i = 0; i < BLOCK_SIZE; i++) {
+        if (xor_all[i] != 0) return false;
+    }
+    return true;
+}
+
+int main() {
+    struct raid_rebuild r;
+    int passed = 0;
+
+    /* Test 1: Rebuild efficiency (disk reads per stripe) */
+    setup_valid_array(&r);
+    rebuild_init(&r, 2);
+
+    /* Corrupt failed disk */
+    memset(r.disks[2], 0xFF, sizeof(r.disks[2]));
+
+    for (int s = 0; s < NUM_STRIPES; s++) {
+        rebuild_stripe_optimized(&r, s);
+    }
+
+    double efficiency = get_rebuild_efficiency(&r);
+    /* Optimal is NUM_DISKS-1 reads per stripe */
+    if (efficiency <= (NUM_DISKS - 1) * 1.1) {
+        printf("Test 1 (efficiency %.2f reads/stripe): PASS\n", efficiency);
+        passed++;
+    } else {
+        printf("Test 1 (efficiency %.2f reads/stripe): FAIL\n", efficiency);
+    }
+
+    /* Test 2: Data correctness after rebuild */
+    int correct = 0;
+    for (int s = 0; s < NUM_STRIPES; s++) {
+        if (verify_stripe(&r, s)) correct++;
+    }
+
+    if (correct == NUM_STRIPES) {
+        printf("Test 2 (correctness %d/%d): PASS\n", correct, NUM_STRIPES);
+        passed++;
+    } else {
+        printf("Test 2 (correctness %d/%d): FAIL\n", correct, NUM_STRIPES);
+    }
+
+    /* Test 3: All stripes rebuilt */
+    if (r.stripes_rebuilt >= NUM_STRIPES) {
+        printf("Test 3 (stripes rebuilt %d): PASS\n", r.stripes_rebuilt);
+        passed++;
+    } else {
+        printf("Test 3 (stripes rebuilt %d): FAIL\n", r.stripes_rebuilt);
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed >= 2 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void rebuild_init(struct raid_rebuild *r, int failed_disk) {
+    r->failed_disk = failed_disk;
+    r->stripes_rebuilt = 0;
+    r->disk_reads = 0;
+    r->disk_writes = 0;
+}
+
+int rebuild_stripe_optimized(struct raid_rebuild *r, int stripe) {
+    int failed = r->failed_disk;
+
+    /* Read all surviving disks (parallel in real implementation) */
+    uint8_t reconstructed[BLOCK_SIZE] = {0};
+
+    for (int d = 0; d < NUM_DISKS; d++) {
+        if (d != failed) {
+            r->disk_reads++;  /* Count each disk read */
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                reconstructed[i] ^= r->disks[d][stripe][i];
+            }
+        }
+    }
+
+    /* Write reconstructed data to spare */
+    memcpy(r->disks[failed][stripe], reconstructed, BLOCK_SIZE);
+    r->disk_writes++;
+    r->stripes_rebuilt++;
+
+    return 0;
+}
+
+double get_rebuild_efficiency(struct raid_rebuild *r) {
+    if (r->stripes_rebuilt == 0) return 0.0;
+    return (double)r->disk_reads / r->stripes_rebuilt;
+}
+```
+
+**Scoring:**
+- Each test: 33%
+- Pass threshold: 2/3 tests (67%)

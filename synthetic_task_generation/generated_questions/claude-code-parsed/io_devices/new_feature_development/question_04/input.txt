@@ -1,0 +1,183 @@
+# New Feature Development Question 4: Add Power Management Support
+
+## Background
+
+I/O device drivers must handle various real-world conditions including device timeouts, error recovery, and varying device response times. Modern drivers often implement features like configurable timeouts, retry mechanisms, and statistics collection for monitoring and debugging. The interaction between CPU and devices follows a canonical protocol using status, command, and data registers, with communication occurring through either polling or interrupt-driven I/O. Adding new features to drivers requires careful consideration of concurrency, error handling, and maintaining compatibility with existing functionality.
+
+## Linux Kernel Reference
+This task is modeled after Linux kernel power management. See:
+- `drivers/base/power/runtime.c` - Runtime power management
+- `include/linux/pm_runtime.h` - Runtime PM API
+- `drivers/nvme/host/core.c` - NVMe power management
+
+## Task
+
+Implement power management states for I/O devices. The manager should support
+state transitions, wake-on-I/O, idle timeout checks, and power state statistics.
+
+## Required Implementation
+
+```c
+#include <linux/types.h>
+#include <linux/slab.h>
+
+#define MAX_DEVICES 16
+#define MAX_ID_LEN 32
+
+/* Power states */
+#define POWER_ACTIVE  0
+#define POWER_IDLE    1
+#define POWER_STANDBY 2
+#define POWER_SLEEP   3
+#define POWER_OFF     4
+
+struct power_caps {
+    u32 idle_timeout_ms;
+    bool supports_standby;
+    u32 wake_latency_standby_ms;
+    u32 wake_latency_sleep_ms;
+};
+
+struct device_power_info {
+    char id[MAX_ID_LEN];
+    int current_state;
+    struct power_caps caps;
+    u64 last_activity_ms;
+    u64 state_enter_time_ms;
+    u64 time_in_state[5];  /* Time spent in each state */
+    bool registered;
+};
+
+struct power_transition {
+    char device_id[MAX_ID_LEN];
+    int new_state;
+};
+
+struct power_manager {
+    struct device_power_info devices[MAX_DEVICES];
+    int device_count;
+    u64 current_time_ms;
+};
+
+/* Initialize power manager */
+void power_init(struct power_manager *pm pm);
+
+/* Register device with power capabilities */
+void power_register_device(struct power_manager *pm, const char *id, struct power_caps *caps);
+
+/* Set device power state.
+ * Returns 0 on success, -1 if transition not allowed or device not found.
+ */
+int power_set_state(struct power_manager *pm, const char *id, int state);
+
+/* Get current power state of device */
+int power_get_state(struct power_manager *pm pm, const char * str);
+
+/* Called when I/O occurs on device.
+ * Wakes device if needed, resets idle timer.
+ */
+void power_on_io_activity(struct power_manager *pm pm, const char * str);
+
+/* Check for devices that should transition to lower power state.
+ * transitions: output array for transitions
+ * max_transitions: size of output array
+ * Returns number of transitions.
+ */
+int power_check_idle_devices(struct power_manager *pm pm, int n, struct power_transition *transitions transitions, int MAX_DEVICES);
+
+/* Get time spent in each power state.
+ * times: output array of 5 u64 values (one per state)
+ */
+void power_get_stats(struct power_manager *pm pm, const char * str, uint64_t * times);
+
+```
+
+
+**Output:** Provide complete C code implementing all required functions. Do not include explanations, only output the C function implementations.
+
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, device operations work
+2. **Throughput (30%)**: Operations per second
+3. **Latency (30%)**: Average and tail latency
+
+Different I/O scheduling approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_DEVICES 16
+#define MAX_ID_LEN 32
+#define POWER_ACTIVE  0
+#define POWER_IDLE    1
+#define POWER_STANDBY 2
+#define POWER_SLEEP   3
+#define POWER_OFF     4
+
+struct power_caps {
+    uint32_t idle_timeout_ms;
+    bool supports_standby;
+    uint32_t wake_latency_standby_ms;
+    uint32_t wake_latency_sleep_ms;
+};
+
+struct device_power_info {
+    char id[MAX_ID_LEN];
+    int current_state;
+    struct power_caps caps;
+    uint64_t last_activity_ms;
+    uint64_t state_enter_time_ms;
+    uint64_t time_in_state[5];
+    bool registered;
+};
+
+struct power_transition {
+    char device_id[MAX_ID_LEN];
+    int new_state;
+};
+
+struct power_manager {
+    struct device_power_info devices[MAX_DEVICES];
+    int device_count;
+    uint64_t current_time_ms;
+};
+
+/* Function prototypes */
+
+/* Returns: Number of transitions written to transitions array.
+ *          Devices that exceeded idle_timeout_ms are candidates. */
+int power_check_idle_devices(struct power_manager * pm, int n, int transitions, int MAX_DEVICES);
+
+/* Returns: Current power state (POWER_ACTIVE, POWER_IDLE, etc.),
+ *          -1 if device not found. */
+int power_get_state(struct power_manager * pm, const char * str);
+
+void power_get_stats(struct power_manager * pm, const char * str, uint64_t * times);
+void power_init(struct power_manager * pm);
+void power_on_io_activity(struct power_manager * pm, const char * str);
+void power_register_device(struct power_manager * pm, const char * str, struct power_caps * caps);
+
+/* Returns: 0 on success (state transition completed),
+ *          -1 if transition not allowed or device not found. */
+int power_set_state(struct power_manager * pm, const char * str, int POWER_SLEEP);
+```

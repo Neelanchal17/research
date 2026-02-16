@@ -1,0 +1,30 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T15:19:49.519169",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "hard_disk_drives/performance_optimizations/question_01",
+  "input_tokens": 1198,
+  "output_tokens": 2291,
+  "total_tokens": 3489,
+  "prompt_length": 5137,
+  "llm_response": {
+    "code": "/* Scheduler initialization */\nvoid scheduler_init(struct disk_scheduler *sched, int num_tracks, int rpm)\n{\n    if (!sched)\n        return;\n    sched->num_tracks = num_tracks;\n    sched->rpm = rpm;\n    sched->seek_time_per_track_ms = 0.01;          /* fixed per requirement */\n    sched->rotation_time_ms = 60000.0 / (double)rpm; /* time for one full rotation */\n    sched->num_requests = 0;\n}\n\n/* Add a new request */\nvoid scheduler_add_request(struct disk_scheduler *sched, int track, int sector, double deadline)\n{\n    if (!sched || sched->num_requests >= MAX_REQUESTS)\n        return;\n    struct disk_request *req = &sched->requests[sched->num_requests];\n    req->track = track;\n    req->sector = sector;\n    req->deadline = deadline;\n    req->arrival_time = 0.0;   /* not used in this simplified model */\n    sched->num_requests++;\n}\n\n/* Helper: compute service time (seek + rotational) for a request */\nstatic double compute_service_time(struct disk_scheduler *sched,\n                                   int cur_track, int cur_sector,\n                                   const struct disk_request *req)\n{\n    int track_dist = cur_track > req->track ? cur_track - req->track : req->track - cur_track;\n    double seek_time = track_dist * sched->seek_time_per_track_ms;\n\n    int sector_dist = req->sector - cur_sector;\n    if (sector_dist < 0)\n        sector_dist += SECTORS_PER_TRACK;\n    double rot_time_per_sector = sched->rotation_time_ms / (double)SECTORS_PER_TRACK;\n    double rot_time = sector_dist * rot_time_per_sector;\n\n    return seek_time + rot_time;\n}\n\n/* Get the next optimal request */\nvoid scheduler_get_next(struct disk_scheduler *sched,\n                        int current_track, int current_sector,\n                        int *next_track, int *next_sector)\n{\n    if (!sched || sched->num_requests == 0) {\n        if (next_track) *next_track = -1;\n        if (next_sector) *next_sector = -1;\n        return;\n    }\n\n    int best_idx = -1;\n    double best_deadline = 1e30;   /* large value */\n    double best_service = 1e30;\n\n    for (int i = 0; i < sched->num_requests; ++i) {\n        const struct disk_request *req = &sched->requests[i];\n        double deadline = (req->deadline > 0.0) ? req->deadline : 1e30;\n        double service = compute_service_time(sched, current_track, current_sector, req);\n\n        if (deadline < best_deadline) {\n            best_deadline = deadline;\n            best_service = service;\n            best_idx = i;\n        } else if (deadline == best_deadline && service < best_service) {\n            best_service = service;\n            best_idx = i;\n        }\n    }\n\n    if (best_idx >= 0) {\n        *next_track = sched->requests[best_idx].track;\n        *next_sector = sched->requests[best_idx].sector;\n    } else {\n        *next_track = -1;\n        *next_sector = -1;\n    }\n}\n\n/* Process all requests and collect statistics */\nvoid scheduler_process_all(struct disk_scheduler *sched,\n                           int start_track, int start_sector,\n                           struct scheduler_stats *stats)\n{\n    if (!sched || !stats)\n        return;\n\n    stats->total_time = 0.0;\n    stats->total_seek_distance = 0;\n    stats->deadline_misses = 0;\n\n    int cur_track = start_track;\n    int cur_sector = start_sector;\n\n    while (sched->num_requests > 0) {\n        int next_track, next_sector;\n        scheduler_get_next(sched, cur_track, cur_sector, &next_track, &next_sector);\n        if (next_track == -1) {\n            break; /* no more requests */\n        }\n\n        /* Find the request index that matches the selected track/sector */\n        int sel_idx = -1;\n        for (int i = 0; i < sched->num_requests; ++i) {\n            if (sched->requests[i].track == next_track &&\n                sched->requests[i].sector == next_sector) {\n                sel_idx = i;\n                break;\n            }\n        }\n        if (sel_idx == -1)\n            break; /* should not happen */\n\n        struct disk_request *req = &sched->requests[sel_idx];\n\n        /* Compute service time */\n        double service_time = compute_service_time(sched, cur_track, cur_sector, req);\n\n        /* Update statistics */\n        stats->total_time += service_time;\n        int seek_dist = cur_track > req->track ? cur_track - req->track : req->track - cur_track;\n        stats->total_seek_distance += seek_dist;\n        if (req->deadline > 0.0 && stats->total_time > req->deadline)\n            stats->deadline_misses++;\n\n        /* Move head to the serviced request */\n        cur_track = req->track;\n        cur_sector = req->sector;\n\n        /* Remove the serviced request from the array (compact) */\n        for (int i = sel_idx; i < sched->num_requests - 1; ++i) {\n            sched->requests[i] = sched->requests[i + 1];\n        }\n        sched->num_requests--;\n    }\n}\n"
+  },
+  "score": 0.825,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.825,
+    "correctness_score": 0.75,
+    "performance_score": 1.0,
+    "passed": 3,
+    "total": 4,
+    "compiled": true,
+    "output": "Test 1 (add requests): PASS\nTest 2 (total time 105.83 < 150.00): PASS\nTest 3 (deadline misses 3): FAIL\nTest 4 (get next): PASS\nScore: 3/4\nPERF_TIME: 0.003298\n",
+    "student_time": 0.003298,
+    "reference_time": 0.007242,
+    "time_ratio": 0.45539906103286387
+  },
+  "error": null,
+  "error_traceback": null
+}

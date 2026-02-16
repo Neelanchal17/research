@@ -1,0 +1,25 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T02:42:19.611957",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_003558",
+  "question_path": "crash_consistency/basic_implementation/question_04",
+  "input_tokens": 838,
+  "output_tokens": 2817,
+  "total_tokens": 3655,
+  "prompt_length": 3349,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\nvoid recovery_init(RecoveryManager *rm) {\n    if (!rm) return;\n    memset(rm, 0, sizeof(RecoveryManager));\n}\n\nvoid recovery_add_record(RecoveryManager *rm, RecordType type, int txn_id, int block_id, const uint8_t *data, size_t len) {\n    if (!rm || len > MAX_DATA_SIZE || rm->record_count >= MAX_LOG_RECORDS) return;\n    LogRecord *rec = &rm->records[rm->record_count++];\n    rec->type = type;\n    rec->txn_id = txn_id;\n    rec->block_id = block_id;\n    rec->data_len = len;\n    if (data && len) memcpy(rec->data, data, len);\n}\n\nbool recovery_is_aborted(RecoveryManager *rm, int txn_id) {\n    for (int i = 0; i < rm->aborted_count; ++i)\n        if (rm->aborted_txns[i] == txn_id) return true;\n    return false;\n}\n\nbool recovery_is_committed(RecoveryManager *rm, int txn_id) {\n    for (int i = 0; i < rm->committed_count; ++i)\n        if (rm->committed_txns[i] == txn_id) return true;\n    return false;\n}\n\nstatic int find_txn_start(RecoveryManager *rm, int txn_id, int start_idx) {\n    for (int i = start_idx; i >= 0; --i) {\n        if (rm->records[i].txn_id == txn_id && rm->records[i].type == REC_BEGIN)\n            return i;\n    }\n    return -1;\n}\n\nint recovery_recover(RecoveryManager *rm, ReplayWrite *out_writes, int max_writes) {\n    if (!rm || !out_writes || max_writes <= 0) return -EINVAL;\n    rm->committed_count = 0;\n    rm->aborted_count = 0;\n    int write_count = 0;\n    int in_txn = -1;\n    int txn_start_idx = -1;\n    bool txn_has_commit = false;\n    for (int i = 0; i < rm->record_count; ++i) {\n        LogRecord *rec = &rm->records[i];\n        if (rec->type == REC_BEGIN) {\n            in_txn = rec->txn_id;\n            txn_start_idx = i;\n            txn_has_commit = false;\n        } else if (rec->type == REC_COMMIT && rec->txn_id == in_txn) {\n            txn_has_commit = true;\n            bool found = false;\n            for (int j = 0; j < rm->committed_count; ++j) {\n                if (rm->committed_txns[j] == in_txn) {\n                    found = true;\n                    break;\n                }\n            }\n            if (!found && rm->committed_count < 64)\n                rm->committed_txns[rm->committed_count++] = in_txn;\n        } else if (rec->type == REC_ABORT) {\n            bool found = false;\n            for (int j = 0; j < rm->aborted_count; ++j) {\n                if (rm->aborted_txns[j] == rec->txn_id) {\n                    found = true;\n                    break;\n                }\n            }\n            if (!found && rm->aborted_count < 64)\n                rm->aborted_txns[rm->aborted_count++] = rec->txn_id;\n        }\n        if (i == rm->record_count - 1 || (i + 1 < rm->record_count && rm->records[i + 1].type == REC_BEGIN)) {\n            if (in_txn != -1 && !txn_has_commit) {\n                bool found = false;\n                for (int j = 0; j < rm->aborted_count; ++j) {\n                    if (rm->aborted_txns[j] == in_txn) {\n                        found = true;\n                        break;\n                    }\n                }\n                if (!found && rm->aborted_count < 64)\n                    rm->aborted_txns[rm->aborted_count++] = in_txn;\n            }\n            in_txn = -1;\n        }\n    }\n    for (int i = 0; i < rm->record_count && write_count < max_writes; ++i) {\n        LogRecord *rec = &rm->records[i];\n        if (rec->type == REC_WRITE && recovery_is_committed(rm, rec->txn_id) &&\n            !recovery_is_aborted(rm, rec->txn_id)) {\n            out_writes[write_count].block_id = rec->block_id;\n            out_writes[write_count].data_len = rec->data_len;\n            memcpy(out_writes[write_count].data, rec->data, rec->data_len);\n            ++write_count;\n        }\n    }\n    return write_count;\n}"
+  },
+  "score": 0.2,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.2,
+    "passed": 1,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Committed transaction replayed... PASS\nTest 2: Committed txn in set... FAIL\nTest 3: Aborted not replayed... FAIL\nTest 4: Aborted in set... FAIL\nTest 5: Uncommitted not replayed... FAIL\n\nScore: 1/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

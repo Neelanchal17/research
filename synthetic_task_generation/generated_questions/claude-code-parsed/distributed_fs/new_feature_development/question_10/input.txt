@@ -1,0 +1,229 @@
+# Atomic Rename Operation Implementation
+
+## Background
+The rename operation is fundamental to file systems and must be atomic to ensure consistency. In distributed file systems, implementing atomic rename is challenging because it may involve moving files across directories on different servers. POSIX semantics require that rename atomically replaces any existing file at the destination, and the operation must be crash-consistent.
+
+## Required Implementation
+
+Implement the following functions for an atomic rename manager:
+
+```c
+/**
+ * Initialize the rename manager with root directory.
+ * @param mgr Pointer to the rename manager structure to initialize; must not be NULL
+ */
+void rename_manager_init(rename_manager_t *mgr);
+
+/**
+ * Create a file or directory in a parent directory.
+ * @param mgr Pointer to the initialized rename manager
+ * @param parent_inode Inode number of the parent directory
+ * @param name Name for the new file or directory
+ * @param file_type FILE_TYPE_REGULAR or FILE_TYPE_DIRECTORY
+ * @return Inode number of the created entry, or -1 on failure
+ */
+int create_file(rename_manager_t *mgr, int parent_inode, const char *name, int file_type);
+
+/**
+ * Look up a name in a directory.
+ * @param mgr Pointer to the initialized rename manager
+ * @param parent_inode Inode number of the directory to search
+ * @param name Name to look up
+ * @param inode_out Output parameter for the found inode number; must not be NULL
+ * @param type_out Output parameter for the file type; must not be NULL
+ * @return 0 on success with inode_out and type_out filled, -1 if not found
+ */
+int lookup(rename_manager_t *mgr, int parent_inode, const char *name, int *inode_out, int *type_out);
+
+/**
+ * Atomically rename a file or directory.
+ * @param mgr Pointer to the initialized rename manager
+ * @param src_dir Inode number of the source directory
+ * @param src_name Name of the source file/directory
+ * @param dst_dir Inode number of the destination directory
+ * @param dst_name Name for the destination
+ * @return RENAME_SUCCESS on success, or error code (RENAME_SOURCE_NOT_FOUND, RENAME_DEST_EXISTS_DIR, RENAME_INVALID_OP, RENAME_CYCLE_DETECTED)
+ */
+int rename_file(rename_manager_t *mgr, int src_dir, const char *src_name,
+                int dst_dir, const char *dst_name);
+
+/**
+ * List contents of a directory.
+ * @param mgr Pointer to the initialized rename manager
+ * @param dir_inode Inode number of the directory to list
+ * @param entries Output array to receive directory entries
+ * @param max_entries Maximum number of entries the array can hold
+ * @return Count of entries in the directory
+ */
+int list_directory(rename_manager_t *mgr, int dir_inode, dir_entry_t *entries, int max_entries);
+
+/**
+ * Delete a file or empty directory.
+ * @param mgr Pointer to the initialized rename manager
+ * @param parent_inode Inode number of the parent directory
+ * @param name Name of the file/directory to delete
+ * @return 0 on success, -1 on failure (not found or directory not empty)
+ */
+int delete_file(rename_manager_t *mgr, int parent_inode, const char *name);
+
+/**
+ * Check if a directory is empty.
+ * @param mgr Pointer to the initialized rename manager
+ * @param dir_inode Inode number of the directory to check
+ * @return 1 if directory is empty, 0 if it contains entries
+ */
+int is_directory_empty(rename_manager_t *mgr, int dir_inode);
+
+/**
+ * Get the parent directory inode of a file or directory.
+ * @param mgr Pointer to the initialized rename manager
+ * @param inode Inode number to query
+ * @return Parent inode number, or -1 if not found or is root
+ */
+int get_parent(rename_manager_t *mgr, int inode);
+
+/**
+ * Check if one directory is an ancestor of another in the directory tree.
+ * @param mgr Pointer to the initialized rename manager
+ * @param potential_ancestor Inode that might be an ancestor
+ * @param potential_descendant Inode that might be a descendant
+ * @return 1 if ancestor relationship exists, 0 otherwise
+ */
+int is_ancestor(rename_manager_t *mgr, int potential_ancestor, int potential_descendant);
+
+/**
+ * Get list of incomplete rename operations for recovery.
+ * @param mgr Pointer to the initialized rename manager
+ * @param ops Output array to receive pending operations
+ * @param max_ops Maximum number of operations the array can hold
+ * @return Count of pending operations
+ */
+int get_pending_operations(rename_manager_t *mgr, rename_operation_t *ops, int max_ops);
+
+/**
+ * Attempt to recover and complete a pending rename operation.
+ * @param mgr Pointer to the initialized rename manager
+ * @param op_id Operation ID to recover
+ * @return 0 on success, -1 on failure
+ */
+int recover_operation(rename_manager_t *mgr, int op_id);
+```
+
+## Requirements
+1. `rename_manager_init`: Initialize manager with root directory (inode 0)
+2. `create_file`: Create file/directory, return assigned inode number
+3. `lookup`: Find entry by name in parent directory
+4. `rename_file`: Atomically move/rename files with cycle detection for directories
+5. `list_directory`: Return all entries in a directory
+6. `delete_file`: Remove file or empty directory
+7. `is_directory_empty`: Check if directory has no children
+8. `get_parent`: Get parent inode of a file/directory
+9. `is_ancestor`: Check ancestor relationship for cycle detection
+10. `get_pending_operations`: Return incomplete operations for recovery
+11. `recover_operation`: Mark a pending operation as complete
+
+## Scoring
+
+Total 10 points, Pass threshold 5/10 (50%)
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define MAX_INODES 256
+#define MAX_NAME_LEN 64
+#define MAX_CHILDREN 64
+#define MAX_OPERATIONS 64
+
+/* File types */
+#define FILE_TYPE_REGULAR   0
+#define FILE_TYPE_DIRECTORY 1
+
+/* Rename result codes */
+#define RENAME_SUCCESS          0
+#define RENAME_SOURCE_NOT_FOUND 1
+#define RENAME_DEST_EXISTS_DIR  2  /* Cannot overwrite non-empty dir */
+#define RENAME_INVALID_OP       3
+#define RENAME_CYCLE_DETECTED   4
+
+typedef struct {
+    char name[MAX_NAME_LEN];
+    int inode_num;
+    int file_type;
+} dir_entry_t;
+
+typedef struct {
+    int op_id;
+    int src_dir_inode;
+    char src_name[MAX_NAME_LEN];
+    int dst_dir_inode;
+    char dst_name[MAX_NAME_LEN];
+    double timestamp;
+    bool completed;
+} rename_operation_t;
+
+typedef struct {
+    int parent_inode;       /* -1 for root */
+    char name[MAX_NAME_LEN];
+    int file_type;
+    bool in_use;
+} inode_info_t;
+
+typedef struct {
+    int child_inode;
+    char name[MAX_NAME_LEN];
+    bool in_use;
+} dir_child_t;
+
+typedef struct {
+    int next_inode;
+    int next_op_id;
+    inode_info_t inodes[MAX_INODES];
+    dir_child_t dir_children[MAX_INODES][MAX_CHILDREN];  /* dir_inode -> children */
+    rename_operation_t operations[MAX_OPERATIONS];
+    int operation_count;
+} rename_manager_t;
+
+/* Helper function to get current time as double */
+static inline double get_current_time(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, consistency maintained
+2. **Performance (30%)**: Latency, throughput
+3. **Fault Tolerance (30%)**: Handles failures gracefully
+
+Different distributed system approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

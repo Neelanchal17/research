@@ -1,0 +1,22 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-13T17:23:57.733759",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "crash_consistency/new_feature_development/question_07",
+  "input_tokens": 959,
+  "output_tokens": 1250,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n// Assume the structs and prototypes are defined elsewhere as per the test harness.\n\n// Initialize the atomic block manager\nvoid abm_init(AtomicBlockMgr *abm) {\n    if (!abm)\n        return;\n    memset(abm, 0, sizeof(AtomicBlockMgr));\n    abm->group_count = 0;\n    abm->next_group_id = 0;\n    // Disk is zero\u2011filled\n    memset(abm->disk, 0, sizeof(abm->disk));\n}\n\n// Begin a new block group (transaction)\nint abm_begin_group(AtomicBlockMgr *abm) {\n    if (!abm)\n        return -EINVAL;\n    if (abm->group_count >= MAX_GROUPS)\n        return -ENOSPC; // No space for more groups\n    // Allocate next group slot\n    int gid = abm->next_group_id % MAX_GROUPS;\n    BlockGroup *bg = &abm->groups[gid];\n    memset(bg, 0, sizeof(BlockGroup));\n    bg->block_count = 0;\n    bg->committed = false;\n    bg->applied = false;\n    bg->checksum = 0;\n    // Update manager state\n    if (gid >= abm->group_count)\n        abm->group_count = gid + 1;\n    abm->next_group_id++;\n    return gid;\n}\n\n// Add a block to the group\nbool abm_add_block(AtomicBlockMgr *abm, int g, int n2, const uint8_t *data) {\n    if (!abm || g < 0 || g >= MAX_GROUPS)\n        return false;\n    BlockGroup *bg = &abm->groups[g];\n    if (bg->committed)\n        return false; // Can't modify after commit\n    if (bg->block_count >= MAX_GROUP_SIZE)\n        return false; // Group full\n    // Store block id and copy data\n    bg->block_ids[bg->block_count] = n2;\n    memcpy(bg->data[bg->block_count], data, BLOCK_SIZE);\n    bg->block_count++;\n    return true;\n}\n\n// Simple checksum \u2013 XOR of all 32\u2011bit words in the group data\nstatic uint32_t compute_checksum(BlockGroup *bg) {\n    uint32_t cs = 0;\n    for (int i = 0; i < bg->block_count; ++i) {\n        const uint32_t *w = (const uint32_t *)bg->data[i];\n        for (int j = 0; j < BLOCK_SIZE / sizeof(uint32_t); ++j) {\n            cs ^= w[j];\n        }\n    }\n    return cs;\n}\n\n// Commit the group with checksum\nbool abm_commit_group(AtomicBlockMgr *abm, int g) {\n    if (!abm || g < 0 || g >= MAX_GROUPS)\n        return false;\n    BlockGroup *bg = &abm->groups[g];\n    if (bg->block_count == 0)\n        return false; // Nothing to commit\n    if (bg->committed)\n        return false;\n    // Compute checksum\n    bg->checksum = compute_checksum(bg);\n    bg->committed = true;\n    return true;\n}\n\n// Apply committed group to disk (checkpoint)\nbool abm_apply_group(AtomicBlockMgr *abm, int g) {\n    if (!abm || g < 0 || g >= MAX_GROUPS)\n        return false;\n    BlockGroup *bg = &abm->groups[g];\n    if (!bg->committed || bg->applied)\n        return false;\n    // Verify checksum before applying\n    uint32_t cs = compute_checksum(bg);\n    if (cs != bg->checksum)\n        return false; // Corrupted group\n    // Write each block to the simulated disk\n    for (int i = 0; i < bg->block_count; ++i) {\n        int blk = bg->block_ids[i];\n        if (blk < 0 || blk >= 1024)\n            return false; // Invalid block number\n        memcpy(abm->disk[blk], bg->data[i], BLOCK_SIZE);\n    }\n    bg->applied = true;\n    return true;\n}\n\n// Recover committed but unapplied groups \u2013 simple linear scan\nint abm_recover(AtomicBlockMgr *abm) {\n    if (!abm)\n        return -EINVAL;\n    int recovered = 0;\n    for (int i = 0; i < MAX_GROUPS; ++i) {\n        BlockGroup *bg = &abm->groups[i];\n        if (bg->committed && !bg->applied) {\n            if (abm_apply_group(abm, i))\n                recovered++;\n        }\n    }\n    return recovered;\n}\n\n// Read a block from the simulated disk\nbool abm_read_block(AtomicBlockMgr *abm, int n, uint8_t *out_buf) {\n    if (!abm || !out_buf)\n        return false;\n    if (n < 0 || n >= 1024)\n        return false;\n    memcpy(out_buf, abm->disk[n], BLOCK_SIZE);\n    return true;\n}\n\n"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0,
+    "compiled": true,
+    "error": "Could not parse score from output",
+    "output": ""
+  },
+  "error": null,
+  "prompt_length": 3286,
+  "total_tokens": 2209
+}

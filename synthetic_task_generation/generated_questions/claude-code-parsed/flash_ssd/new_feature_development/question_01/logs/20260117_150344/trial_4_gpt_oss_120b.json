@@ -1,0 +1,30 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T15:31:46.801079",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "flash_ssd/new_feature_development/question_01",
+  "input_tokens": 1239,
+  "output_tokens": 3368,
+  "total_tokens": 4607,
+  "prompt_length": 4911,
+  "llm_response": {
+    "code": "/*\n * Power-safe Flash SSD FTL implementation with write-ahead logging and\n * checkpoint support.  The code follows the API contract described in the\n * problem statement.  It uses standard C library allocation functions and\n * basic integer types.\n */\n\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n\n/* The struct definition is provided by the test harness \u2013 do not modify it.\n */\n/*\ntypedef struct {\n    int64_t *l2p_map;\n    int64_t *log_entries;\n    int log_count;\n    int num_pages;\n    int checkpoint_interval;\n    int writes_since_checkpoint;\n    bool power_lost;\n} PowerSafeFTL;\n*/\n\n/* Helper macro to encode a log entry (lba, ppa) into a single 64\u2011bit value.\n * Upper 32 bits store the logical block address, lower 32 bits store the\n * physical page address.\n */\n#define ENCODE_LOG(lba, ppa)   (((int64_t)(lba) << 32) | ((uint32_t)(ppa) & 0xFFFFFFFFULL))\n#define DECODE_LBA(entry)      ((int)((entry) >> 32))\n#define DECODE_PPA(entry)      ((int)((entry) & 0xFFFFFFFFULL))\n\nvoid psftl_init(PowerSafeFTL *ftl, int num_pages, int checkpoint_interval)\n{\n    if (!ftl || num_pages <= 0 || checkpoint_interval <= 0) {\n        return;\n    }\n\n    ftl->num_pages = num_pages;\n    ftl->checkpoint_interval = checkpoint_interval;\n    ftl->writes_since_checkpoint = 0;\n    ftl->log_count = 0;\n    ftl->power_lost = false;\n\n    /* Allocate mapping table and initialise to \"unmapped\" (-1). */\n    ftl->l2p_map = (int64_t *)malloc(sizeof(int64_t) * (size_t)num_pages);\n    if (!ftl->l2p_map) {\n        ftl->num_pages = 0;\n        return;\n    }\n    for (int i = 0; i < num_pages; ++i)\n        ftl->l2p_map[i] = -1LL;\n\n    /* Allocate space for the write\u2011ahead log.  At most \"checkpoint_interval\"\n     * entries are kept before a checkpoint clears the log, so that size is\n     * sufficient.\n     */\n    ftl->log_entries = (int64_t *)malloc(sizeof(int64_t) * (size_t)checkpoint_interval);\n    if (!ftl->log_entries) {\n        free(ftl->l2p_map);\n        ftl->l2p_map = NULL;\n        ftl->num_pages = 0;\n        return;\n    }\n}\n\nvoid psftl_destroy(PowerSafeFTL *ftl)\n{\n    if (!ftl)\n        return;\n\n    free(ftl->l2p_map);\n    free(ftl->log_entries);\n\n    ftl->l2p_map = NULL;\n    ftl->log_entries = NULL;\n    ftl->num_pages = 0;\n    ftl->log_count = 0;\n    ftl->writes_since_checkpoint = 0;\n    ftl->power_lost = false;\n}\n\nvoid psftl_write(PowerSafeFTL *ftl, int lba, int ppa)\n{\n    if (!ftl || ftl->power_lost)\n        return;\n    if (lba < 0 || lba >= ftl->num_pages || ppa < 0)\n        return;\n\n    /* Record the operation in the log. */\n    if (ftl->log_count < ftl->checkpoint_interval) {\n        ftl->log_entries[ftl->log_count++] = ENCODE_LOG(lba, ppa);\n    }\n    /* Update the in\u2011memory mapping table. */\n    ftl->l2p_map[lba] = (int64_t)ppa;\n\n    ftl->writes_since_checkpoint++;\n    if (ftl->writes_since_checkpoint >= ftl->checkpoint_interval) {\n        psftl_checkpoint(ftl);\n    }\n}\n\nvoid psftl_checkpoint(PowerSafeFTL *ftl)\n{\n    if (!ftl)\n        return;\n    /* In a real device the mapping table would be flushed to flash.  Here we\n     * simply discard the log because the in\u2011memory mapping already reflects\n     * the checkpointed state.\n     */\n    ftl->log_count = 0;\n    ftl->writes_since_checkpoint = 0;\n}\n\nvoid psftl_simulate_power_loss(PowerSafeFTL *ftl)\n{\n    if (!ftl)\n        return;\n    ftl->power_lost = true;\n}\n\nvoid psftl_recover(PowerSafeFTL *ftl)\n{\n    int i;\n    if (!ftl || !ftl->power_lost)\n        return;\n\n    /* Replay the log entries that survived the power loss.  The mapping table\n     * already contains the checkpointed state, so we only need to apply the\n     * pending log entries.\n     */\n    for (i = 0; i < ftl->log_count; ++i) {\n        int lba = DECODE_LBA(ftl->log_entries[i]);\n        int ppa = DECODE_PPA(ftl->log_entries[i]);\n        if (lba >= 0 && lba < ftl->num_pages && ppa >= 0)\n            ftl->l2p_map[lba] = (int64_t)ppa;\n    }\n\n    /* After recovery the log has been incorporated, so we can treat it as a\n     * fresh checkpoint.\n     */\n    ftl->log_count = 0;\n    ftl->writes_since_checkpoint = 0;\n    ftl->power_lost = false;\n}\n\nint psftl_get_mapping(PowerSafeFTL *ftl, int lba)\n{\n    if (!ftl || lba < 0 || lba >= ftl->num_pages)\n        return -1;\n    if (ftl->l2p_map[lba] < 0)\n        return -1;\n    return (int)ftl->l2p_map[lba];\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "passed": 9,
+    "total": 9,
+    "compiled": true,
+    "output": "Test 1 (normal operation): PASS\nTest 2 (recovery works): PASS\nTest 3 (logging durability): PASS\nTest 4 (boundary pages): PASS\nTest 5 (invalid page handling): PASS\nTest 6 (stress overwrites): PASS\nTest 7 (stress 1000 writes): PASS\nTest 8 (10000 page FTL lookup): PASS\nTest 9 (multiple checkpoint cycles): PASS\nScore: 9/9\nPERF_TIME: 0.007312\n",
+    "student_time": 0.007312,
+    "ref_time": 0.007427,
+    "time_ratio": 0.9845159552982362
+  },
+  "error": null,
+  "error_traceback": null
+}

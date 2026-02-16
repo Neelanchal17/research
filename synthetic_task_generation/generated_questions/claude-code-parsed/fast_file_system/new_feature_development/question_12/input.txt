@@ -1,0 +1,137 @@
+# New Feature Development Question 12: Inline Data for Small Files (ext4)
+
+## Background
+The ext4 filesystem supports storing small file contents directly within the inode structure using the inline_data feature. This eliminates the need for separate data block allocation for very small files, reducing metadata overhead and improving I/O efficiency for workloads with many small files.
+
+## Linux Source Files to Reference
+- `fs/ext4/inline.c` - ext4_read_inline_data(), inline data operations
+- `fs/ext4/inode.c` - Integration with regular I/O path
+- `fs/ext4/ext4.h` - EXT4_FEATURE_INCOMPAT_INLINE_DATA
+- `include/linux/ext4_fs.h` - Inode structure with inline data space
+
+## Problem Statement
+
+Design an inline data feature for ext4 that stores small file contents directly within the inode structure, eliminating the need for separate data block allocation.
+
+## Requirements
+
+1. Store file data within unused inode space (block pointer area)
+2. Automatic promotion to regular blocks when file grows
+3. Support both regular files and symbolic links
+4. Transparent to applications - standard read/write work unchanged
+5. Handle edge cases: truncation, appending, seeking
+
+## Expected Design
+
+Provide a design and implementation in C using kernel types:
+
+```c
+#include <linux/types.h>
+
+#define EXT4_INODE_FLAG_INLINE 0x10000000
+#define EXT4_MAX_INLINE_DATA_32 60   /* 15 pointers * 4 bytes */
+#define EXT4_MAX_INLINE_DATA_64 120  /* 15 pointers * 8 bytes */
+
+struct ext4_inline_data {
+    u32 inode;
+    u8 data[EXT4_MAX_INLINE_DATA_64];
+    u16 size;
+    u8 is_inline;
+};
+
+struct ext4_inline_manager {
+    struct ext4_inline_data *inline_files;
+    u32 file_count;
+    u32 max_inline_size;
+};
+
+/*
+ * Key functions to implement:
+ * - ext4_inline_is_candidate(): Check if file can use inline data
+ * - ext4_inline_create(): Create file with inline data
+ * - ext4_inline_read(): Read from inline data
+ * - ext4_inline_write(): Write to inline data (may promote)
+ * - ext4_inline_promote(): Convert inline to regular blocks
+ */
+
+/**
+ * Check if an inode is a candidate for inline data storage.
+ * @param im Pointer to the inline manager structure. Must not be NULL.
+ * @param inode Inode number to check.
+ * @return 1 if inode can use inline data (size fits), 0 otherwise.
+ */
+int ext4_inline_is_candidate(struct ext4_inline_manager *im, u32 inode);
+
+/**
+ * Create a file with inline data stored within the inode.
+ * @param im Pointer to the inline manager structure. Must not be NULL.
+ * @param inode Inode number for the new file.
+ * @param data Pointer to the data to store inline. Must not be NULL.
+ * @param size Size of the data in bytes.
+ * @return 0 on success, -1 if size exceeds max_inline_size or inode already exists.
+ */
+int ext4_inline_create(struct ext4_inline_manager *im, u32 inode,
+                       const u8 *data, u32 size);
+
+/**
+ * Read data from an inline file.
+ * @param im Pointer to the inline manager structure. Must not be NULL.
+ * @param inode Inode number of the file to read.
+ * @param offset Offset within the file to start reading.
+ * @param buf Buffer to store the read data. Must not be NULL.
+ * @param size Number of bytes to read.
+ * @return Number of bytes read on success, -1 on error (invalid inode/offset).
+ */
+int ext4_inline_read(struct ext4_inline_manager *im, u32 inode,
+                     u32 offset, u8 *buf, u32 size);
+
+/**
+ * Write data to an inline file, possibly triggering promotion to regular blocks.
+ * @param im Pointer to the inline manager structure. Must not be NULL.
+ * @param inode Inode number of the file to write.
+ * @param offset Offset within the file to start writing.
+ * @param data Pointer to the data to write. Must not be NULL.
+ * @param size Number of bytes to write.
+ * @return Number of bytes written on success, -1 on error.
+ */
+int ext4_inline_write(struct ext4_inline_manager *im, u32 inode,
+                      u32 offset, const u8 *data, u32 size);
+
+/**
+ * Promote an inline file to regular block-based storage.
+ * @param im Pointer to the inline manager structure. Must not be NULL.
+ * @param inode Inode number of the file to promote.
+ * @return 0 on successful promotion to regular blocks, -1 on error.
+ */
+int ext4_inline_promote(struct ext4_inline_manager *im, u32 inode);
+```
+
+## Submission Format
+
+Provide your design and implementation in C using kernel types and conventions. Your response should demonstrate understanding of:
+- The Linux ext4 inline data feature
+- Inode structure and block pointer reuse
+- Automatic promotion and demotion strategies
+
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, layout is valid
+2. **Locality (30%)**: Data grouping, cylinder utilization
+3. **Performance (30%)**: Sequential and random access times
+
+Different allocation strategies may achieve different locality scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

@@ -1,0 +1,32 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-13T15:52:28.619462",
+  "model": "sglang-qwen3-235b",
+  "question_path": "data_integrity/performance_optimizations/question_06",
+  "input_tokens": 3213,
+  "output_tokens": 1677,
+  "llm_response": {
+    "code": "/* Kernel-compatible batch verifier design */\n#include <stdlib.h>\n#include <string.h>\n\n#define BATCH_SIZE 64\n\nstruct verify_item {\n    struct list_head list;\n    sector_t sector;\n    void *data;\n    u32 stored_checksum;\n    bool valid;\n};\n\nstruct batch_verifier {\n    struct list_head pending;\n    spinlock_t lock;\n    int count;\n    int batch_size;\n    struct workqueue_struct *verify_wq;\n    struct work_struct verify_work;\n};\n\nstatic void batch_verify_init(struct batch_verifier *bv, int batch_size)\n{\n    INIT_LIST_HEAD(&bv->pending);\n    spin_lock_init(&bv->lock);\n    bv->count = 0;\n    bv->batch_size = batch_size;\n    bv->verify_wq = alloc_workqueue(\"dm-integrity-batch\",\n                                     WQ_UNBOUND | WQ_HIGHPRI, 0);\n    INIT_WORK(&bv->verify_work, do_batch_verify);\n}\n\nstatic int queue_verification(struct batch_verifier *bv,\n                               sector_t sector, void *data, u32 stored_cs)\n{\n    struct verify_item *item;\n\n    item = kmalloc(sizeof(*item), GFP_NOIO);\n    if (!item)\n        return -ENOMEM;\n\n    item->sector = sector;\n    item->data = data;\n    item->stored_checksum = stored_cs;\n    item->valid = false;\n\n    spin_lock(&bv->lock);\n    list_add_tail(&item->list, &bv->pending);\n    bv->count++;\n\n    if (bv->count >= bv->batch_size) {\n        queue_work(bv->verify_wq, &bv->verify_work);\n    }\n    spin_unlock(&bv->lock);\n\n    return 0;\n}\n\nstatic void do_batch_verify(struct work_struct *work)\n{\n    struct batch_verifier *bv = container_of(work, struct batch_verifier, verify_work);\n    struct verify_item *item, *tmp;\n    LIST_HEAD(batch);\n\n    spin_lock(&bv->lock);\n    list_splice_init(&bv->pending, &batch);\n    bv->count = 0;\n    spin_unlock(&bv->lock);\n\n    /* Process batch - good cache locality */\n    list_for_each_entry_safe(item, tmp, &batch, list) {\n        u32 computed = crc32(0, item->data, PAGE_SIZE);\n        item->valid = (computed == item->stored_checksum);\n        /* Signal completion or handle error */\n    }\n}"
+  },
+  "score": 0.55,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.55,
+    "batching_covered": true,
+    "async_covered": false,
+    "tradeoff_covered": false,
+    "batching_keywords_found": [
+      "batch",
+      "queue",
+      "pending",
+      "batch_size"
+    ],
+    "async_keywords_found": [],
+    "tradeoff_keywords_found": [
+      "cache"
+    ]
+  },
+  "error": null,
+  "prompt_length": 4053,
+  "total_tokens": 4890
+}

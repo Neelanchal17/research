@@ -1,0 +1,32 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-15T01:26:18.302606",
+  "model": "qwen3-coder-480b",
+  "question_path": "data_integrity/performance_optimizations/question_06",
+  "input_tokens": 1069,
+  "output_tokens": 1398,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define BATCH_SIZE 64\n#define PAGE_SIZE 4096\n\ntypedef uint64_t sector_t;\ntypedef uint32_t u32;\n\nstruct list_head {\n    struct list_head *next, *prev;\n};\n\nstruct verify_item {\n    struct list_head list;\n    sector_t sector;\n    void *data;\n    u32 stored_checksum;\n    bool valid;\n};\n\nstruct batch_verifier {\n    struct list_head pending;\n    int count;\n    int batch_size;\n    void (*verify_work)(void *work);\n    void *work_data;\n};\n\nstatic inline void INIT_LIST_HEAD(struct list_head *list)\n{\n    list->next = list;\n    list->prev = list;\n}\n\nstatic inline int list_empty(const struct list_head *head)\n{\n    return head->next == head;\n}\n\nstatic inline void list_add_tail(struct list_head *new, struct list_head *head)\n{\n    struct list_head *prev = head->prev;\n    prev->next = new;\n    new->prev = prev;\n    new->next = head;\n    head->prev = new;\n}\n\nstatic inline void list_splice_init(struct list_head *list, struct list_head *head)\n{\n    if (!list_empty(list)) {\n        struct list_head *first = list->next;\n        struct list_head *last = list->prev;\n        struct list_head *at = head->next;\n\n        first->prev = head;\n        head->next = first;\n\n        last->next = at;\n        at->prev = last;\n\n        INIT_LIST_HEAD(list);\n    }\n}\n\nstatic inline void list_del(struct list_head *entry)\n{\n    struct list_head *prev = entry->prev;\n    struct list_head *next = entry->next;\n\n    prev->next = next;\n    next->prev = prev;\n}\n\n#define container_of(ptr, type, member) ({                      \\\n    void *__mptr = (void *)(ptr);                               \\\n    ((type *)(__mptr - offsetof(type, member))); })\n\n#define offsetof(TYPE, MEMBER) ((size_t) &((TYPE *)0)->MEMBER)\n\nstatic inline void *list_first_entry_or_null(struct list_head *head, \n                                             size_t type_size, \n                                             size_t member_offset)\n{\n    if (list_empty(head))\n        return NULL;\n    return (void *)((char *)head->next - member_offset);\n}\n\nstatic inline void *list_next_entry(void *pos, \n                                   size_t member_offset)\n{\n    struct list_head *lh = (struct list_head *)((char *)pos + member_offset);\n    return (void *)((char *)lh->next - member_offset);\n}\n\nstatic inline bool list_is_last(void *pos, \n                               struct list_head *head, \n                               size_t member_offset)\n{\n    struct list_head *lh = (struct list_head *)((char *)pos + member_offset);\n    return lh->next == head;\n}\n\nstatic u32 crc32(u32 crc, const void *buf, size_t len)\n{\n    // Simplified CRC32 implementation for demonstration\n    // In real kernel code, this would use the optimized crc32 function\n    const uint8_t *p = buf;\n    crc = crc ^ 0xffffffff;\n    \n    while (len--) {\n        crc ^= *p++;\n        for (int i = 0; i < 8; i++)\n            crc = (crc >> 1) ^ (0xEDB88320 & (-(crc & 1)));\n    }\n    \n    return crc ^ 0xffffffff;\n}\n\nstatic void do_batch_verify(void *work);\n\nstatic void batch_verify_init(struct batch_verifier *bv, int batch_size)\n{\n    INIT_LIST_HEAD(&bv->pending);\n    bv->count = 0;\n    bv->batch_size = batch_size;\n    bv->verify_work = do_batch_verify;\n    bv->work_data = bv;\n}\n\nstatic int queue_verification(struct batch_verifier *bv,\n                               sector_t sector, void *data, u32 stored_cs)\n{\n    struct verify_item *item;\n\n    item = malloc(sizeof(*item));\n    if (!item)\n        return -ENOMEM;\n\n    item->sector = sector;\n    item->data = data;\n    item->stored_checksum = stored_cs;\n    item->valid = false;\n\n    list_add_tail(&item->list, &bv->pending);\n    bv->count++;\n\n    if (bv->count >= bv->batch_size) {\n        // In kernel this would be queue_work(), here we call directly\n        bv->verify_work(bv->work_data);\n    }\n\n    return 0;\n}\n\nstatic void do_batch_verify(void *work)\n{\n    struct batch_verifier *bv = (struct batch_verifier *)work;\n    struct verify_item *item, *tmp;\n    struct list_head batch;\n    \n    INIT_LIST_HEAD(&batch);\n    \n    // Move all pending items to local batch list\n    list_splice_init(&bv->pending, &batch);\n    bv->count = 0;\n\n    // Process batch - good cache locality\n    struct list_head *current = batch.next;\n    while (current != &batch) {\n        item = container_of(current, struct verify_item, list);\n        current = current->next;\n        \n        u32 computed = crc32(0, item->data, PAGE_SIZE);\n        item->valid = (computed == item->stored_checksum);\n        \n        // In real implementation, we would signal completion or handle error here\n        // For this exercise, we just free the item to avoid memory leaks\n        list_del(&item->list);\n        free(item);\n    }\n}"
+  },
+  "score": 0.55,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.55,
+    "batching_covered": true,
+    "async_covered": false,
+    "tradeoff_covered": false,
+    "batching_keywords_found": [
+      "batch",
+      "queue",
+      "pending",
+      "batch_size"
+    ],
+    "async_keywords_found": [],
+    "tradeoff_keywords_found": [
+      "cache"
+    ]
+  },
+  "error": null,
+  "prompt_length": 4053,
+  "total_tokens": 2467
+}

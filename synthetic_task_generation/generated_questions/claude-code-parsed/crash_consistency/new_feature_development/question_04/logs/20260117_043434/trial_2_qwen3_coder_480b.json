@@ -1,0 +1,30 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T06:40:07.705030",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260117_043434",
+  "question_path": "crash_consistency/new_feature_development/question_04",
+  "input_tokens": 1455,
+  "output_tokens": 1551,
+  "total_tokens": 3006,
+  "prompt_length": 6047,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\nvoid rrm_init(RedoRecoveryMgr *rm) {\n    if (!rm) return;\n    memset(rm, 0, sizeof(RedoRecoveryMgr));\n    rm->next_lsn = 1;\n}\n\nint rrm_begin_txn(RedoRecoveryMgr *rm) {\n    if (!rm || rm->active_count >= MAX_ACTIVE_TXNS) return -1;\n    \n    int txn_id = rm->active_count;\n    ActiveTxn *txn = &rm->active_txns[txn_id];\n    txn->txn_id = txn_id;\n    txn->active = true;\n    txn->first_lsn = 0;\n    txn->last_lsn = 0;\n    \n    rm->active_count++;\n    \n    LogRecord *record = &rm->log[rm->log_count++];\n    record->lsn = rm->next_lsn++;\n    record->type = LOG_BEGIN;\n    record->txn_id = txn_id;\n    record->block_id = 0;\n    record->prev_lsn = 0;\n    \n    txn->first_lsn = record->lsn;\n    txn->last_lsn = record->lsn;\n    \n    return txn_id;\n}\n\nuint64_t rrm_log_write(RedoRecoveryMgr *rm, int txn_id, int block_id, const uint8_t *after) {\n    if (!rm || !after || txn_id < 0 || txn_id >= MAX_ACTIVE_TXNS || block_id < 0 || block_id >= 1024) return 0;\n    \n    ActiveTxn *txn = &rm->active_txns[txn_id];\n    if (!txn->active) return 0;\n    \n    if (rm->log_count >= MAX_LOG_ENTRIES) return 0;\n    \n    LogRecord *record = &rm->log[rm->log_count++];\n    record->lsn = rm->next_lsn++;\n    record->type = LOG_WRITE;\n    record->txn_id = txn_id;\n    record->block_id = block_id;\n    record->prev_lsn = txn->last_lsn;\n    memcpy(record->after_image, after, BLOCK_SIZE);\n    \n    txn->last_lsn = record->lsn;\n    \n    return record->lsn;\n}\n\nbool rrm_commit(RedoRecoveryMgr *rm, int txn_id) {\n    if (!rm || txn_id < 0 || txn_id >= MAX_ACTIVE_TXNS) return false;\n    \n    ActiveTxn *txn = &rm->active_txns[txn_id];\n    if (!txn->active) return false;\n    \n    if (rm->log_count >= MAX_LOG_ENTRIES) return false;\n    \n    LogRecord *record = &rm->log[rm->log_count++];\n    record->lsn = rm->next_lsn++;\n    record->type = LOG_COMMIT;\n    record->txn_id = txn_id;\n    record->block_id = 0;\n    record->prev_lsn = txn->last_lsn;\n    \n    txn->last_lsn = record->lsn;\n    txn->active = false;\n    \n    return true;\n}\n\nbool rrm_abort(RedoRecoveryMgr *rm, int txn_id) {\n    if (!rm || txn_id < 0 || txn_id >= MAX_ACTIVE_TXNS) return false;\n    \n    ActiveTxn *txn = &rm->active_txns[txn_id];\n    if (!txn->active) return false;\n    \n    if (rm->log_count >= MAX_LOG_ENTRIES) return false;\n    \n    LogRecord *record = &rm->log[rm->log_count++];\n    record->lsn = rm->next_lsn++;\n    record->type = LOG_ABORT;\n    record->txn_id = txn_id;\n    record->block_id = 0;\n    record->prev_lsn = txn->last_lsn;\n    \n    txn->last_lsn = record->lsn;\n    txn->active = false;\n    \n    return true;\n}\n\nvoid rrm_checkpoint(RedoRecoveryMgr *rm) {\n    if (!rm || rm->log_count >= MAX_LOG_ENTRIES) return;\n    \n    LogRecord *record = &rm->log[rm->log_count++];\n    record->lsn = rm->next_lsn++;\n    record->type = LOG_CHECKPOINT;\n    record->txn_id = 0;\n    record->block_id = 0;\n    record->prev_lsn = 0;\n    \n    rm->last_checkpoint_lsn = record->lsn;\n}\n\nint rrm_recover(RedoRecoveryMgr *rm) {\n    if (!rm) return -EINVAL;\n    \n    int recovered_count = 0;\n    uint64_t scan_lsn = rm->last_checkpoint_lsn ? rm->last_checkpoint_lsn : 1;\n    \n    bool txn_committed[MAX_ACTIVE_TXNS] = {false};\n    \n    for (int i = 0; i < rm->log_count; i++) {\n        LogRecord *record = &rm->log[i];\n        if (record->lsn < scan_lsn) continue;\n        \n        if (record->type == LOG_COMMIT) {\n            txn_committed[record->txn_id] = true;\n        } else if (record->type == LOG_ABORT) {\n            txn_committed[record->txn_id] = false;\n        } else if (record->type == LOG_CHECKPOINT) {\n            memset(txn_committed, 0, sizeof(txn_committed));\n        }\n    }\n    \n    for (int i = 0; i < rm->log_count; i++) {\n        LogRecord *record = &rm->log[i];\n        if (record->lsn < scan_lsn) continue;\n        \n        if (record->type == LOG_WRITE && txn_committed[record->txn_id]) {\n            memcpy(rm->disk[record->block_id], record->after_image, BLOCK_SIZE);\n            recovered_count++;\n        }\n    }\n    \n    return recovered_count;\n}\n\nbool rrm_read_block(RedoRecoveryMgr *rm, int block_id, uint8_t *out) {\n    if (!rm || !out || block_id < 0 || block_id >= 1024) return false;\n    memcpy(out, rm->disk[block_id], BLOCK_SIZE);\n    return true;\n}"
+  },
+  "score": 0.8923076923076922,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8923076923076922,
+    "correctness_score": 0.8461538461538461,
+    "performance_score": 1.0,
+    "passed": 11,
+    "total": 13,
+    "compiled": true,
+    "student_time": 1.8e-05,
+    "reference_time": 2.1e-05,
+    "time_ratio": 0.8571428571428572,
+    "output": "Test 1: Initialize recovery manager... FAIL\nTest 2: Begin transaction... PASS\nTest 3: Log write and commit... PASS\nTest 4: Committed data visible after recovery... PASS\nTest 5: Aborted transaction not recovered... PASS\nTest 6: Checkpoint recorded... PASS\nTest 7: Multiple writes to same block in transaction... FAIL\nTest 8: Concurrent transactions with commit and abort... PASS\nTest 9: Recovery with multiple transactions... PASS\nTest 10: Stress test - 30 transactions with mixed outcomes... PASS\nTest 11: Large transaction with many writes... PASS\nTest 12: Interleaved transaction operations... PASS\nTest 13: Recovery replays in correct order... PASS\n\nScore: 11/13\nPERF_TIME: 0.000018\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

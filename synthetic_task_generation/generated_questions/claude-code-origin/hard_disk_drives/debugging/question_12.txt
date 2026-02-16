@@ -1,0 +1,136 @@
+# Debugging Question 12: Disk Statistics Counter Bug
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** Hard Disk Drive, Statistics
+**Language:** C
+
+**Context:**
+This disk statistics tracker has bugs: seek distance uses signed difference, and division by zero is possible.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdlib.h>
+  3
+  4  typedef struct {
+  5      int read_ops;
+  6      int write_ops;
+  7      int64_t read_bytes;
+  8      int64_t write_bytes;
+  9      int total_seek_distance;
+ 10      int last_track;
+ 11  } disk_stats_t;
+ 12
+ 13  void record_read(disk_stats_t *s, int track, int bytes) {
+ 14      s->read_ops++;
+ 15      s->read_bytes += bytes;
+ 16      s->total_seek_distance += track - s->last_track;  /* BUG: can be negative */
+ 17      s->last_track = track;
+ 18  }
+ 19
+ 20  void record_write(disk_stats_t *s, int track, int bytes) {
+ 21      s->write_ops++;
+ 22      s->write_bytes += bytes;
+ 23      s->total_seek_distance += track - s->last_track;  /* BUG: can be negative */
+ 24      s->last_track = track;
+ 25  }
+ 26
+ 27  double get_avg_io_size(disk_stats_t *s) {
+ 28      int total_ops = s->read_ops + s->write_ops;
+ 29      return (double)(s->read_bytes + s->write_bytes) / total_ops;  /* BUG: div by zero */
+ 30  }
+ 31
+ 32  double get_read_ratio(disk_stats_t *s) {
+ 33      int total = s->read_ops + s->write_ops;
+ 34      return (double)s->read_ops / total;  /* BUG: div by zero */
+ 35  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 16, 23, 29, 34 (signed seek distance and division by zero)
+
+**Question 2:** Provide the corrected code.
+
+**Expected Fix:**
+```c
+void record_read(disk_stats_t *s, int track, int bytes) {
+    s->read_ops++;
+    s->read_bytes += bytes;
+    s->total_seek_distance += abs(track - s->last_track);
+    s->last_track = track;
+}
+
+void record_write(disk_stats_t *s, int track, int bytes) {
+    s->write_ops++;
+    s->write_bytes += bytes;
+    s->total_seek_distance += abs(track - s->last_track);
+    s->last_track = track;
+}
+
+double get_avg_io_size(disk_stats_t *s) {
+    int total_ops = s->read_ops + s->write_ops;
+    if (total_ops == 0) return 0.0;
+    return (double)(s->read_bytes + s->write_bytes) / total_ops;
+}
+
+double get_read_ratio(disk_stats_t *s) {
+    int total = s->read_ops + s->write_ops;
+    if (total == 0) return 0.0;
+    return (double)s->read_ops / total;
+}
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <math.h>
+typedef struct { int read_ops; int write_ops; int64_t read_bytes; int64_t write_bytes; int total_seek_distance; int last_track; } disk_stats_t;
+void init_stats(disk_stats_t *s) { s->read_ops=0; s->write_ops=0; s->read_bytes=0; s->write_bytes=0; s->total_seek_distance=0; s->last_track=0; }
+__STUDENT_CODE__
+int main() {
+    disk_stats_t s; init_stats(&s); int passed = 0;
+    record_read(&s, 1000, 4096);
+    if (s.total_seek_distance == 1000) { printf("Test 1 PASS
+"); passed++; } else { printf("Test 1 FAIL seek=%d
+", s.total_seek_distance); }
+    record_read(&s, 500, 4096);
+    if (s.total_seek_distance == 1500) { printf("Test 2 PASS
+"); passed++; } else { printf("Test 2 FAIL seek=%d
+", s.total_seek_distance); }
+    init_stats(&s);
+    double avg = get_avg_io_size(&s);
+    if (fabs(avg) < 0.01) { printf("Test 3 PASS
+"); passed++; } else { printf("Test 3 FAIL avg=%f
+", avg); }
+    double ratio = get_read_ratio(&s);
+    if (fabs(ratio) < 0.01) { printf("Test 4 PASS
+"); passed++; } else { printf("Test 4 FAIL ratio=%f
+", ratio); }
+    printf("Score: %d/4
+", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+    bugs_found = 0
+    if "16" in line_answer: bugs_found += 1
+    if "23" in line_answer: bugs_found += 1
+    if "29" in line_answer: bugs_found += 1
+    if "34" in line_answer: bugs_found += 1
+    score += 0.3 * (bugs_found / 4)
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success: score += 0.2; score += 0.5 * (result.passed / result.total)
+    return {"score": score}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

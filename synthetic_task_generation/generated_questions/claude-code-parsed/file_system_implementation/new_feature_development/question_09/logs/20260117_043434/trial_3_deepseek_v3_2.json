@@ -1,0 +1,30 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T10:14:06.659604",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "file_system_implementation/new_feature_development/question_09",
+  "input_tokens": 1265,
+  "output_tokens": 6985,
+  "total_tokens": 8250,
+  "prompt_length": 4912,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n\n#define BLOCK_SIZE 64\n#define MAX_BLOCKS 32\n\nvoid sparse_init(struct sparse_file *sf) {\n    sf->extent_count = 0;\n    sf->file_size = 0;\n    sf->blocks_allocated = 0;\n    for (int i = 0; i < 16; i++) {\n        sf->extents[i].valid = false;\n    }\n}\n\nstatic int find_extent(struct sparse_file *sf, uint32_t logical_block, int *index) {\n    for (int i = 0; i < sf->extent_count; i++) {\n        if (!sf->extents[i].valid) continue;\n        uint32_t start = sf->extents[i].logical_start;\n        uint32_t end = start + sf->extents[i].length - 1;\n        if (logical_block >= start && logical_block <= end) {\n            if (index) *index = i;\n            return i;\n        }\n    }\n    if (index) *index = -1;\n    return -1;\n}\n\nstatic void insert_extent(struct sparse_file *sf, int idx, uint32_t logical_start,\n                         uint32_t physical_block, uint32_t length) {\n    for (int i = sf->extent_count; i > idx; i--) {\n        sf->extents[i] = sf->extents[i-1];\n    }\n    sf->extents[idx].logical_start = logical_start;\n    sf->extents[idx].physical_block = physical_block;\n    sf->extents[idx].length = length;\n    sf->extents[idx].valid = true;\n    sf->extent_count++;\n    sf->blocks_allocated += length;\n}\n\nstatic void remove_extent(struct sparse_file *sf, int idx) {\n    sf->blocks_allocated -= sf->extents[idx].length;\n    for (int i = idx; i < sf->extent_count-1; i++) {\n        sf->extents[i] = sf->extents[i+1];\n    }\n    sf->extent_count--;\n    sf->extents[sf->extent_count].valid = false;\n}\n\nint sparse_write(struct sparse_file *sf, uint32_t offset, uint32_t length, uint32_t phys_block) {\n    if (sf->extent_count >= 16) return -1;\n    uint32_t logical_start = offset / BLOCK_SIZE;\n    \n    if (logical_start + length > MAX_BLOCKS) return -1;\n    \n    uint32_t new_file_size = offset + length * BLOCK_SIZE;\n    if (new_file_size > sf->file_size) {\n        sf->file_size = new_file_size;\n    }\n    \n    int insert_idx = 0;\n    while (insert_idx < sf->extent_count && \n           sf->extents[insert_idx].logical_start < logical_start) {\n        insert_idx++;\n    }\n    \n    insert_extent(sf, insert_idx, logical_start, phys_block, length);\n    return 0;\n}\n\nbool sparse_is_hole(struct sparse_file *sf, uint32_t block) {\n    return find_extent(sf, block, NULL) == -1;\n}\n\nint sparse_punch_hole(struct sparse_file *sf, uint32_t start_block, uint32_t count) {\n    if (count == 0) return 0;\n    uint32_t end_block = start_block + count - 1;\n    \n    for (int i = 0; i < sf->extent_count; i++) {\n        if (!sf->extents[i].valid) continue;\n        \n        uint32_t e_start = sf->extents[i].logical_start;\n        uint32_t e_end = e_start + sf->extents[i].length - 1;\n        \n        if (start_block > e_end || end_block < e_start) continue;\n        \n        if (start_block <= e_start && end_block >= e_end) {\n            remove_extent(sf, i);\n            i--;\n        } else if (start_block > e_start && end_block < e_end) {\n            if (sf->extent_count >= 16) return -1;\n            uint32_t left_len = start_block - e_start;\n            uint32_t right_len = e_end - end_block;\n            uint32_t right_start = end_block + 1;\n            uint32_t right_phys = sf->extents[i].physical_block + \n                                 (right_start - e_start);\n            \n            sf->extents[i].length = left_len;\n            \n            insert_extent(sf, i+1, right_start, right_phys, right_len);\n            i++;\n        } else if (start_block <= e_start && end_block < e_end) {\n            uint32_t new_len = e_end - end_block;\n            uint32_t new_start = end_block + 1;\n            uint32_t new_phys = sf->extents[i].physical_block + \n                               (new_start - e_start);\n            sf->extents[i].logical_start = new_start;\n            sf->extents[i].physical_block = new_phys;\n            sf->extents[i].length = new_len;\n        } else if (start_block > e_start && end_block >= e_end) {\n            sf->extents[i].length = start_block - e_start;\n        }\n    }\n    return 0;\n}\n\nuint32_t sparse_get_allocated(struct sparse_file *sf) {\n    return sf->blocks_allocated;\n}\n\nint sparse_lookup(struct sparse_file *sf, uint32_t logical_block) {\n    int idx;\n    if (find_extent(sf, logical_block, &idx) == -1) return -1;\n    \n    struct extent *e = &sf->extents[idx];\n    uint32_t offset = logical_block - e->logical_start;\n    return e->physical_block + offset;\n}"
+  },
+  "score": 0.8444444444444443,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8444444444444443,
+    "correctness_score": 0.7777777777777778,
+    "performance_score": 1.0,
+    "student_time": 0.000628,
+    "ref_time": 0.000999,
+    "time_ratio": 0.6286286286286286,
+    "compiled": true,
+    "passed": 7,
+    "total": 9,
+    "output": "Test 1 (write extent): PASS\nTest 2 (detect hole): PASS\nTest 3 (punch hole): PASS\nTest 4 (allocated 10): FAIL\nTest 5 (stress): PASS\nTest 6 (large extent): FAIL\nTest 7 (multi extent): PASS\nTest 8 (punch all): PASS\nTest 9 (tracking): PASS\nScore: 7/9\nPERF_TIME: 0.000628\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

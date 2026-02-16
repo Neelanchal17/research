@@ -1,0 +1,96 @@
+## Copy-on-Write Snapshot Support
+
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** File System
+**Language:** C (Linux kernel module)
+
+**Task:**
+Implement copy-on-write (COW) snapshot support for a file system. COW snapshots
+share blocks with the active filesystem until modified. When a block needs to be
+written, it's copied to a new location and the snapshot retains the old copy.
+
+Implement the following functions:
+1. `snapshot_create` - Create a new snapshot of current filesystem state
+2. `cow_block` - Copy a block on write (allocate new block, copy data, update refs)
+3. `snapshot_delete` - Delete a snapshot and adjust reference counts.
+
+## Important Implementation Guidelines
+
+1. DO NOT REDEFINE the structs provided in HEADER_CODE
+2. Reference counts track how many snapshots reference each block
+3. COW is needed when refcount > 1 (shared with snapshot)
+4. When deleting a snapshot, decrement refcounts and free blocks where refcount becomes 0
+5. Return 0 on success, -1 on error
+
+## Provided Header Files
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+#define MAX_BLOCKS 256
+#define MAX_SNAPSHOTS 8
+
+typedef struct {
+    int refcount;          /* Number of references to this block */
+    char data[64];         /* Simplified block data */
+} block_t;
+
+typedef struct {
+    uint64_t root_block;   /* Root block at snapshot time */
+    int active;
+} snapshot_t;
+
+typedef struct {
+    block_t blocks[MAX_BLOCKS];
+    int block_used[MAX_BLOCKS];
+    snapshot_t snapshots[MAX_SNAPSHOTS];
+    uint64_t current_root;
+    int next_snap_id;
+} cow_fs_t;
+
+uint64_t alloc_block(cow_fs_t *fs) {
+    for (int i = 1; i < MAX_BLOCKS; i++) {
+        if (!fs->block_used[i]) {
+            fs->block_used[i] = 1;
+            fs->blocks[i].refcount = 1;
+            return i;
+        }
+    }
+    return (uint64_t)-1;
+}
+
+void free_block(cow_fs_t *fs, uint64_t blk) {
+    if (blk < MAX_BLOCKS) {
+        fs->block_used[blk] = 0;
+        fs->blocks[blk].refcount = 0;
+    }
+}
+
+void copy_block(cow_fs_t *fs, uint64_t dst, uint64_t src) {
+    memcpy(&fs->blocks[dst].data, &fs->blocks[src].data, 64);
+}
+
+cow_fs_t *cow_fs_init(void) {
+    cow_fs_t *fs = calloc(1, sizeof(*fs));
+    fs->current_root = alloc_block(fs);
+    strcpy(fs->blocks[fs->current_root].data, "root");
+    return fs;
+}
+```
+
+## Required API
+
+```c
+// Create snapshot - returns snapshot ID or -1 on error
+int snapshot_create(cow_fs_t *fs);
+
+// COW a block if needed - returns new block number (may be same if not shared)
+uint64_t cow_block(cow_fs_t *fs, uint64_t blkno);
+
+// Delete snapshot - frees unreferenced blocks, returns 0 on success
+int snapshot_delete(cow_fs_t *fs, int snap_id);
+```

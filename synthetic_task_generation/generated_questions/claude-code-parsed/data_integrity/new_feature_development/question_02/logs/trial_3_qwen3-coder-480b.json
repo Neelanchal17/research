@@ -1,0 +1,43 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-15T01:20:13.293006",
+  "model": "qwen3-coder-480b",
+  "question_path": "data_integrity/new_feature_development/question_02",
+  "input_tokens": 1323,
+  "output_tokens": 1856,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define HEAL_LOG_SIZE 1024\n\nenum heal_result {\n    HEAL_SUCCESS,\n    HEAL_NO_REPLICA,\n    HEAL_ALL_CORRUPTED,\n    HEAL_WRITE_FAILED,\n};\n\nstruct heal_log_entry {\n    struct list_head list;\n    uint64_t block_id;\n    unsigned long timestamp_jiffies;\n    enum heal_result result;\n    int source_replica;\n};\n\nstruct self_healing_ctx {\n    void *fs_info;\n    void *primary;\n    void **replicas;\n    int num_replicas;\n\n    struct list_head heal_log;\n    int log_lock;\n    int heal_count;\n    int fail_count;\n\n    void *heal_wq;\n};\n\nstruct list_head {\n    struct list_head *next, *prev;\n};\n\nstatic inline void INIT_LIST_HEAD(struct list_head *list)\n{\n    list->next = list;\n    list->prev = list;\n}\n\nstatic inline void list_add_tail(struct list_head *new, struct list_head *head)\n{\n    struct list_head *prev = head->prev;\n    prev->next = new;\n    new->next = head;\n    new->prev = prev;\n    head->prev = new;\n}\n\nstatic inline int list_empty(const struct list_head *head)\n{\n    return head->next == head;\n}\n\nstatic inline void __list_del(struct list_head *prev, struct list_head *next)\n{\n    next->prev = prev;\n    prev->next = next;\n}\n\nstatic inline void list_del(struct list_head *entry)\n{\n    __list_del(entry->prev, entry->next);\n    entry->next = NULL;\n    entry->prev = NULL;\n}\n\n#define offsetof(TYPE, MEMBER) ((size_t) &((TYPE *)0)->MEMBER)\n\n#define container_of(ptr, type, member) ({          \\\n    void *__mptr = (void *)(ptr);                    \\\n    ((type *)(__mptr - offsetof(type, member))); })\n\n#define list_entry(ptr, type, member) \\\n    container_of(ptr, type, member)\n\n#define list_for_each_safe(pos, n, head) \\\n    for (pos = (head)->next, n = pos->next; pos != (head); \\\n        pos = n, n = pos->next)\n\nstatic unsigned long jiffies;\n\nstatic unsigned int crc32_table[256];\n\nstatic void crc32_init(void)\n{\n    unsigned int i, j;\n    unsigned int c;\n\n    for (i = 0; i < 256; i++) {\n        c = i;\n        for (j = 0; j < 8; j++) {\n            if (c & 1)\n                c = 0xEDB88320 ^ (c >> 1);\n            else\n                c = c >> 1;\n        }\n        crc32_table[i] = c;\n    }\n}\n\nstatic unsigned int crc32(unsigned int crc, const void *buf, size_t len)\n{\n    const unsigned char *p = buf;\n\n    crc = crc ^ 0xFFFFFFFF;\n\n    while (len--)\n        crc = crc32_table[(crc ^ *p++) & 0xFF] ^ (crc >> 8);\n\n    return crc ^ 0xFFFFFFFF;\n}\n\nstatic int read_block_with_checksum(void *device, uint64_t block_id, \n                                   void *buffer, size_t len, \n                                   unsigned int *stored_cs)\n{\n    // Simulated read function\n    // In real implementation, this would read from the block device\n    // and extract the stored checksum\n    *stored_cs = 0x12345678; // Dummy checksum\n    memset(buffer, 0xAA, len); // Dummy data\n    return 0; // Success\n}\n\nstatic int repair_primary(struct self_healing_ctx *ctx, uint64_t block_id,\n                          void *buffer, size_t len)\n{\n    // Simulated repair function\n    // In real implementation, this would write the good data back to primary\n    return 0; // Success\n}\n\nstatic void log_heal_event(struct self_healing_ctx *ctx,\n                           uint64_t block_id, enum heal_result result,\n                           int source_replica)\n{\n    struct heal_log_entry *entry;\n\n    entry = malloc(sizeof(*entry));\n    if (!entry)\n        return;\n\n    entry->block_id = block_id;\n    entry->timestamp_jiffies = jiffies;\n    entry->result = result;\n    entry->source_replica = source_replica;\n\n    // In real implementation, we would take a spinlock here\n    // For this simulation, we just add to the list\n    list_add_tail(&entry->list, &ctx->heal_log);\n\n    if (result == HEAL_SUCCESS)\n        ctx->heal_count++;\n    else\n        ctx->fail_count++;\n}\n\nstatic int healing_read(struct self_healing_ctx *ctx,\n                        uint64_t block_id, void *buffer, size_t len)\n{\n    unsigned int stored_cs, computed_cs;\n    int i, ret;\n\n    /* Try primary first */\n    ret = read_block_with_checksum(ctx->primary, block_id, buffer, len,\n                                   &stored_cs);\n    if (ret == 0) {\n        computed_cs = crc32(0, buffer, len);\n        if (computed_cs == stored_cs)\n            return 0;  /* Primary is good */\n    }\n\n    /* Primary corrupted - try replicas */\n    printf(\"Block %llu corrupted on primary, attempting heal\\n\",\n           (unsigned long long)block_id);\n\n    for (i = 0; i < ctx->num_replicas; i++) {\n        ret = read_block_with_checksum(ctx->replicas[i], block_id,\n                                       buffer, len, &stored_cs);\n        if (ret != 0)\n            continue;\n\n        computed_cs = crc32(0, buffer, len);\n        if (computed_cs == stored_cs) {\n            /* Found good copy - repair primary */\n            ret = repair_primary(ctx, block_id, buffer, len);\n            log_heal_event(ctx, block_id,\n                           ret == 0 ? HEAL_SUCCESS : HEAL_WRITE_FAILED, i);\n            return ret == 0 ? 0 : -EIO;\n        }\n    }\n\n    /* All copies corrupted */\n    log_heal_event(ctx, block_id, HEAL_ALL_CORRUPTED, -1);\n    ctx->fail_count++;\n    printf(\"Block %llu unrecoverable - all copies corrupted\\n\",\n           (unsigned long long)block_id);\n\n    return -EIO;\n}\n\n// Initialization function for the context\nstatic void init_self_healing_ctx(struct self_healing_ctx *ctx)\n{\n    ctx->fs_info = NULL;\n    ctx->primary = NULL;\n    ctx->replicas = NULL;\n    ctx->num_replicas = 0;\n    ctx->heal_count = 0;\n    ctx->fail_count = 0;\n    ctx->heal_wq = NULL;\n    \n    INIT_LIST_HEAD(&ctx->heal_log);\n    ctx->log_lock = 0;\n    \n    crc32_init();\n}\n\n// Cleanup function for the context\nstatic void cleanup_self_healing_ctx(struct self_healing_ctx *ctx)\n{\n    struct heal_log_entry *entry, *tmp;\n    struct list_head *pos, *n;\n    \n    list_for_each_safe(pos, n, &ctx->heal_log) {\n        entry = list_entry(pos, struct heal_log_entry, list);\n        list_del(&entry->list);\n        free(entry);\n    }\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "healing_workflow_covered": true,
+    "replica_covered": true,
+    "error_escalation_covered": true,
+    "logging_covered": true,
+    "healing_keywords_found": [
+      "repair",
+      "heal",
+      "read",
+      "checksum"
+    ],
+    "replica_keywords_found": [
+      "replica",
+      "copy",
+      "primary"
+    ],
+    "error_keywords_found": [
+      "unrecoverable",
+      "fail"
+    ],
+    "logging_keywords_found": [
+      "log",
+      "event",
+      "timestamp"
+    ]
+  },
+  "error": null,
+  "prompt_length": 5007,
+  "total_tokens": 3179
+}

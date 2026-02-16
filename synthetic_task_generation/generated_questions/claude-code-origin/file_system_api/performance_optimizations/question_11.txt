@@ -1,0 +1,160 @@
+# Performance Optimizations Question 11: Memory-Mapped File Region Management
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** File System API, Optimization, Memory Mapping
+**Language:** C
+
+**Performance Metric:** File access latency and memory efficiency
+**Measurement Method:** Access random regions in large file
+**Baseline:** Map entire file or map/unmap per access
+**Target:** Efficient sliding window with region caching
+
+**Potential Optimization Methods:**
+- Sliding window of mapped regions
+- LRU eviction for mapped windows
+- Prefetch adjacent regions
+- Coalesce overlapping mappings
+
+**Scenario:**
+A database accesses random pages in a large file. Efficiently managing mapped regions improves performance.
+
+**Required Implementation:**
+```c
+#define MAX_REGIONS 16
+#define REGION_SIZE (64 * 1024)  /* 64KB regions */
+
+struct mapped_region {
+    uint64_t file_offset;
+    void *addr;
+    size_t size;
+    int valid;
+    int access_count;
+};
+
+struct mmap_manager {
+    int fd;
+    uint64_t file_size;
+    struct mapped_region regions[MAX_REGIONS];
+    int region_count;
+    int map_calls;
+    int unmap_calls;
+    int hits;
+};
+
+void mm_init(struct mmap_manager *mm, int fd, uint64_t file_size);
+void* mm_access(struct mmap_manager *mm, uint64_t offset, size_t size);
+void mm_release(struct mmap_manager *mm, uint64_t offset);
+void mm_flush(struct mmap_manager *mm);
+float mm_hit_rate(struct mmap_manager *mm);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+#define MAX_REGIONS 16
+#define REGION_SIZE (64 * 1024)
+#define FILE_SIZE (1024 * 1024)
+
+static int mmap_calls = 0;
+static int munmap_calls = 0;
+static char file_data[FILE_SIZE];
+
+struct mapped_region {
+    uint64_t file_offset;
+    void *addr;
+    size_t size;
+    int valid;
+    int access_count;
+};
+
+struct mmap_manager {
+    int fd;
+    uint64_t file_size;
+    struct mapped_region regions[MAX_REGIONS];
+    int region_count;
+    int map_calls;
+    int unmap_calls;
+    int hits;
+};
+
+void* mock_mmap(void *addr, size_t length, int prot, int flags, int fd, uint64_t offset) {
+    mmap_calls++;
+    return file_data + offset;
+}
+
+int mock_munmap(void *addr, size_t length) {
+    munmap_calls++;
+    return 0;
+}
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct mmap_manager mm;
+
+    /* Initialize file data */
+    for (int i = 0; i < FILE_SIZE; i++) {
+        file_data[i] = i % 256;
+    }
+
+    mm_init(&mm, 1, FILE_SIZE);
+    mmap_calls = 0;
+
+    /* Test 1: First access creates mapping */
+    void *ptr = mm_access(&mm, 0, 64);
+    if (ptr != NULL && mmap_calls == 1) {
+        printf("Test 1 (first access): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (first access): FAIL\n");
+    }
+
+    /* Test 2: Same region uses cached mapping */
+    mmap_calls = 0;
+    ptr = mm_access(&mm, 32, 64);  /* Within same region */
+    if (mmap_calls == 0) {
+        printf("Test 2 (cached region): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (cached region): FAIL (calls=%d)\n", mmap_calls);
+    }
+
+    /* Test 3: LRU eviction when full */
+    mmap_calls = 0;
+    for (int i = 0; i < MAX_REGIONS + 5; i++) {
+        mm_access(&mm, i * REGION_SIZE, 64);
+    }
+    if (mm.region_count <= MAX_REGIONS) {
+        printf("Test 3 (LRU eviction): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (LRU eviction): FAIL\n");
+    }
+
+    /* Test 4: Hit rate with locality */
+    mm_init(&mm, 1, FILE_SIZE);
+    mm.hits = 0;
+    for (int i = 0; i < 100; i++) {
+        mm_access(&mm, (i % 4) * REGION_SIZE + (i % 100), 64);
+    }
+    float rate = mm_hit_rate(&mm);
+    if (rate > 0.5) {
+        printf("Test 4 (hit rate %.2f): PASS\n", rate);
+        passed++;
+    } else {
+        printf("Test 4 (hit rate %.2f): FAIL\n", rate);
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed >= 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test: 25%
+- Pass threshold: 3/4 tests (75%)

@@ -1,0 +1,25 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-16T11:46:04.584629",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "crash_consistency/performance_optimizations/question_05",
+  "input_tokens": 860,
+  "output_tokens": 1442,
+  "total_tokens": 2302,
+  "prompt_length": 3300,
+  "llm_response": {
+    "code": "/*\n * Compacting Journal implementation\n * Implements append, compact, destroy, get_stats, init and mark_obsolete.\n * Uses the pre\u2011declared structures from the test harness.\n */\n\n#include <stddef.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Append a new entry to the journal.\n * Returns the LSN of the newly added entry, or 0 on failure (e.g., full).\n */\nuint64_t cj_append(CompactingJournal *cj, uint64_t block_id, const uint8_t *data)\n{\n    if (!cj || !data)\n        return 0;\n\n    if (cj->entry_count >= MAX_ENTRIES)\n        return 0;   /* journal is full */\n\n    JournalEntry *e = &cj->entries[cj->entry_count];\n    e->lsn = cj->next_lsn;\n    e->block_id = block_id;\n    memcpy(e->data, data, BLOCK_SIZE);\n    e->obsolete = false;\n\n    cj->entry_count++;\n    cj->space_used += BLOCK_SIZE;\n    cj->next_lsn++;\n\n    return e->lsn;\n}\n\n/* Compact the journal by removing obsolete entries.\n * Returns 0 on success, negative error on failure.\n */\nint cj_compact(CompactingJournal *cj)\n{\n    if (!cj)\n        return -EINVAL;\n\n    if (cj->entry_count == 0)\n        return 0;   /* nothing to do */\n\n    int write_idx = 0;\n    for (int i = 0; i < cj->entry_count; i++) {\n        if (!cj->entries[i].obsolete) {\n            /* keep the entry, possibly move it forward */\n            if (write_idx != i) {\n                cj->entries[write_idx] = cj->entries[i];\n            }\n            write_idx++;\n        }\n    }\n\n    int obsolete_cnt = cj->entry_count - write_idx;\n    uint64_t reclaimed_bytes = (uint64_t)obsolete_cnt * BLOCK_SIZE;\n\n    cj->space_reclaimed += reclaimed_bytes;\n    cj->space_used = (uint64_t)write_idx * BLOCK_SIZE;\n    cj->entry_count = write_idx;\n\n    /* Zero out the truncated tail for cleanliness (optional) */\n    for (int i = write_idx; i < MAX_ENTRIES; i++) {\n        memset(&cj->entries[i], 0, sizeof(JournalEntry));\n    }\n\n    return 0;\n}\n\n/* Destroy the journal \u2013 reset all state. */\nvoid cj_destroy(CompactingJournal *cj)\n{\n    if (!cj)\n        return;\n\n    memset(cj, 0, sizeof(CompactingJournal));\n}\n\n/* Retrieve statistics from the journal. */\nvoid cj_get_stats(CompactingJournal *cj, uint64_t *used, uint64_t *reclaimed, int *active_entries)\n{\n    if (!cj)\n        return;\n\n    if (used)\n        *used = cj->space_used;\n    if (reclaimed)\n        *reclaimed = cj->space_reclaimed;\n    if (active_entries)\n        *active_entries = cj->entry_count;\n}\n\n/* Initialise a journal structure. */\nvoid cj_init(CompactingJournal *cj)\n{\n    if (!cj)\n        return;\n\n    memset(cj, 0, sizeof(CompactingJournal));\n    cj->next_lsn = 1;   /* start LSNs from 1 */\n}\n\n/* Mark all entries for a given block_id as obsolete. */\nvoid cj_mark_obsolete(CompactingJournal *cj, uint64_t block_id)\n{\n    if (!cj)\n        return;\n\n    for (int i = 0; i < cj->entry_count; i++) {\n        if (cj->entries[i].block_id == block_id && !cj->entries[i].obsolete) {\n            cj->entries[i].obsolete = true;\n        }\n    }\n}\n"
+  },
+  "score": 0.6,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6,
+    "passed": 3,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Initialize compacting journal... FAIL\nTest 2: Append entries... PASS\nTest 3: Mark obsolete on overwrite... PASS\nTest 4: Compact removes obsolete entries... FAIL\nTest 5: Space reclamation stats... PASS\n\nScore: 3/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

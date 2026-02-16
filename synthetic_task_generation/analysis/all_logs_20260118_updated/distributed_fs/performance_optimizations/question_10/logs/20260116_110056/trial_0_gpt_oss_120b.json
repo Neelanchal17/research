@@ -1,0 +1,25 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-16T11:55:03.181684",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "distributed_fs/performance_optimizations/question_10",
+  "input_tokens": 954,
+  "output_tokens": 1763,
+  "total_tokens": 2717,
+  "prompt_length": 3740,
+  "llm_response": {
+    "code": "/*\n * Optimized concurrent file manager implementation.\n * Uses per\u2011file reader\u2011writer locks to allow parallel reads and\n * exclusive writes while still serialising operations on the same file.\n */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <pthread.h>\n#include <unistd.h>\n\n/* Structures are provided by the test harness; we only implement the\n * required functions. */\n\nvoid file_manager_init(file_manager_t *mgr, double operation_time_ms) {\n    int i;\n    mgr->operation_time_ms = operation_time_ms;\n    mgr->read_count = 0;\n    mgr->write_count = 0;\n    pthread_mutex_init(&mgr->stats_lock, NULL);\n    pthread_mutex_init(&mgr->files_lock, NULL);\n    for (i = 0; i < MAX_FILES; ++i) {\n        mgr->files[i].in_use = false;\n        mgr->files[i].size = 0;\n        mgr->files[i].path[0] = '\\0';\n        pthread_rwlock_init(&mgr->files[i].lock, NULL);\n    }\n}\n\nstatic file_entry_t *find_file(file_manager_t *mgr, const char *path) {\n    int i;\n    for (i = 0; i < MAX_FILES; ++i) {\n        if (mgr->files[i].in_use && strcmp(mgr->files[i].path, path) == 0) {\n            return &mgr->files[i];\n        }\n    }\n    return NULL;\n}\n\nstatic file_entry_t *create_file(file_manager_t *mgr, const char *path) {\n    int i;\n    for (i = 0; i < MAX_FILES; ++i) {\n        if (!mgr->files[i].in_use) {\n            mgr->files[i].in_use = true;\n            strncpy(mgr->files[i].path, path, MAX_PATH - 1);\n            mgr->files[i].path[MAX_PATH - 1] = '\\0';\n            mgr->files[i].size = 0;\n            /* rwlock was already init in manager init */\n            return &mgr->files[i];\n        }\n    }\n    return NULL; /* No free slot */\n}\n\nint file_read(file_manager_t *mgr, const char *path, char *data_out, int *size_out) {\n    file_entry_t *entry;\n\n    /* Locate the file under protection of the global files lock */\n    pthread_mutex_lock(&mgr->files_lock);\n    entry = find_file(mgr, path);\n    if (entry == NULL) {\n        pthread_mutex_unlock(&mgr->files_lock);\n        return -1; /* Not found */\n    }\n    /* Keep a reference to the entry; we can release the files lock now */\n    pthread_mutex_unlock(&mgr->files_lock);\n\n    /* Acquire a read lock for the specific file */\n    pthread_rwlock_rdlock(&entry->lock);\n\n    /* Simulate operation time */\n    sleep_ms(mgr->operation_time_ms);\n\n    /* Copy data out */\n    if (entry->size > 0 && data_out != NULL) {\n        int copy_len = entry->size < MAX_DATA ? entry->size : MAX_DATA;\n        memcpy(data_out, entry->data, copy_len);\n        *size_out = copy_len;\n    } else {\n        *size_out = 0;\n    }\n\n    /* Update statistics */\n    pthread_mutex_lock(&mgr->stats_lock);\n    mgr->read_count++;\n    pthread_mutex_unlock(&mgr->stats_lock);\n\n    pthread_rwlock_unlock(&entry->lock);\n    return 0;\n}\n\nint file_write(file_manager_t *mgr, const char *path, const char *data, int size) {\n    file_entry_t *entry;\n\n    /* First, locate existing file or create a new one under files lock */\n    pthread_mutex_lock(&mgr->files_lock);\n    entry = find_file(mgr, path);\n    if (entry == NULL) {\n        entry = create_file(mgr, path);\n        if (entry == NULL) {\n            pthread_mutex_unlock(&mgr->files_lock);\n            return -1; /* No space for new file */\n        }\n    }\n    pthread_mutex_unlock(&mgr->files_lock);\n\n    /* Acquire a write lock for the file */\n    pthread_rwlock_wrlock(&entry->lock);\n\n    /* Simulate operation time */\n    sleep_ms(mgr->operation_time_ms);\n\n    /* Write data (truncate if larger than buffer) */\n    int write_len = size < MAX_DATA ? size : MAX_DATA;\n    memcpy(entry->data, data, write_len);\n    entry->size = write_len;\n\n    /* Update statistics */\n    pthread_mutex_lock(&mgr->stats_lock);\n    mgr->write_count++;\n    pthread_mutex_unlock(&mgr->stats_lock);\n\n    pthread_rwlock_unlock(&entry->lock);\n    return 0;\n}\n\nvoid file_get_stats(file_manager_t *mgr, int *read_count, int *write_count) {\n    pthread_mutex_lock(&mgr->stats_lock);\n    if (read_count) *read_count = mgr->read_count;\n    if (write_count) *write_count = mgr->write_count;\n    pthread_mutex_unlock(&mgr->stats_lock);\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "code_compiled": true,
+    "tests_passed": 5,
+    "tests_total": 5,
+    "output": "Test 1 (Basic functionality): PASS\nTest 2 (Parallel reads different files): PASS (10.5ms vs 40.5ms seq)\nTest 3 (Parallel reads same file): PASS (10.3ms vs 40.5ms seq)\nTest 4 (Writes serialized): PASS (41.2ms for 4 writes)\nTest 5 (Throughput): PASS (7.4x speedup, 5.5ms vs 41.0ms)\nScore: 5/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

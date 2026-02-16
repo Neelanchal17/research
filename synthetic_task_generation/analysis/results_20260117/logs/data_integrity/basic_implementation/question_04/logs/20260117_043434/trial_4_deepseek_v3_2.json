@@ -1,0 +1,47 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T05:05:42.949846",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "data_integrity/basic_implementation/question_04",
+  "input_tokens": 1315,
+  "output_tokens": 3097,
+  "total_tokens": 4412,
+  "prompt_length": 5273,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Simulated kernel structures for test harness */\ntypedef unsigned int u32;\ntypedef unsigned long long u64;\ntypedef long ssize_t;\ntypedef unsigned long spinlock_t;\ntypedef struct { void *data; } radix_tree_root;\ntypedef struct { int dummy; } rwlock_t;\ntypedef struct { int dummy; } workqueue_struct;\nstruct page { unsigned char data[4096]; };\n\ntypedef unsigned long pgoff_t;\n#define PAGE_SIZE 4096\n\n/* Provided by test harness */\nu32 crc32(u32 crc, const void *buf, size_t len);\nvoid spin_lock_init(spinlock_t *lock);\nvoid spin_lock(spinlock_t *lock);\nvoid spin_unlock(spinlock_t *lock);\nvoid write_lock(rwlock_t *lock);\nvoid write_unlock(rwlock_t *lock);\nvoid read_lock(rwlock_t *lock);\nvoid read_unlock(rwlock_t *lock);\nvoid *radix_tree_lookup(radix_tree_root *root, pgoff_t index);\nint radix_tree_insert(radix_tree_root *root, pgoff_t index, void *item);\nvoid *radix_tree_delete(radix_tree_root *root, pgoff_t index);\nvoid *kmap_atomic(struct page *page);\nvoid kunmap_atomic(void *addr);\nvoid *kmalloc(size_t size, int flags);\nvoid kfree(void *ptr);\nvoid get_page(struct page *page);\nvoid put_page(struct page *page);\nunsigned long jiffies;\nvoid pr_err(const char *fmt, ...);\n\n/* Implementation structures */\nstruct protected_page {\n    struct page *page;\n    u32 disk_checksum;\n    u32 memory_checksum;\n    unsigned long verified_jiffies;\n    bool dirty;\n    spinlock_t lock;\n};\n\nstruct protected_page_cache {\n    struct radix_tree_root pages;\n    rwlock_t tree_lock;\n    unsigned long verify_interval_jiffies;\n    struct workqueue_struct *verify_wq;\n    atomic_t corruption_count;\n};\n\nstatic u32 compute_page_checksum(struct page *page)\n{\n    void *addr;\n    u32 cs;\n    \n    addr = kmap_atomic(page);\n    cs = crc32(0, addr, PAGE_SIZE);\n    kunmap_atomic(addr);\n    \n    return cs;\n}\n\nstatic struct protected_page *protected_page_alloc(struct page *page,\n                                                    u32 disk_checksum)\n{\n    struct protected_page *pp;\n    \n    pp = kmalloc(sizeof(*pp), 0);\n    if (!pp)\n        return NULL;\n    \n    pp->page = page;\n    get_page(page);\n    pp->disk_checksum = disk_checksum;\n    spin_lock_init(&pp->lock);\n    pp->verified_jiffies = jiffies;\n    pp->dirty = false;\n    \n    pp->memory_checksum = compute_page_checksum(page);\n    \n    return pp;\n}\n\nstatic int protected_page_verify(struct protected_page *pp)\n{\n    u32 current_cs;\n    int ret = 0;\n    \n    spin_lock(&pp->lock);\n    \n    current_cs = compute_page_checksum(pp->page);\n    if (current_cs != pp->memory_checksum && !pp->dirty) {\n        ret = -EBADMSG;\n    }\n    pp->verified_jiffies = jiffies;\n    \n    spin_unlock(&pp->lock);\n    return ret;\n}\n\nstatic void protected_page_modify(struct protected_page *pp,\n                                   size_t offset, const void *data, size_t len)\n{\n    void *addr;\n    \n    if (offset + len > PAGE_SIZE) {\n        return;\n    }\n    \n    spin_lock(&pp->lock);\n    \n    addr = kmap_atomic(pp->page);\n    memcpy(addr + offset, data, len);\n    kunmap_atomic(addr);\n    \n    pp->memory_checksum = compute_page_checksum(pp->page);\n    pp->dirty = true;\n    pp->verified_jiffies = jiffies;\n    \n    spin_unlock(&pp->lock);\n}\n\nstatic int protected_page_prepare_write(struct protected_page *pp,\n                                         u32 *new_disk_cs)\n{\n    u32 current_cs;\n    int ret = 0;\n    \n    spin_lock(&pp->lock);\n    \n    current_cs = compute_page_checksum(pp->page);\n    if (current_cs != pp->memory_checksum && !pp->dirty) {\n        ret = -EBADMSG;\n        goto out;\n    }\n    \n    if (pp->dirty) {\n        *new_disk_cs = current_cs;\n    } else {\n        *new_disk_cs = pp->disk_checksum;\n    }\n    \n    pp->verified_jiffies = jiffies;\n    \nout:\n    spin_unlock(&pp->lock);\n    return ret;\n}\n\n/* Integration functions for page cache */\nstatic struct protected_page *protected_cache_lookup(\n    struct protected_page_cache *cache, pgoff_t index)\n{\n    struct protected_page *pp;\n    \n    read_lock(&cache->tree_lock);\n    pp = radix_tree_lookup(&cache->pages, index);\n    read_unlock(&cache->tree_lock);\n    \n    return pp;\n}\n\nstatic int protected_cache_insert(struct protected_page_cache *cache,\n                                  pgoff_t index, struct page *page,\n                                  u32 disk_checksum)\n{\n    struct protected_page *pp;\n    int ret;\n    \n    pp = protected_page_alloc(page, disk_checksum);\n    if (!pp)\n        return -ENOMEM;\n    \n    write_lock(&cache->tree_lock);\n    ret = radix_tree_insert(&cache->pages, index, pp);\n    write_unlock(&cache->tree_lock);\n    \n    if (ret) {\n        kfree(pp);\n        return ret;\n    }\n    \n    return 0;\n}\n\nstatic struct protected_page *protected_cache_delete(\n    struct protected_page_cache *cache, pgoff_t index)\n{\n    struct protected_page *pp;\n    \n    write_lock(&cache->tree_lock);\n    pp = radix_tree_delete(&cache->pages, index);\n    write_unlock(&cache->tree_lock);\n    \n    return pp;\n}\n\nstatic void protected_page_free(struct protected_page *pp)\n{\n    if (!pp)\n        return;\n    \n    put_page(pp->page);\n    kfree(pp);\n}\n\n/* Error handling wrapper */\nstatic int protected_cache_read(struct protected_page_cache *cache,\n                                pgoff_t index, void *buffer,\n                                size_t offset, size_t len)\n{\n    struct protected_page *pp;\n    void *addr;\n    int ret;\n    \n    pp = protected_cache_lookup(cache, index);\n    if (!pp)\n        return -ENOENT;\n    \n    ret = protected_page_verify(pp);\n    if (ret) {\n        /* Handle corruption: increment count, optionally trigger recovery */\n        atomic_inc(&cache->corruption_count);\n        return ret;\n    }\n    \n    if (offset + len > PAGE_SIZE)\n        return -EINVAL;\n    \n    addr = kmap_atomic(pp->page);\n    memcpy(buffer, addr + offset, len);\n    kunmap_atomic(addr);\n    \n    return 0;\n}\n\nstatic int protected_cache_write(struct protected_page_cache *cache,\n                                 pgoff_t index, const void *data,\n                                 size_t offset, size_t len)\n{\n    struct protected_page *pp;\n    \n    pp = protected_cache_lookup(cache, index);\n    if (!pp)\n        return -ENOENT;\n    \n    protected_page_modify(pp, offset, data, len);\n    return 0;\n}\n\nstatic int protected_cache_flush(struct protected_page_cache *cache,\n                                 pgoff_t index, u32 *new_disk_cs)\n{\n    struct protected_page *pp;\n    int ret;\n    \n    pp = protected_cache_lookup(cache, index);\n    if (!pp)\n        return -ENOENT;\n    \n    ret = protected_page_prepare_write(pp, new_disk_cs);\n    if (ret) {\n        atomic_inc(&cache->corruption_count);\n        return ret;\n    }\n    \n    spin_lock(&pp->lock);\n    pp->disk_checksum = *new_disk_cs;\n    pp->dirty = false;\n    spin_unlock(&pp->lock);\n    \n    return 0;\n}"
+  },
+  "score": 0.75,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.75,
+    "memory_protection_covered": true,
+    "disk_integration_covered": true,
+    "performance_covered": false,
+    "error_handling_covered": true,
+    "memory_keywords_found": [
+      "memory",
+      "buffer",
+      "protect",
+      "checksum",
+      "verify"
+    ],
+    "disk_keywords_found": [
+      "disk",
+      "integrat",
+      "read",
+      "write",
+      "disk_checksum",
+      "prepare"
+    ],
+    "performance_keywords_found": [],
+    "error_keywords_found": [
+      "error",
+      "corrupt",
+      "handle",
+      "recover"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

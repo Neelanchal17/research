@@ -1,0 +1,23 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-13T21:09:35.134438",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "io_devices/performance_optimizations/question_12",
+  "input_tokens": 1022,
+  "output_tokens": 919,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n/* Initialize lock-free queue with a power\u2011of\u2011two size. */\nvoid lfq_init(struct lockfree_queue *q, int n, struct completion_entry *buffer)\n{\n    /* Ensure size is a power of two for mask\u2011based wrap\u2011around. */\n    int size = 1;\n    while (size < n)\n        size <<= 1;\n    q->size = size;\n    q->mask = size - 1;\n    q->buffer = buffer;\n    atomic_init(&q->head, 0);\n    atomic_init(&q->tail, 0);\n    atomic_init(&q->contention_count, 0);\n    atomic_init(&q->push_count, 0);\n    atomic_init(&q->pop_count, 0);\n}\n\n/* Multi\u2011producer push \u2013 uses a compare\u2011and\u2011swap loop on the tail index. */\nbool lfq_push(struct lockfree_queue *q, struct completion_entry *entry)\n{\n    int tail;\n    int head;\n    for (;;) {\n        tail = atomic_load_explicit(&q->tail, memory_order_relaxed);\n        head = atomic_load_explicit(&q->head, memory_order_acquire);\n        if (((tail - head) & q->mask) == q->mask) {\n            /* Queue full \u2013 cannot enqueue. */\n            return false;\n        }\n        int next = (tail + 1) & q->mask;\n        if (atomic_compare_exchange_weak_explicit(&q->tail, &tail, next,\n                                                   memory_order_release,\n                                                   memory_order_relaxed)) {\n            q->buffer[tail] = *entry;\n            atomic_fetch_add_explicit(&q->push_count, 1, memory_order_relaxed);\n            return true;\n        }\n        atomic_fetch_add_explicit(&q->contention_count, 1, memory_order_relaxed);\n    }\n}\n\n/* Single\u2011consumer pop \u2013 reads the head index, returns false if empty. */\nbool lfq_pop(struct lockfree_queue *q, struct completion_entry *e)\n{\n    int head = atomic_load_explicit(&q->head, memory_order_relaxed);\n    int tail = atomic_load_explicit(&q->tail, memory_order_acquire);\n    if (head == tail)\n        return false;               /* empty */\n    *e = q->buffer[head];\n    atomic_store_explicit(&q->head, (head + 1) & q->mask, memory_order_release);\n    atomic_fetch_add_explicit(&q->pop_count, 1, memory_order_relaxed);\n    return true;\n}\n\n/* Batch pop \u2013 repeatedly pop up to n2 entries. */\nint lfq_batch_pop(struct lockfree_queue *q, struct completion_entry *entries, int n2)\n{\n    int count = 0;\n    while (count < n2) {\n        int head = atomic_load_explicit(&q->head, memory_order_relaxed);\n        int tail = atomic_load_explicit(&q->tail, memory_order_acquire);\n        if (head == tail)\n            break;                  /* empty */\n        entries[count] = q->buffer[head];\n        atomic_store_explicit(&q->head,\n                              (head + 1) & q->mask,\n                              memory_order_release);\n        count++;\n    }\n    if (count)\n        atomic_fetch_add_explicit(&q->pop_count, count, memory_order_relaxed);\n    return count;\n}\n\nbool lfq_is_empty(struct lockfree_queue *q)\n{\n    int head = atomic_load_explicit(&q->head, memory_order_relaxed);\n    int tail = atomic_load_explicit(&q->tail, memory_order_acquire);\n    return head == tail;\n}\n\nuint64_t lfq_get_contention_count(struct lockfree_queue *q)\n{\n    return atomic_load_explicit(&q->contention_count, memory_order_relaxed);\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1 (FIFO order): PASS\nTest 2 (full queue, pushed=15, popped=15): PASS\nTest 3 (batch pop 30): PASS\nTest 4 (is_empty): PASS\nTest 5 (contention tracking, count=0): PASS\nScore: 5/5\n"
+  },
+  "error": null,
+  "prompt_length": 3743,
+  "total_tokens": 1941
+}

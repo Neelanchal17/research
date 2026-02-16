@@ -1,0 +1,23 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-15T22:45:21.605600",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "crash_consistency/basic_implementation/question_12",
+  "input_tokens": 871,
+  "output_tokens": 1819,
+  "total_tokens": 2690,
+  "prompt_length": 3413,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n#include <stddef.h>\n#include \"<stdio.h>\" // dummy include to avoid warnings in some compilers\n\nbool crash_injector_get_persisted(CrashInjector *ci, int block_id, uint8_t *out)\n{\n    if (!ci || !ci->storage || block_id < 0 || block_id >= MAX_BLOCKS || !out)\n        return false;\n\n    if (ci->storage->valid[block_id]) {\n        memcpy(out, ci->storage->blocks[block_id], BLOCK_SIZE);\n        return true;\n    }\n    return false;\n}\n\nbool crash_injector_has_crashed(CrashInjector *ci)\n{\n    if (!ci)\n        return false;\n    return ci->crashed;\n}\n\nvoid crash_injector_init(CrashInjector *ci, MockStorage *storage)\n{\n    if (!ci)\n        return;\n\n    ci->storage = storage;\n    ci->crash_op = OP_READ;          // default: no crash\n    ci->crash_count = -1;            // disabled\n    ci->crashed = false;\n\n    for (int i = 0; i < 3; ++i)\n        ci->op_counters[i] = 0;\n\n    for (int i = 0; i < MAX_BLOCKS; ++i) {\n        ci->has_pending[i] = false;\n        memset(ci->pending[i], 0, BLOCK_SIZE);\n    }\n}\n\nvoid crash_injector_reset(CrashInjector *ci)\n{\n    if (!ci)\n        return;\n\n    ci->crash_op = OP_READ;\n    ci->crash_count = -1;\n    ci->crashed = false;\n\n    for (int i = 0; i < 3; ++i)\n        ci->op_counters[i] = 0;\n\n    for (int i = 0; i < MAX_BLOCKS; ++i) {\n        ci->has_pending[i] = false;\n        memset(ci->pending[i], 0, BLOCK_SIZE);\n    }\n}\n\nvoid crash_injector_set_crash_point(CrashInjector *ci, OpType op, int count)\n{\n    if (!ci)\n        return;\n    ci->crash_op = op;\n    ci->crash_count = count;\n    ci->crashed = false;\n    // reset counters so that the next occurrence of the op triggers the crash\n    for (int i = 0; i < 3; ++i)\n        ci->op_counters[i] = 0;\n}\n\nstatic bool _check_and_trigger_crash(CrashInjector *ci, OpType op)\n{\n    if (!ci)\n        return false;\n    ci->op_counters[op]++;\n    if (ci->crash_op == op && ci->crash_count == ci->op_counters[op]) {\n        ci->crashed = true;\n        // Discard any pending writes \u2013 they never reach stable storage\n        for (int i = 0; i < MAX_BLOCKS; ++i)\n            ci->has_pending[i] = false;\n        return true; // crash occurred\n    }\n    return false; // no crash this time\n}\n\nbool crash_injector_sync(CrashInjector *ci)\n{\n    if (!ci)\n        return false;\n\n    if (_check_and_trigger_crash(ci, OP_SYNC))\n        return false; // crash during sync, nothing is persisted\n\n    // Flush pending writes to the mock storage\n    for (int i = 0; i < MAX_BLOCKS; ++i) {\n        if (ci->has_pending[i]) {\n            memcpy(ci->storage->blocks[i], ci->pending[i], BLOCK_SIZE);\n            ci->storage->valid[i] = true;\n            ci->has_pending[i] = false;\n        }\n    }\n    return true;\n}\n\nbool crash_injector_write(CrashInjector *ci, int block_id, const uint8_t *data)\n{\n    if (!ci || !data || block_id < 0 || block_id >= MAX_BLOCKS)\n        return false;\n\n    if (_check_and_trigger_crash(ci, OP_WRITE))\n        return false; // crash occurred, write is lost\n\n    // Store the write in the pending buffer (simulating write cache)\n    memcpy(ci->pending[block_id], data, BLOCK_SIZE);\n    ci->has_pending[block_id] = true;\n    return true;\n}\n"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0,
+    "compiled": false,
+    "error": "/tmp/tmpwtv2mr0z/solution.c:33:10: fatal error: <stdio.h>: No such file or directory\n   33 | #include \"<stdio.h>\" // dummy include to avoid warnings in some compilers\n      |          ^~~~~~~~~~~\ncompilation terminated.\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

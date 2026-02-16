@@ -1,0 +1,141 @@
+# Debugging Question 1: Cylinder Group Selection Issue
+
+## Background
+The ext2/ext4 directory allocation policy (Orlov allocator) aims to spread directories across block groups while keeping each directory's files together. When selecting a block group for a new directory, ext2 looks for groups with optimal characteristics for balanced distribution. This balances directory distribution and ensures sufficient space for files that will be created within each directory.
+
+## Linux Source Files to Reference
+- `fs/ext2/ialloc.c` - find_group_orlov(), block group selection
+- `fs/ext2/ext2.h` - struct ext2_group_desc, EXT2_DESC_PER_BLOCK
+- `fs/ext4/ialloc.c` - ext4_find_group_orlov()
+- `include/linux/ext2_fs.h` - Block group descriptor structures
+
+## Context
+New directories are always created in cylinder group 0 regardless of available space distribution. The first cylinder group fills up while others remain empty.
+
+
+## Buggy Code
+
+The following code contains a bug:
+
+```c
+ 1  #include <stdio.h>
+ 2  #include <stdint.h>
+ 3
+ 4  #define NUM_CG 8
+ 5
+ 6  struct ffs {
+ 7      int num_cylinder_groups;
+ 8      int *cg_free_inodes;
+ 9      int *cg_free_blocks;
+10      int *cg_num_directories;
+11  };
+12
+13  int select_cylinder_group_for_directory(struct ffs *fs, int parent_cg) {
+14      int best_cg = -1;
+15      int best_score = -1;
+16
+17      for (int cg = 0; cg < fs->num_cylinder_groups; cg++) {
+18          int free_inodes = fs->cg_free_inodes[cg];
+19          int free_blocks = fs->cg_free_blocks[cg];
+20          int num_dirs = fs->cg_num_directories[cg];
+21
+22          int score = free_inodes + free_blocks;
+23
+24          if (score > best_score) {
+25              best_score = score;
+26              best_cg = cg;
+27          }
+28      }
+29      return best_cg;
+30  }
+```
+
+## Bug Identification Question
+
+A file system administrator notices that all new directories are being created in block group 0, even though other block groups have fewer directories and similar free space. What causes this uneven directory distribution?
+
+A) The loop incorrectly starts from block group 0 instead of a random group
+B) The scoring function ignores directory count, failing to spread directories across groups
+C) The parent_bg parameter is not being used to influence group selection
+D) The free_inodes and free_blocks values are not weighted equally
+
+1. Identify the correct answer (A, B, C, or D)
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Cylinder group bitmap not checked at line 17
+B) Directory count not considered in selection at lines 22-27 - score calculation ignores number of existing directories
+C) Free inode count overflow at line 18
+D) Parent directory location ignored at line 13
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+## Required API
+
+The following types and structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined types and structs (DO NOT REDEFINE):**
+
+```c
+/* Standard includes already provided */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+/* Kernel-style type aliases */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+/* Constants */
+#define NUM_CG 8
+#define BLOCKS_PER_CG 256
+#define INODES_PER_CG 64
+
+/* Structs */
+struct cylinder_group {
+    int cg_num;
+    int free_blocks;
+    int free_inodes;
+    int num_directories;
+};
+
+struct ffs {
+    struct cylinder_group cg[NUM_CG];
+    int num_cylinder_groups;
+    int *cg_free_inodes;
+    int *cg_free_blocks;
+    int *cg_num_directories;
+};
+
+/**
+ * Select the best cylinder group for a new directory using Orlov-like spreading.
+ * @param fs Pointer to the FFS structure containing cylinder group info. Must not be NULL.
+ * @param parent_cg Cylinder group of the parent directory. Range: 0 to NUM_CG-1.
+ * @return Selected CG number (0 to NUM_CG-1) for directory allocation, -1 if no suitable CG found.
+ */
+int select_cylinder_group_for_directory(struct ffs *fs, int parent_cg);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

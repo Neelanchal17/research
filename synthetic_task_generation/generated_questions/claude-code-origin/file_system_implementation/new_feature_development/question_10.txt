@@ -1,0 +1,176 @@
+# New Feature Development Question 10: File Versioning
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Medium
+**Topics:** File System Implementation, Versioning, History
+**Language:** C
+
+**Task:**
+Add file versioning support that maintains a history of file modifications
+and allows accessing previous versions.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_VERSIONS 10
+#define MAX_FILES 64
+#define DATA_SIZE 256
+
+struct file_version {
+    uint8_t data[DATA_SIZE];
+    uint32_t size;
+    uint32_t timestamp;
+    bool valid;
+};
+
+struct versioned_file {
+    struct file_version versions[MAX_VERSIONS];
+    int version_count;
+    int current_version;
+};
+
+void version_init(struct versioned_file *vf);
+int version_save(struct versioned_file *vf, const void *data, uint32_t size, uint32_t timestamp);
+int version_restore(struct versioned_file *vf, int version, void *data, uint32_t max_size);
+int version_count(struct versioned_file *vf);
+int version_get_current(struct versioned_file *vf);
+int version_delete(struct versioned_file *vf, int version);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_VERSIONS 5
+#define MAX_FILES 16
+#define DATA_SIZE 64
+
+struct file_version {
+    uint8_t data[DATA_SIZE];
+    uint32_t size;
+    uint32_t timestamp;
+    bool valid;
+};
+
+struct versioned_file {
+    struct file_version versions[MAX_VERSIONS];
+    int version_count;
+    int current_version;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct versioned_file vf;
+    uint8_t buf[DATA_SIZE];
+    int passed = 0;
+
+    version_init(&vf);
+
+    /* Test 1: Save first version */
+    version_save(&vf, "Version 1", 9, 1000);
+    if (version_count(&vf) == 1 && version_get_current(&vf) == 0) {
+        printf("Test 1 (first version): PASS\n"); passed++;
+    } else { printf("Test 1 (first version): FAIL\n"); }
+
+    /* Test 2: Save multiple versions */
+    version_save(&vf, "Version 2", 9, 2000);
+    version_save(&vf, "Version 3", 9, 3000);
+    if (version_count(&vf) == 3) {
+        printf("Test 2 (multi version): PASS\n"); passed++;
+    } else { printf("Test 2 (multi version): FAIL\n"); }
+
+    /* Test 3: Restore old version */
+    int len = version_restore(&vf, 0, buf, sizeof(buf));
+    if (len == 9 && memcmp(buf, "Version 1", 9) == 0) {
+        printf("Test 3 (restore): PASS\n"); passed++;
+    } else { printf("Test 3 (restore): FAIL\n"); }
+
+    /* Test 4: Current version is latest */
+    len = version_restore(&vf, version_get_current(&vf), buf, sizeof(buf));
+    if (memcmp(buf, "Version 3", 9) == 0) {
+        printf("Test 4 (current): PASS\n"); passed++;
+    } else { printf("Test 4 (current): FAIL\n"); }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void version_init(struct versioned_file *vf) {
+    memset(vf, 0, sizeof(struct versioned_file));
+    vf->version_count = 0;
+    vf->current_version = -1;
+}
+
+int version_save(struct versioned_file *vf, const void *data, uint32_t size, uint32_t timestamp) {
+    if (size > DATA_SIZE) return -1;
+
+    int slot;
+    if (vf->version_count < MAX_VERSIONS) {
+        slot = vf->version_count++;
+    } else {
+        /* Remove oldest version */
+        for (int i = 0; i < MAX_VERSIONS - 1; i++) {
+            vf->versions[i] = vf->versions[i + 1];
+        }
+        slot = MAX_VERSIONS - 1;
+    }
+
+    memcpy(vf->versions[slot].data, data, size);
+    vf->versions[slot].size = size;
+    vf->versions[slot].timestamp = timestamp;
+    vf->versions[slot].valid = true;
+    vf->current_version = slot;
+
+    return slot;
+}
+
+int version_restore(struct versioned_file *vf, int version, void *data, uint32_t max_size) {
+    if (version < 0 || version >= vf->version_count) return -1;
+    if (!vf->versions[version].valid) return -1;
+
+    uint32_t size = vf->versions[version].size;
+    if (size > max_size) size = max_size;
+
+    memcpy(data, vf->versions[version].data, size);
+    return vf->versions[version].size;
+}
+
+int version_count(struct versioned_file *vf) {
+    return vf->version_count;
+}
+
+int version_get_current(struct versioned_file *vf) {
+    return vf->current_version;
+}
+
+int version_delete(struct versioned_file *vf, int version) {
+    if (version < 0 || version >= vf->version_count) return -1;
+
+    vf->versions[version].valid = false;
+
+    /* Compact if at end */
+    while (vf->version_count > 0 &&
+           !vf->versions[vf->version_count - 1].valid) {
+        vf->version_count--;
+    }
+
+    if (version == vf->current_version) {
+        vf->current_version = vf->version_count - 1;
+    }
+
+    return 0;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 4 points

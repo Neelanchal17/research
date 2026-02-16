@@ -1,0 +1,195 @@
+# Optimize NFS Attribute Cache Lookup
+
+## Background
+In NFS (Network File System), clients frequently need to check file attributes (size, modification time, permissions, etc.) before performing operations. A naive implementation makes a GETATTR RPC call to the server for every attribute check, which creates significant network overhead.
+
+The key insight from NFSv3 and later protocols is that file attributes can be cached on the client side with a timeout-based invalidation strategy. When attributes are accessed repeatedly within a short time window, the cached values can be returned without contacting the server.
+
+## Problem
+The baseline implementation makes a network call for EVERY attribute access, even when the same file's attributes were just fetched milliseconds ago. This is extremely inefficient for workloads that check file attributes repeatedly.
+
+## Task
+Optimize the attribute lookup by implementing an attribute cache with timeout-based invalidation. Your implementation must:
+
+1. Cache file attributes with a configurable timeout (default 3 seconds)
+2. Return cached attributes if they haven't expired
+3. Only contact the server when cache misses or cache entries expire
+4. Provide an `nfs_invalidate()` function to force cache refresh
+5. Maintain correct behavior (eventual consistency with server)
+
+## Required Implementation
+
+Implement the following functions for an NFS attribute cache manager:
+
+```c
+/**
+ * Initialize the NFS attribute manager with server latency and cache timeout.
+ * @param mgr Pointer to the NFS attribute manager structure to initialize; must not be NULL
+ * @param server_latency_ms Server latency in milliseconds for GETATTR calls
+ * @param cache_timeout_sec Cache entry timeout in seconds before requiring refresh
+ */
+void nfs_manager_init(nfs_attr_manager_t *mgr, double server_latency_ms, double cache_timeout_sec);
+
+/**
+ * Create a file on the server with given attributes and cache them.
+ * @param mgr Pointer to the initialized NFS attribute manager
+ * @param path File path to create
+ * @param size Initial file size in bytes
+ * @param mode File permissions (e.g., 0644)
+ * @param uid User ID of the file owner
+ * @param gid Group ID of the file
+ */
+void nfs_create_file(nfs_attr_manager_t *mgr, const char *path, uint64_t size,
+                     int mode, int uid, int gid);
+
+/**
+ * Get file attributes, using cache when valid to reduce server calls.
+ * @param mgr Pointer to the initialized NFS attribute manager
+ * @param path File path to query
+ * @param attrs_out Output parameter that receives the file attributes; must not be NULL
+ * @return 0 on success with attrs_out filled, -1 if file not found
+ */
+int nfs_get_attributes(nfs_attr_manager_t *mgr, const char *path, file_attributes_t *attrs_out);
+
+/**
+ * Get file size.
+ * @param mgr Pointer to the initialized NFS attribute manager
+ * @param path File path to query
+ * @param size_out Output parameter that receives the file size; must not be NULL
+ * @return 0 on success with size_out set, -1 if file not found
+ */
+int nfs_get_size(nfs_attr_manager_t *mgr, const char *path, uint64_t *size_out);
+
+/**
+ * Get file modification time.
+ * @param mgr Pointer to the initialized NFS attribute manager
+ * @param path File path to query
+ * @param mtime_out Output parameter that receives the modification time; must not be NULL
+ * @return 0 on success with mtime_out set, -1 if file not found
+ */
+int nfs_get_mtime(nfs_attr_manager_t *mgr, const char *path, double *mtime_out);
+
+/**
+ * Invalidate cached attributes for a path, forcing next access to contact server.
+ * @param mgr Pointer to the initialized NFS attribute manager
+ * @param path File path whose cache entry should be invalidated
+ */
+void nfs_invalidate(nfs_attr_manager_t *mgr, const char *path);
+
+/**
+ * Get the total number of GETATTR RPC calls made to the server.
+ * @param mgr Pointer to the initialized NFS attribute manager
+ * @return Total count of GETATTR RPC calls
+ */
+int nfs_get_getattr_count(nfs_attr_manager_t *mgr);
+```
+
+## Requirements
+- Reduce GETATTR calls by at least 80% for repeated attribute access within the timeout window
+- The `nfs_get_attributes()` function must return correct attributes (eventually consistent)
+- Cache entries must expire after the timeout period
+- The `nfs_invalidate()` function must force the next access to contact the server
+
+## Scoring
+
+Total 5 points, Pass threshold 3/5 (60%)
+
+- Test 1: Basic functionality - create file and get attributes
+- Test 2: Cache reduces GETATTR calls (10 accesses should result in <= 2 server calls)
+- Test 3: Cache expiration works correctly
+- Test 4: Invalidation forces server refresh
+- Test 5: Performance improvement (80% reduction in calls)
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+#include <unistd.h>
+
+#define MAX_FILES 256
+#define MAX_PATH_LEN 256
+
+/* File attributes structure */
+typedef struct {
+    uint64_t size;
+    double mtime;      /* modification time */
+    double atime;      /* access time */
+    int mode;          /* permissions */
+    int uid;
+    int gid;
+} file_attributes_t;
+
+/* Cache entry structure */
+typedef struct {
+    char path[MAX_PATH_LEN];
+    file_attributes_t attrs;
+    double expires_at;
+    bool in_use;
+} cache_entry_t;
+
+/* Server file entry (server-side storage) */
+typedef struct {
+    char path[MAX_PATH_LEN];
+    file_attributes_t attrs;
+    bool in_use;
+} server_file_t;
+
+/* NFS Attribute Manager structure */
+typedef struct {
+    double server_latency_ms;
+    double cache_timeout_sec;
+    int getattr_count;
+    server_file_t server_files[MAX_FILES];    /* Server storage */
+    cache_entry_t cache[MAX_FILES];           /* Client-side cache */
+} nfs_attr_manager_t;
+
+/* Helper function to get current time as double */
+static inline double get_current_time(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+/* Helper function to apply network latency */
+static inline void apply_latency(double ms) {
+    usleep((useconds_t)(ms * 1000));
+}
+
+/**
+ * Provided API: Server GETATTR RPC - fetches attributes from server storage.
+ * This function incurs network latency and increments the getattr_count.
+ * @param mgr Pointer to the NFS attribute manager
+ * @param path File path to look up on the server
+ * @param attrs_out Output parameter for the file attributes
+ * @return 0 on success, -1 if file not found on server
+ */
+static int server_getattr(nfs_attr_manager_t *mgr, const char *path, file_attributes_t *attrs_out);
+
+/**
+ * Provided API: Server SETATTR RPC - stores attributes on server storage.
+ * This function incurs network latency and creates/updates the file on the server.
+ * @param mgr Pointer to the NFS attribute manager
+ * @param path File path to store on the server
+ * @param attrs Pointer to the attributes to store
+ */
+static void server_setattr(nfs_attr_manager_t *mgr, const char *path, const file_attributes_t *attrs);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

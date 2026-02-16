@@ -1,0 +1,37 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-16T04:25:15.855111",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "data_integrity/performance_optimizations/question_12",
+  "input_tokens": 1310,
+  "output_tokens": 2418,
+  "total_tokens": 3728,
+  "prompt_length": 5194,
+  "llm_response": {
+    "code": "/*\n * integrated_scrub_init - Initialize integrated scrubber\n * @is: scrubber structure\n * @fs_info: btrfs filesystem info\n */\nstatic void integrated_scrub_init(struct integrated_scrubber *is,\n                                   struct btrfs_fs_info *fs_info)\n{\n    if (!is) return;\n    \n    is->fs_info = fs_info;\n    is->verified_extents = RB_ROOT;\n    is->lock = (rwlock_t)RWLOCK_INITIALIZER;\n    is->scrub_interval_jiffies = SCRUB_INTERVAL_SECS * HZ;\n}\n\n/*\n * record_read_verification - Record that extent was verified via read\n * @is: scrubber structure\n * @start: extent start offset\n * @len: extent length\n *\n * Normal read verification counts toward scrub coverage\n */\nstatic void record_read_verification(struct integrated_scrubber *is,\n                                      u64 start, u64 len)\n{\n    struct verified_extent *ve, *existing;\n    struct rb_node **link, *parent = NULL;\n    \n    if (!is) return;\n    \n    write_lock(&is->lock);\n    \n    /* Find insertion point in rbtree */\n    link = &is->verified_extents.rb_node;\n    while (*link) {\n        parent = *link;\n        existing = rb_entry(parent, struct verified_extent, node);\n        \n        if (start < existing->start)\n            link = &parent->rb_left;\n        else if (start > existing->start)\n            link = &parent->rb_right;\n        else {\n            /* Update existing entry with new verification time */\n            existing->verified_jiffies = jiffies;\n            /* Update length if different (rare) */\n            if (existing->len != len)\n                existing->len = len;\n            write_unlock(&is->lock);\n            return;\n        }\n    }\n    \n    /* Create and insert new entry */\n    ve = kmalloc(sizeof(*ve), GFP_ATOMIC);\n    if (!ve) {\n        write_unlock(&is->lock);\n        return;\n    }\n    \n    ve->start = start;\n    ve->len = len;\n    ve->verified_jiffies = jiffies;\n    \n    rb_link_node(&ve->node, parent, link);\n    rb_insert_color(&ve->node, &is->verified_extents);\n    \n    write_unlock(&is->lock);\n}\n\n/*\n * needs_scrub - Check if extent needs background scrubbing\n * @is: scrubber structure\n * @start: extent start offset\n *\n * Returns true if extent hasn't been verified recently\n */\nstatic bool needs_scrub(struct integrated_scrubber *is, u64 start)\n{\n    struct verified_extent *ve;\n    struct rb_node *node;\n    bool needs = true;\n    \n    if (!is) return true;\n    \n    read_lock(&is->lock);\n    \n    node = is->verified_extents.rb_node;\n    while (node) {\n        ve = rb_entry(node, struct verified_extent, node);\n        \n        if (start < ve->start) {\n            node = node->rb_left;\n        } else if (start > ve->start) {\n            node = node->rb_right;\n        } else {\n            /* Found extent - check if verification is still valid */\n            if (time_before(jiffies, ve->verified_jiffies + is->scrub_interval_jiffies)) {\n                needs = false;\n            }\n            break;\n        }\n    }\n    \n    read_unlock(&is->lock);\n    return needs;\n}\n\n/*\n * remove_old_entries - Clean up entries older than scrub interval\n * @is: scrubber structure\n *\n * Called periodically to prevent tree from growing indefinitely\n */\nstatic void remove_old_entries(struct integrated_scrubber *is)\n{\n    struct rb_node *node, *next;\n    struct verified_extent *ve;\n    unsigned long cutoff;\n    \n    if (!is) return;\n    \n    cutoff = jiffies - is->scrub_interval_jiffies;\n    \n    write_lock(&is->lock);\n    \n    node = rb_first(&is->verified_extents);\n    while (node) {\n        next = rb_next(node);\n        ve = rb_entry(node, struct verified_extent, node);\n        \n        if (time_after(cutoff, ve->verified_jiffies)) {\n            rb_erase(node, &is->verified_extents);\n            kfree(ve);\n        }\n        \n        node = next;\n    }\n    \n    write_unlock(&is->lock);\n}"
+  },
+  "score": 0.85,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.85,
+    "integration_covered": true,
+    "tracking_covered": true,
+    "savings_covered": false,
+    "integration_keywords_found": [
+      "integrat",
+      "read"
+    ],
+    "tracking_keywords_found": [
+      "time",
+      "interval",
+      "record",
+      "update"
+    ],
+    "savings_keywords_found": [
+      "recent"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

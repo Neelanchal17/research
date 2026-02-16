@@ -1,0 +1,36 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-16T04:19:56.651184",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "data_integrity/performance_optimizations/question_03",
+  "input_tokens": 944,
+  "output_tokens": 4726,
+  "total_tokens": 5670,
+  "prompt_length": 3644,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n\n#define CACHE_BITS 14\n#define HASH_TABLE_SIZE (1 << CACHE_BITS)\n\ntypedef uint64_t sector_t;\ntypedef uint32_t u32;\n\nstruct hlist_node {\n    struct hlist_node *next, **pprev;\n};\n\nstruct rcu_head {\n    struct rcu_head *next;\n    void (*func)(struct rcu_head *head);\n};\n\nstruct checksum_cache_entry {\n    struct hlist_node node;\n    struct rcu_head rcu;\n    sector_t sector;\n    u32 checksum;\n    unsigned long verified_jiffies;\n};\n\nstruct checksum_cache {\n    struct hlist_head *table;\n    spinlock_t lock;\n    atomic_t entries;\n    int max_entries;\n    unsigned long ttl_jiffies;\n};\n\ntypedef struct {\n    int counter;\n} atomic_t;\n\ntypedef struct {\n    int lock;\n} spinlock_t;\n\nstruct hlist_head {\n    struct hlist_node *first;\n};\n\nstatic unsigned long jiffies = 0;\n\n#define container_of(ptr, type, member) ((type *)((char *)(ptr) - offsetof(type, member)))\n\nstatic void spin_lock(spinlock_t *lock) { (void)lock; }\nstatic void spin_unlock(spinlock_t *lock) { (void)lock; }\n\nstatic int atomic_read(const atomic_t *v) { return v->counter; }\nstatic void atomic_inc(atomic_t *v) { v->counter++; }\nstatic void atomic_dec(atomic_t *v) { v->counter--; }\n\nstatic void call_rcu(struct rcu_head *head, void (*func)(struct rcu_head *head)) {\n    head->func = func;\n    func(head);\n}\n\nstatic u32 hash_64(sector_t val, unsigned int bits) {\n    return (u32)(val * 0x9e3779b9) >> (32 - bits);\n}\n\n#define hlist_for_each_entry_rcu(pos, head, member) \\\n    for (pos = container_of((head)->first, typeof(*pos), member); \\\n         &pos->member != NULL; \\\n         pos = container_of(pos->member.next, typeof(*pos), member))\n\nstatic void hlist_del_rcu(struct hlist_node *n) {\n    struct hlist_node *next = n->next;\n    struct hlist_node **pprev = n->pprev;\n    *pprev = next;\n    if (next) next->pprev = pprev;\n    n->next = NULL;\n    n->pprev = NULL;\n}\n\nstatic void hlist_add_head_rcu(struct hlist_node *n, struct hlist_head *h) {\n    struct hlist_node *first = h->first;\n    n->next = first;\n    n->pprev = &h->first;\n    if (first) first->pprev = &n->next;\n    h->first = n;\n}\n\nstatic void cache_entry_free_rcu(struct rcu_head *rcu) {\n    struct checksum_cache_entry *entry = container_of(rcu, struct checksum_cache_entry, rcu);\n    free(entry);\n}\n\nstatic struct checksum_cache_entry *cache_lookup(struct checksum_cache *cache, sector_t sector) {\n    struct checksum_cache_entry *entry;\n    u32 hash = hash_64(sector, CACHE_BITS);\n    struct hlist_head *head = &cache->table[hash];\n\n    hlist_for_each_entry_rcu(entry, head, node) {\n        if (entry->sector == sector) {\n            if (jiffies - entry->verified_jiffies < cache->ttl_jiffies) {\n                return entry;\n            }\n            break;\n        }\n    }\n    return NULL;\n}\n\nstatic void cache_invalidate(struct checksum_cache *cache, sector_t sector) {\n    struct checksum_cache_entry *entry;\n    u32 hash = hash_64(sector, CACHE_BITS);\n    struct hlist_head *head = &cache->table[hash];\n\n    spin_lock(&cache->lock);\n    hlist_for_each_entry_rcu(entry, head, node) {\n        if (entry->sector == sector) {\n            hlist_del_rcu(&entry->node);\n            call_rcu(&entry->rcu, cache_entry_free_rcu);\n            atomic_dec(&cache->entries);\n            break;\n        }\n    }\n    spin_unlock(&cache->lock);\n}\n\nstatic void cache_insert(struct checksum_cache *cache, sector_t sector, u32 checksum) {\n    struct checksum_cache_entry *entry;\n    u32 hash = hash_64(sector, CACHE_BITS);\n    struct hlist_head *head = &cache->table[hash];\n\n    spin_lock(&cache->lock);\n    \n    hlist_for_each_entry_rcu(entry, head, node) {\n        if (entry->sector == sector) {\n            entry->checksum = checksum;\n            entry->verified_jiffies = jiffies;\n            spin_unlock(&cache->lock);\n            return;\n        }\n    }\n    \n    if (atomic_read(&cache->entries) >= cache->max_entries) {\n        spin_unlock(&cache->lock);\n        return;\n    }\n    \n    entry = malloc(sizeof(struct checksum_cache_entry));\n    if (!entry) {\n        spin_unlock(&cache->lock);\n        return;\n    }\n    \n    entry->sector = sector;\n    entry->checksum = checksum;\n    entry->verified_jiffies = jiffies;\n    \n    hlist_add_head_rcu(&entry->node, head);\n    atomic_inc(&cache->entries);\n    spin_unlock(&cache->lock);\n}\n\nstatic void cache_evict(struct checksum_cache *cache) {\n    static unsigned int evict_bucket = 0;\n    struct checksum_cache_entry *entry, *tmp;\n    int evicted = 0;\n    \n    spin_lock(&cache->lock);\n    for (int i = 0; i < HASH_TABLE_SIZE && evicted < 10; i++) {\n        unsigned int bucket = (evict_bucket + i) % HASH_TABLE_SIZE;\n        struct hlist_head *head = &cache->table[bucket];\n        \n        hlist_for_each_entry_rcu(entry, head, node) {\n            if (jiffies - entry->verified_jiffies >= cache->ttl_jiffies) {\n                tmp = entry;\n                hlist_del_rcu(&tmp->node);\n                call_rcu(&tmp->rcu, cache_entry_free_rcu);\n                atomic_dec(&cache->entries);\n                evicted++;\n                if (evicted >= 10) break;\n            }\n        }\n        if (evicted >= 10) break;\n    }\n    evict_bucket = (evict_bucket + 1) % HASH_TABLE_SIZE;\n    spin_unlock(&cache->lock);\n}"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "cache_design_covered": true,
+    "invalidation_covered": true,
+    "performance_covered": false,
+    "cache_keywords_found": [
+      "cache",
+      "ttl",
+      "max_entries",
+      "lookup",
+      "hash"
+    ],
+    "invalidation_keywords_found": [
+      "invalidat",
+      "evict"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

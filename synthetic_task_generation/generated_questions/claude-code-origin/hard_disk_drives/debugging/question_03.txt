@@ -1,0 +1,152 @@
+# Debugging Question 3: SCAN Direction Bug
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** Hard Disk Drive, SCAN Algorithm
+**Language:** C
+
+**Context:**
+This SCAN scheduler reverses direction without going to disk edge (implements LOOK instead of SCAN).
+
+**Buggy Code:**
+```c
+  1  #include <stdlib.h>
+  2  #define MAX_REQ 256
+  3
+  4  typedef struct {
+  5      int pending[MAX_REQ];
+  6      int count;
+  7      int head;
+  8      int max_track;
+  9      int direction;  /* 1=up, -1=down */
+ 10  } scan_scheduler_t;
+ 11
+ 12  int get_next(scan_scheduler_t *s) {
+ 13      if (s->count == 0) return -1;
+ 14      int best = -1, best_idx = -1;
+ 15      if (s->direction == 1) {
+ 16          for (int i = 0; i < s->count; i++) {
+ 17              if (s->pending[i] >= s->head) {
+ 18                  if (best == -1 || s->pending[i] < best) {
+ 19                      best = s->pending[i]; best_idx = i;
+ 20                  }
+ 21              }
+ 22          }
+ 23          if (best == -1) {
+ 24              s->direction = -1;  /* BUG: should go to max_track first */
+ 25              return get_next(s);
+ 26          }
+ 27      } else {
+ 28          for (int i = 0; i < s->count; i++) {
+ 29              if (s->pending[i] <= s->head) {
+ 30                  if (best == -1 || s->pending[i] > best) {
+ 31                      best = s->pending[i]; best_idx = i;
+ 32                  }
+ 33              }
+ 34          }
+ 35          if (best == -1) {
+ 36              s->direction = 1;  /* BUG: should go to 0 first */
+ 37              return get_next(s);
+ 38          }
+ 39      }
+ 40      s->head = best;
+ 41      for (int i = best_idx; i < s->count - 1; i++)
+ 42          s->pending[i] = s->pending[i + 1];
+ 43      s->count--;
+ 44      return best;
+ 45  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 24 and 36 (should visit disk edge before reversing)
+
+**Question 2:** Provide the corrected code.
+
+**Expected Fix:**
+```c
+int get_next(scan_scheduler_t *s) {
+    if (s->count == 0) return -1;
+    int best = -1, best_idx = -1;
+    if (s->direction == 1) {
+        for (int i = 0; i < s->count; i++) {
+            if (s->pending[i] >= s->head) {
+                if (best == -1 || s->pending[i] < best) {
+                    best = s->pending[i]; best_idx = i;
+                }
+            }
+        }
+        if (best == -1) {
+            s->head = s->max_track;
+            s->direction = -1;
+            return get_next(s);
+        }
+    } else {
+        for (int i = 0; i < s->count; i++) {
+            if (s->pending[i] <= s->head) {
+                if (best == -1 || s->pending[i] > best) {
+                    best = s->pending[i]; best_idx = i;
+                }
+            }
+        }
+        if (best == -1) {
+            s->head = 0;
+            s->direction = 1;
+            return get_next(s);
+        }
+    }
+    s->head = best;
+    for (int i = best_idx; i < s->count - 1; i++)
+        s->pending[i] = s->pending[i + 1];
+    s->count--;
+    return best;
+}
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#define MAX_REQ 256
+typedef struct { int pending[MAX_REQ]; int count; int head; int max_track; int direction; } scan_scheduler_t;
+void init(scan_scheduler_t *s, int max) { s->count=0; s->head=0; s->max_track=max; s->direction=1; }
+void add(scan_scheduler_t *s, int t) { if(s->count<MAX_REQ) s->pending[s->count++]=t; }
+__STUDENT_CODE__
+int main() {
+    scan_scheduler_t s; int passed=0;
+    init(&s, 199); s.head=50;
+    add(&s, 25); add(&s, 100); add(&s, 150);
+    int r1 = get_next(&s);
+    if (r1 == 100) { printf("Test 1 PASS
+"); passed++; } else { printf("Test 1 FAIL got %d
+", r1); }
+    int r2 = get_next(&s);
+    if (r2 == 150) { printf("Test 2 PASS
+"); passed++; } else { printf("Test 2 FAIL
+"); }
+    if (s.head >= 150) { printf("Test 3 PASS
+"); passed++; } else { printf("Test 3 FAIL
+"); }
+    int r3 = get_next(&s);
+    if (r3 == 25) { printf("Test 4 PASS
+"); passed++; } else { printf("Test 4 FAIL got %d
+", r3); }
+    printf("Score: %d/4
+", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+    if "24" in line_answer or "36" in line_answer: score += 0.3
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success: score += 0.2; score += 0.5 * (result.passed / result.total)
+    return {"score": score}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

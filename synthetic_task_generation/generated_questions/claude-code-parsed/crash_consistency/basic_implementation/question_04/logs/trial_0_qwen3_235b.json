@@ -1,0 +1,23 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-13T18:42:24.060922",
+  "model": "sglang-qwen3-235b",
+  "question_path": "crash_consistency/basic_implementation/question_04",
+  "input_tokens": 1836,
+  "output_tokens": 995,
+  "llm_response": {
+    "code": "#include <string.h>\n#include <stdbool.h>\n\nvoid recovery_init(RecoveryManager *rm) {\n    rm->record_count = 0;\n    rm->committed_count = 0;\n    rm->aborted_count = 0;\n}\n\nvoid recovery_add_record(RecoveryManager *rm, RecordType type, int txn_id, int block_id, const uint8_t *data, int data_len) {\n    if (rm->record_count >= MAX_LOG_RECORDS) {\n        return;\n    }\n    \n    LogRecord *rec = &rm->records[rm->record_count++];\n    rec->type = type;\n    rec->txn_id = txn_id;\n    rec->block_id = block_id;\n    rec->data_len = data_len;\n    if (data && data_len > 0) {\n        memcpy(rec->data, data, data_len);\n    }\n}\n\nbool recovery_is_committed(RecoveryManager *rm, int txn_id) {\n    for (int i = 0; i < rm->committed_count; i++) {\n        if (rm->committed_txns[i] == txn_id) {\n            return true;\n        }\n    }\n    return false;\n}\n\nbool recovery_is_aborted(RecoveryManager *rm, int txn_id) {\n    for (int i = 0; i < rm->aborted_count; i++) {\n        if (rm->aborted_txns[i] == txn_id) {\n            return true;\n        }\n    }\n    return false;\n}\n\nint recovery_recover(RecoveryManager *rm, ReplayWrite *out_writes, int max_writes) {\n    int write_count = 0;\n\n    // First pass: identify committed transactions\n    for (int i = 0; i < rm->record_count; i++) {\n        LogRecord *rec = &rm->records[i];\n        if (rec->type == REC_COMMIT) {\n            bool already_committed = false;\n            for (int j = 0; j < rm->committed_count; j++) {\n                if (rm->committed_txns[j] == rec->txn_id) {\n                    already_committed = true;\n                    break;\n                }\n            }\n            if (!already_committed) {\n                rm->committed_txns[rm->committed_count++] = rec->txn_id;\n            }\n        } else if (rec->type == REC_ABORT) {\n            bool already_aborted = false;\n            for (int j = 0; j < rm->aborted_count; j++) {\n                if (rm->aborted_txns[j] == rec->txn_id) {\n                    already_aborted = true;\n                    break;\n                }\n            }\n            if (!already_aborted) {\n                rm->aborted_txns[rm->aborted_count++] = rec->txn_id;\n            }\n        }\n    }\n\n    // Second pass: replay writes from committed transactions\n    for (int i = 0; i < rm->record_count; i++) {\n        LogRecord *rec = &rm->records[i];\n        if (rec->type == REC_WRITE && \n            recovery_is_committed(rm, rec->txn_id) &&\n            !recovery_is_aborted(rm, rec->txn_id)) {\n            \n            // Check if we've already replayed this block (last write wins)\n            bool already_replayed = false;\n            for (int j = 0; j < write_count; j++) {\n                if (out_writes[j].block_id == rec->block_id) {\n                    already_replayed = true;\n                    // Update with latest data\n                    if (j < max_writes) {\n                        out_writes[j].data_len = rec->data_len;\n                        memcpy(out_writes[j].data, rec->data, rec->data_len);\n                    }\n                    break;\n                }\n            }\n\n            if (!already_replayed && write_count < max_writes) {\n                out_writes[write_count].block_id = rec->block_id;\n                out_writes[write_count].data_len = rec->data_len;\n                memcpy(out_writes[write_count].data, rec->data, rec->data_len);\n                write_count++;\n            }\n        }\n    }\n\n    return write_count;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Committed transaction replayed... PASS\nTest 2: Committed txn in set... PASS\nTest 3: Aborted not replayed... PASS\nTest 4: Aborted in set... PASS\nTest 5: Uncommitted not replayed... PASS\n\nScore: 5/5\n"
+  },
+  "error": null,
+  "prompt_length": 3509,
+  "total_tokens": 2831
+}

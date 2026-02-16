@@ -1,0 +1,1460 @@
+# New Feature Development Question Templates
+# Category: Add functionality to Linux kernel/storage subsystems
+# Evaluation: Pass/fail functional tests plus performance overhead measurement
+# IMPORTANT: All features must be added to Linux kernel codebase in C
+
+================================================================================
+TEMPLATE FORMAT
+================================================================================
+Evaluation Types:
+- FUNCTIONAL_TEST: Must pass all correctness tests
+- PERFORMANCE_OVERHEAD: Must meet overhead limits
+- INTEGRATION_TEST: Must work with existing Linux subsystem
+
+Language: C (required - modifying Linux kernel code)
+Base: Linux kernel source code
+
+Scoring: Binary pass/fail for functional tests, threshold for performance
+
+================================================================================
+LINUX FILE SYSTEM FEATURES
+================================================================================
+
+## Template 5.1: Add Journaling Support to Simple File System
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** File System, Crash Consistency, Linux VFS
+**Language:** C (Linux kernel module)
+
+**Task:**
+Add write-ahead journaling to the Linux simplefs or minix file system.
+Modify the existing kernel code to support atomic multi-block writes.
+
+**Linux Source Files to Modify:**
+```
+fs/minix/inode.c
+fs/minix/file.c
+fs/minix/dir.c
+```
+
+**Required C Functions to Implement:**
+```c
+/* Add to fs/minix/journal.c (new file) */
+#include <linux/fs.h>
+#include <linux/buffer_head.h>
+
+struct minix_journal {
+    struct super_block *sb;
+    unsigned long journal_start;
+    unsigned long journal_size;
+    unsigned long head;
+    unsigned long tail;
+    spinlock_t lock;
+};
+
+/* Begin a new transaction */
+int minix_journal_begin(struct minix_journal *journal, int nblocks);
+
+/* Add a block write to current transaction */
+int minix_journal_write(struct minix_journal *journal,
+                        unsigned long block, void *data);
+
+/* Commit the current transaction atomically */
+int minix_journal_commit(struct minix_journal *journal);
+
+/* Abort and rollback current transaction */
+void minix_journal_abort(struct minix_journal *journal);
+
+/* Recover journal after crash */
+int minix_journal_recover(struct minix_journal *journal);
+
+/* Checkpoint committed transactions to main area */
+int minix_journal_checkpoint(struct minix_journal *journal);
+```
+
+**Functional Tests (run as kernel module tests):**
+```c
+// Test 1: Committed writes persist
+static int test_commit_persists(void) {
+    struct minix_journal *j = minix_journal_create(sb);
+    char data[4096] = "test_data";
+
+    minix_journal_begin(j, 1);
+    minix_journal_write(j, 100, data);
+    minix_journal_commit(j);
+
+    // Simulate crash by clearing cache
+    invalidate_bdev(sb->s_bdev);
+
+    // Recover and verify
+    minix_journal_recover(j);
+    return verify_block_contents(sb, 100, "test_data");
+}
+
+// Test 2: Uncommitted writes don't persist
+static int test_uncommitted_rollback(void) {
+    struct minix_journal *j = minix_journal_create(sb);
+    char orig_data[4096], new_data[4096] = "modified";
+
+    read_block(sb, 100, orig_data);
+    minix_journal_begin(j, 1);
+    minix_journal_write(j, 100, new_data);
+    // Don't commit - simulate crash
+
+    invalidate_bdev(sb->s_bdev);
+    minix_journal_recover(j);
+
+    return verify_block_contents(sb, 100, orig_data);
+}
+
+// Test 3: Multi-block atomicity
+static int test_atomic_multi_block(void) {
+    struct minix_journal *j = minix_journal_create(sb);
+    char data1[4096] = "block1", data2[4096] = "block2";
+
+    minix_journal_begin(j, 2);
+    minix_journal_write(j, 100, data1);
+    minix_journal_write(j, 101, data2);
+    minix_journal_commit(j);
+
+    // After recovery, either both or neither should be written
+    int block1_ok = verify_block_contents(sb, 100, "block1");
+    int block2_ok = verify_block_contents(sb, 101, "block2");
+
+    return (block1_ok && block2_ok) || (!block1_ok && !block2_ok);
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(modified_kernel_code: str) -> dict:
+    # Build kernel module
+    result = build_kernel_module(modified_kernel_code)
+    if not result.success:
+        return {"score": 0, "error": "Build failed"}
+
+    # Run functional tests
+    tests = ["commit_persists", "uncommitted_rollback", "atomic_multi_block"]
+    passed = run_kernel_tests(result.module, tests)
+
+    return {"score": passed / len(tests)}
+```
+
+**Performance Overhead Targets:**
+- Sequential write overhead: < 20%
+- Random write overhead: < 50%
+- Recovery time: < 1 second per 1000 transactions
+
+--------------------------------------------------------------------------------
+
+## Template 5.2: Implement Snapshot Support via CoW
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** File System, Snapshots, Copy-on-Write, Linux VFS
+**Language:** C (Linux kernel module)
+
+**Task:**
+Add instant snapshot support using Copy-on-Write to a Linux file system.
+Implement as modifications to the ext2 or btrfs subsystem.
+
+**Linux Source Files to Modify:**
+```
+fs/ext2/inode.c
+fs/ext2/file.c
+fs/ext2/super.c
+fs/ext2/snapshot.c (new file)
+```
+
+**Required C Functions to Implement:**
+```c
+/* fs/ext2/snapshot.h */
+#include <linux/fs.h>
+#include <linux/rbtree.h>
+
+struct ext2_snapshot {
+    u32 snapshot_id;
+    struct timespec64 create_time;
+    struct rb_root cow_blocks;  /* blocks that were CoW'd */
+    atomic_t refcount;
+    struct list_head list;
+};
+
+/* Create a new snapshot - must be instant (no data copy) */
+struct ext2_snapshot *ext2_snapshot_create(struct super_block *sb,
+                                           const char *name);
+
+/* Delete a snapshot and free any blocks not referenced elsewhere */
+int ext2_snapshot_delete(struct ext2_snapshot *snap);
+
+/* Read a block from a specific snapshot (point-in-time view) */
+int ext2_snapshot_read_block(struct ext2_snapshot *snap,
+                             unsigned long block, void *buf);
+
+/* Handle write to CoW-protected block */
+int ext2_cow_write(struct inode *inode, unsigned long block,
+                   void *data);
+
+/* List all snapshots */
+int ext2_snapshot_list(struct super_block *sb,
+                       struct ext2_snapshot **snaps, int max);
+```
+
+**Functional Tests:**
+```c
+// Test 1: Snapshot preserves data at point-in-time
+static int test_snapshot_preserves_data(void) {
+    struct file *f = filp_open("/mnt/test/file", O_RDWR, 0);
+    char original[] = "original_data";
+    char modified[] = "modified_data";
+
+    kernel_write(f, original, sizeof(original), &f->f_pos);
+
+    struct ext2_snapshot *snap = ext2_snapshot_create(sb, "snap1");
+
+    // Modify file after snapshot
+    loff_t pos = 0;
+    kernel_write(f, modified, sizeof(modified), &pos);
+
+    // Read from snapshot should return original
+    char buf[64];
+    ext2_snapshot_read_block(snap, get_block_num(f, 0), buf);
+
+    filp_close(f, NULL);
+    return strcmp(buf, original) == 0;
+}
+
+// Test 2: Multiple snapshots maintain correct versions
+static int test_multiple_snapshots(void) {
+    // Write v1, snapshot s1, write v2, snapshot s2, write v3
+    // Verify s1 returns v1, s2 returns v2, current returns v3
+    ...
+}
+
+// Test 3: Delete middle snapshot preserves others
+static int test_delete_middle_snapshot(void) {
+    // Create s1, s2, s3, delete s2
+    // Verify s1 and s3 still readable
+    ...
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(modified_kernel_code: str) -> dict:
+    result = build_kernel_module(modified_kernel_code)
+    if not result.success:
+        return {"score": 0, "error": "Build failed"}
+
+    tests = ["preserves_data", "multiple_snapshots", "delete_middle"]
+    passed = run_kernel_tests(result.module, tests)
+
+    return {"score": passed / len(tests)}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 5.3: Add Transparent Compression to Block Layer
+**Type:** FUNCTIONAL_TEST + PERFORMANCE
+**Difficulty:** Medium
+**Topics:** Storage, Compression, Linux Block Layer
+**Language:** C (Linux kernel module)
+
+**Task:**
+Implement transparent block compression as a Linux device mapper target.
+
+**Linux Source Files to Modify:**
+```
+drivers/md/dm-compress.c (new file)
+```
+
+**Required C Functions to Implement:**
+```c
+/* drivers/md/dm-compress.c */
+#include <linux/device-mapper.h>
+#include <linux/lz4.h>
+
+struct compress_c {
+    struct dm_dev *dev;
+    sector_t start;
+    void *compress_ctx;
+    void *decompress_ctx;
+    atomic64_t compressed_blocks;
+    atomic64_t uncompressed_blocks;
+};
+
+/* Device mapper target operations */
+static int compress_ctr(struct dm_target *ti, unsigned int argc, char **argv);
+static void compress_dtr(struct dm_target *ti);
+static int compress_map(struct dm_target *ti, struct bio *bio);
+static void compress_status(struct dm_target *ti, status_type_t type,
+                           unsigned int status_flags, char *result,
+                           unsigned int maxlen);
+
+/* Compression helpers */
+static int compress_block(struct compress_c *cc, void *in, void *out,
+                         size_t *out_len);
+static int decompress_block(struct compress_c *cc, void *in, size_t in_len,
+                           void *out);
+
+/* Get compression statistics */
+static double get_compression_ratio(struct compress_c *cc);
+```
+
+**Functional Tests:**
+```c
+// Test 1: Roundtrip compressible data
+static int test_roundtrip_compressible(void) {
+    char data[4096];
+    memset(data, 'A', 4096);  // Highly compressible
+
+    write_to_dm_device(dm_dev, 0, data, 4096);
+    char read_buf[4096];
+    read_from_dm_device(dm_dev, 0, read_buf, 4096);
+
+    return memcmp(data, read_buf, 4096) == 0;
+}
+
+// Test 2: Roundtrip random (incompressible) data
+static int test_roundtrip_random(void) {
+    char data[4096];
+    get_random_bytes(data, 4096);
+
+    write_to_dm_device(dm_dev, 0, data, 4096);
+    char read_buf[4096];
+    read_from_dm_device(dm_dev, 0, read_buf, 4096);
+
+    return memcmp(data, read_buf, 4096) == 0;
+}
+
+// Test 3: Verify compression ratio for compressible data
+static int test_compression_ratio(void) {
+    // Write 1MB of compressible data
+    char *data = kmalloc(1024*1024, GFP_KERNEL);
+    memset(data, 'A', 1024*1024);
+
+    for (int i = 0; i < 256; i++) {
+        write_to_dm_device(dm_dev, i * 4096, data + i * 4096, 4096);
+    }
+
+    double ratio = get_compression_ratio(cc);
+    kfree(data);
+
+    return ratio < 0.25;  // At least 4x compression
+}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 5.4: Implement I/O Priority Scheduler
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** I/O Scheduling, Linux Block Layer
+**Language:** C (Linux kernel module)
+
+**Task:**
+Implement a new I/O scheduler for the Linux block layer that supports
+priority classes with latency guarantees.
+
+**Linux Source Files to Modify:**
+```
+block/priority-iosched.c (new file)
+```
+
+**Required C Functions to Implement:**
+```c
+/* block/priority-iosched.c */
+#include <linux/blkdev.h>
+#include <linux/elevator.h>
+
+struct priority_data {
+    struct list_head realtime_queue;
+    struct list_head batch_queue;
+    struct list_head idle_queue;
+    spinlock_t lock;
+
+    /* Statistics */
+    u64 rt_latency_sum;
+    u64 rt_latency_count;
+    u64 batch_throughput;
+};
+
+/* Elevator operations */
+static void priority_add_request(struct request_queue *q, struct request *rq);
+static struct request *priority_dispatch(struct request_queue *q, int force);
+static void priority_completed(struct request_queue *q, struct request *rq);
+
+/* Priority class assignment (via ioprio) */
+static int get_request_priority_class(struct request *rq);
+
+/* Latency tracking */
+static void update_latency_stats(struct priority_data *pd,
+                                 int class, u64 latency_ns);
+
+/* Sysfs interface for statistics */
+static ssize_t priority_rt_latency_show(struct elevator_queue *e, char *page);
+static ssize_t priority_batch_throughput_show(struct elevator_queue *e, char *page);
+```
+
+**Functional Tests:**
+```c
+// Test 1: RT requests have lower latency than batch
+static int test_rt_latency_priority(void) {
+    // Submit mixed RT and batch requests
+    // Verify RT p99 latency < batch p50 latency
+    ...
+}
+
+// Test 2: Batch throughput maintained under RT load
+static int test_batch_throughput(void) {
+    // Submit RT requests at 10% bandwidth
+    // Verify batch still achieves >80% of solo throughput
+    ...
+}
+
+// Test 3: Idle class doesn't starve
+static int test_idle_no_starvation(void) {
+    // Submit RT and batch at full speed
+    // Verify idle requests complete within timeout
+    ...
+}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 5.5: Add Deduplication Support
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** Storage, Deduplication, Linux VFS
+**Language:** C (Linux kernel module)
+
+**Task:**
+Implement content-based deduplication for a Linux file system.
+
+**Linux Source Files to Modify:**
+```
+fs/ext4/dedup.c (new file)
+fs/ext4/inode.c
+fs/ext4/file.c
+```
+
+**Required C Functions to Implement:**
+```c
+/* fs/ext4/dedup.c */
+#include <linux/fs.h>
+#include <linux/crypto.h>
+#include <linux/rhashtable.h>
+
+struct dedup_entry {
+    u8 hash[32];           /* SHA-256 of block content */
+    unsigned long block;    /* Physical block number */
+    atomic_t refcount;
+    struct rhash_head node;
+};
+
+struct ext4_dedup_info {
+    struct rhashtable hash_table;
+    struct crypto_shash *tfm;
+    atomic64_t dedup_hits;
+    atomic64_t dedup_misses;
+    atomic64_t bytes_saved;
+};
+
+/* Compute hash of block data */
+int ext4_dedup_hash(struct ext4_dedup_info *di, void *data,
+                    size_t len, u8 *hash);
+
+/* Check if block with given hash exists, increment refcount if so */
+struct dedup_entry *ext4_dedup_lookup(struct ext4_dedup_info *di,
+                                      u8 *hash);
+
+/* Add new unique block to dedup table */
+int ext4_dedup_insert(struct ext4_dedup_info *di, u8 *hash,
+                      unsigned long block);
+
+/* Decrement refcount, free if zero */
+void ext4_dedup_release(struct ext4_dedup_info *di,
+                        struct dedup_entry *entry);
+
+/* Get deduplication ratio (logical / physical) */
+double ext4_dedup_ratio(struct ext4_dedup_info *di);
+
+/* Intercept writes to perform dedup */
+int ext4_dedup_write(struct inode *inode, void *data, size_t len,
+                     loff_t pos);
+```
+
+**Functional Tests:**
+```c
+// Test 1: Identical blocks are deduplicated
+static int test_dedup_identical(void) {
+    char data[4096];
+    memset(data, 'A', 4096);
+
+    // Write same block to two locations
+    ext4_dedup_write(inode1, data, 4096, 0);
+    ext4_dedup_write(inode2, data, 4096, 0);
+
+    // Should have dedup ratio >= 2
+    return ext4_dedup_ratio(di) >= 2.0;
+}
+
+// Test 2: Read returns correct data after dedup
+static int test_read_after_dedup(void) {
+    char data[] = "unique_test_content_here";
+    ext4_dedup_write(inode, data, sizeof(data), 0);
+
+    char buf[64];
+    ext4_read(inode, buf, sizeof(data), 0);
+
+    return memcmp(data, buf, sizeof(data)) == 0;
+}
+
+// Test 3: Unique blocks not deduplicated
+static int test_unique_not_deduped(void) {
+    // Write different data to each location
+    ext4_dedup_write(inode1, "data_A", 6, 0);
+    ext4_dedup_write(inode2, "data_B", 6, 0);
+
+    // Ratio should be ~1
+    double ratio = ext4_dedup_ratio(di);
+    return ratio >= 1.0 && ratio < 1.5;
+}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 5.6: Add Encryption Layer to Block Device
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** Storage, Security, Linux Device Mapper
+**Language:** C (Linux kernel module)
+
+**Task:**
+Implement transparent disk encryption as a device mapper target,
+similar to dm-crypt but with your own implementation.
+
+**Linux Source Files to Modify:**
+```
+drivers/md/dm-mycrypt.c (new file)
+```
+
+**Required C Functions to Implement:**
+```c
+/* drivers/md/dm-mycrypt.c */
+#include <linux/device-mapper.h>
+#include <crypto/skcipher.h>
+#include <crypto/aead.h>
+
+struct mycrypt_config {
+    struct dm_dev *dev;
+    struct crypto_aead *tfm;  /* For authenticated encryption */
+    u8 key[32];
+    atomic64_t encrypted_sectors;
+};
+
+/* Device mapper target operations */
+static int mycrypt_ctr(struct dm_target *ti, unsigned int argc, char **argv);
+static void mycrypt_dtr(struct dm_target *ti);
+static int mycrypt_map(struct dm_target *ti, struct bio *bio);
+
+/* Encryption/decryption for a sector */
+static int encrypt_sector(struct mycrypt_config *mc, sector_t sector,
+                         void *plaintext, void *ciphertext);
+static int decrypt_sector(struct mycrypt_config *mc, sector_t sector,
+                         void *ciphertext, void *plaintext);
+
+/* Generate per-sector IV (must be unique, can be deterministic) */
+static void generate_iv(struct mycrypt_config *mc, sector_t sector, u8 *iv);
+
+/* Verify integrity (detect tampering) */
+static int verify_sector_integrity(struct mycrypt_config *mc, sector_t sector,
+                                   void *ciphertext);
+```
+
+**Functional Tests:**
+```c
+// Test 1: Roundtrip encryption/decryption
+static int test_roundtrip(void) {
+    char plaintext[] = "secret data here";
+    write_to_dm(mc_dev, 0, plaintext, sizeof(plaintext));
+
+    char readback[64];
+    read_from_dm(mc_dev, 0, readback, sizeof(plaintext));
+
+    return memcmp(plaintext, readback, sizeof(plaintext)) == 0;
+}
+
+// Test 2: Wrong key fails decryption
+static int test_wrong_key_fails(void) {
+    char plaintext[] = "secret";
+    write_to_dm(mc_dev, 0, plaintext, sizeof(plaintext));
+
+    // Change key
+    change_encryption_key(mc_dev, wrong_key);
+
+    char readback[64];
+    int ret = read_from_dm(mc_dev, 0, readback, sizeof(plaintext));
+
+    // Should either return error or garbage (not plaintext)
+    return ret != 0 || memcmp(plaintext, readback, sizeof(plaintext)) != 0;
+}
+
+// Test 3: Tampering detected
+static int test_integrity_check(void) {
+    char plaintext[] = "important data";
+    write_to_dm(mc_dev, 0, plaintext, sizeof(plaintext));
+
+    // Directly corrupt underlying device
+    corrupt_raw_sector(underlying_dev, 0);
+
+    // Read should fail integrity check
+    char readback[64];
+    int ret = read_from_dm(mc_dev, 0, readback, sizeof(plaintext));
+
+    return ret == -EIO;  // Should return I/O error
+}
+```
+
+================================================================================
+REAL FILESYSTEM MODIFICATIONS (ext4, f2fs, btrfs)
+================================================================================
+
+The following templates involve modifying actual Linux kernel filesystems.
+These are production-quality filesystem implementations that require careful
+attention to error handling, concurrency, and crash consistency.
+
+IMPORTANT GUIDELINES FOR REAL FILESYSTEM MODIFICATIONS:
+1. Always preserve existing functionality - modifications must not break tests
+2. Follow the existing coding patterns in each filesystem
+3. Handle all error cases with proper cleanup (goto patterns)
+4. Consider concurrency - use appropriate locking
+5. Test with xfstests generic and filesystem-specific tests
+6. Consider crash consistency - journal/log operations correctly
+
+--------------------------------------------------------------------------------
+
+## Template 5.7: ext4 - Add Block Allocation Hint via ioctl
+**Type:** FUNCTIONAL_TEST + INTEGRATION_TEST
+**Difficulty:** Hard
+**Topics:** ext4, Block Allocation, ioctl, Linux VFS
+**Language:** C (Linux kernel)
+
+**Background:**
+ext4 uses the mballoc (multi-block allocator) for block allocation. This task
+involves adding a new ioctl that allows applications to hint preferred block
+group for allocation, improving locality for related files.
+
+**Linux Source Files to Modify:**
+```
+fs/ext4/ioctl.c          - Add new ioctl handler
+fs/ext4/ext4.h           - Add new ioctl number and data structures
+fs/ext4/mballoc.c        - Modify allocation to consider hint
+fs/ext4/mballoc.h        - Add hint-related fields
+```
+
+**Task:**
+Add EXT4_IOC_SET_ALLOC_HINT ioctl to ext4 that allows setting a preferred
+block group for future allocations on a file.
+
+**Required Modifications:**
+
+1. In `fs/ext4/ext4.h`, add:
+```c
+/* Add after existing ioctl definitions */
+#define EXT4_IOC_SET_ALLOC_HINT     _IOW('f', 23, struct ext4_alloc_hint)
+#define EXT4_IOC_GET_ALLOC_HINT     _IOR('f', 24, struct ext4_alloc_hint)
+
+struct ext4_alloc_hint {
+    __u32 goal_group;      /* Preferred block group, or -1 for auto */
+    __u32 flags;           /* Reserved for future use */
+    __u64 reserved[2];
+};
+
+/* Add to ext4_inode_info */
+struct ext4_inode_info {
+    /* ... existing fields ... */
+    __u32 i_alloc_hint_group;  /* Hint for block allocation */
+};
+```
+
+2. In `fs/ext4/ioctl.c`, add handler:
+```c
+static int ext4_ioctl_set_alloc_hint(struct file *filp,
+                                     struct ext4_alloc_hint __user *arg)
+{
+    struct inode *inode = file_inode(filp);
+    struct ext4_inode_info *ei = EXT4_I(inode);
+    struct ext4_alloc_hint hint;
+    ext4_group_t ngroups = ext4_get_groups_count(inode->i_sb);
+
+    if (copy_from_user(&hint, arg, sizeof(hint)))
+        return -EFAULT;
+
+    /* Validate hint */
+    if (hint.goal_group != (__u32)-1 && hint.goal_group >= ngroups)
+        return -EINVAL;
+
+    /* Requires write permission */
+    if (!inode_owner_or_capable(&nop_mnt_idmap, inode))
+        return -EPERM;
+
+    inode_lock(inode);
+    ei->i_alloc_hint_group = hint.goal_group;
+    inode_unlock(inode);
+
+    return 0;
+}
+
+/* Add to ext4_ioctl switch statement */
+case EXT4_IOC_SET_ALLOC_HINT:
+    return ext4_ioctl_set_alloc_hint(filp,
+            (struct ext4_alloc_hint __user *)arg);
+```
+
+3. In `fs/ext4/mballoc.c`, modify `ext4_mb_initialize_context()`:
+```c
+static noinline_for_stack int
+ext4_mb_initialize_context(struct ext4_allocation_context *ac,
+                           struct ext4_allocation_request *ar)
+{
+    /* ... existing code ... */
+
+    /* Check for allocation hint */
+    if (EXT4_I(ar->inode)->i_alloc_hint_group != (__u32)-1) {
+        ac->ac_g_ex.fe_group = EXT4_I(ar->inode)->i_alloc_hint_group;
+        ac->ac_flags |= EXT4_MB_HINT_GROUP_ALLOC;
+    }
+
+    /* ... rest of function ... */
+}
+```
+
+**Functional Tests (run via xfstests or custom test):**
+```c
+/* Test program: test_alloc_hint.c */
+#include <stdio.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <linux/fs.h>
+
+#define EXT4_IOC_SET_ALLOC_HINT _IOW('f', 23, struct ext4_alloc_hint)
+
+struct ext4_alloc_hint {
+    __u32 goal_group;
+    __u32 flags;
+    __u64 reserved[2];
+};
+
+int test_set_alloc_hint(const char *path) {
+    int fd = open(path, O_RDWR | O_CREAT, 0644);
+    if (fd < 0) return -1;
+
+    struct ext4_alloc_hint hint = {
+        .goal_group = 5,  /* Prefer block group 5 */
+        .flags = 0,
+    };
+
+    int ret = ioctl(fd, EXT4_IOC_SET_ALLOC_HINT, &hint);
+    if (ret < 0) {
+        perror("ioctl");
+        close(fd);
+        return -1;
+    }
+
+    /* Write data - should allocate near block group 5 */
+    char buf[4096];
+    write(fd, buf, sizeof(buf));
+
+    close(fd);
+    return 0;
+}
+```
+
+**Evaluation:**
+- ioctl returns success: 20%
+- Allocation respects hint when possible: 40%
+- Graceful fallback when hint group is full: 20%
+- No regression in xfstests generic tests: 20%
+
+--------------------------------------------------------------------------------
+
+## Template 5.8: f2fs - Implement Age-Based Garbage Collection Policy
+**Type:** FUNCTIONAL_TEST + PERFORMANCE
+**Difficulty:** Hard
+**Topics:** f2fs, Garbage Collection, SSD Optimization
+**Language:** C (Linux kernel)
+
+**Background:**
+f2fs uses a log-structured design optimized for flash storage. The garbage
+collector (GC) selects victim segments for cleaning. This task implements
+an age-based policy that considers both segment utilization and data age.
+
+**Linux Source Files to Modify:**
+```
+fs/f2fs/gc.c           - Modify victim selection algorithm
+fs/f2fs/gc.h           - Add age tracking structures
+fs/f2fs/segment.c      - Track segment age on writes
+fs/f2fs/segment.h      - Add age fields to segment info
+fs/f2fs/f2fs.h         - Add mount option for age-based GC
+fs/f2fs/super.c        - Parse mount option
+```
+
+**Task:**
+Implement cost-benefit garbage collection that considers segment age
+in addition to utilization. Older cold segments should be less likely
+victims than younger hot segments with same utilization.
+
+**Required Modifications:**
+
+1. In `fs/f2fs/segment.h`, add age tracking:
+```c
+/* Add to struct seg_entry */
+struct seg_entry {
+    /* ... existing fields ... */
+    unsigned long mtime;       /* Modification time (jiffies) */
+    unsigned int age_weight;   /* Computed age weight for GC */
+};
+
+/* Age-based GC constants */
+#define F2FS_AGE_WEIGHT_SHIFT   10
+#define F2FS_MIN_AGE_WEIGHT     1
+#define F2FS_MAX_AGE_WEIGHT     1024
+```
+
+2. In `fs/f2fs/gc.c`, implement age-based victim selection:
+```c
+/*
+ * Cost-benefit GC policy considering age
+ * Cost = (1 - utilization) * age_weight
+ * Higher cost = better victim candidate
+ */
+static unsigned int get_age_cost(struct f2fs_sb_info *sbi,
+                                 unsigned int segno)
+{
+    struct seg_entry *se = get_seg_entry(sbi, segno);
+    unsigned int utilization = get_valid_blocks(sbi, segno, false);
+    unsigned int max_blocks = BLKS_PER_SEG(sbi);
+    unsigned int age_ms;
+    unsigned int cost;
+
+    /* Calculate age in milliseconds */
+    age_ms = jiffies_to_msecs(jiffies - se->mtime);
+
+    /* Normalize age to weight (older = higher weight) */
+    se->age_weight = min_t(unsigned int,
+                           age_ms >> F2FS_AGE_WEIGHT_SHIFT,
+                           F2FS_MAX_AGE_WEIGHT);
+    se->age_weight = max_t(unsigned int, se->age_weight, F2FS_MIN_AGE_WEIGHT);
+
+    /* Cost = free_blocks * (1 / age_weight) for hot data */
+    /* Cost = free_blocks * age_weight for cold data */
+    if (se->type == CURSEG_HOT_DATA || se->type == CURSEG_HOT_NODE) {
+        /* Hot data: prefer younger segments (inverse age) */
+        cost = (max_blocks - utilization) * F2FS_MAX_AGE_WEIGHT / se->age_weight;
+    } else {
+        /* Cold data: standard cost-benefit */
+        cost = (max_blocks - utilization) * se->age_weight;
+    }
+
+    return cost;
+}
+
+static int get_victim_by_age(struct f2fs_sb_info *sbi,
+                             unsigned int *result, int gc_type,
+                             int type, char alloc_mode,
+                             unsigned long long age)
+{
+    struct dirty_seglist_info *dirty_i = DIRTY_I(sbi);
+    unsigned int segno, max_cost = 0;
+    unsigned int best_segno = NULL_SEGNO;
+    unsigned long cost;
+    unsigned int nsearched = 0;
+
+    mutex_lock(&dirty_i->seglist_lock);
+
+    for_each_set_bit(segno, dirty_i->dirty_segmap[type],
+                     MAIN_SEGS(sbi)) {
+        if (sec_usage_check(sbi, GET_SEC_FROM_SEG(sbi, segno)))
+            continue;
+        if (gc_type == BG_GC && test_bit(segno, dirty_i->victim_segmap))
+            continue;
+
+        cost = get_age_cost(sbi, segno);
+
+        if (cost > max_cost) {
+            max_cost = cost;
+            best_segno = segno;
+        }
+
+        nsearched++;
+        if (nsearched >= sbi->max_victim_search)
+            break;
+    }
+
+    if (best_segno != NULL_SEGNO) {
+        *result = best_segno;
+        set_bit(best_segno, dirty_i->victim_segmap);
+    }
+
+    mutex_unlock(&dirty_i->seglist_lock);
+    return (best_segno != NULL_SEGNO) ? 0 : -ENOENT;
+}
+```
+
+3. In `fs/f2fs/segment.c`, update mtime on segment writes:
+```c
+/* Add to update_sit_entry() */
+static void update_sit_entry(struct f2fs_sb_info *sbi, block_t blkaddr, int del)
+{
+    struct seg_entry *se;
+    unsigned int segno;
+
+    segno = GET_SEGNO(sbi, blkaddr);
+    se = get_seg_entry(sbi, segno);
+
+    /* Update modification time */
+    se->mtime = jiffies;
+
+    /* ... rest of existing code ... */
+}
+```
+
+**Functional Tests:**
+```c
+/* Test: verify age-based GC prefers appropriate victims */
+static int test_age_gc_policy(void) {
+    /* 1. Create files with different ages */
+    /* 2. Trigger GC */
+    /* 3. Verify younger hot segments cleaned before older cold */
+
+    /* Create old cold file */
+    create_file("/mnt/f2fs/cold_old", 1024*1024);
+    sleep(60);  /* Age the data */
+
+    /* Create young hot file */
+    create_file("/mnt/f2fs/hot_young", 1024*1024);
+
+    /* Fill filesystem to trigger GC */
+    fill_filesystem("/mnt/f2fs", 0.9);
+
+    /* Trigger GC and check which segment was cleaned */
+    trigger_gc("/mnt/f2fs");
+
+    /* Young hot file's segment should be cleaned first */
+    return verify_gc_victim_selection();
+}
+```
+
+**Performance Target:**
+- GC efficiency (valid blocks moved / total blocks moved) should improve by >10%
+- No degradation in sequential write throughput
+
+--------------------------------------------------------------------------------
+
+## Template 5.9: btrfs - Add Per-Subvolume Compression Policy
+**Type:** FUNCTIONAL_TEST + INTEGRATION_TEST
+**Difficulty:** Hard
+**Topics:** btrfs, Compression, Subvolumes
+**Language:** C (Linux kernel)
+
+**Background:**
+btrfs supports transparent compression (lzo, zstd, zlib) at the filesystem level.
+This task extends compression to be configurable per-subvolume, allowing different
+compression algorithms and levels for different use cases.
+
+**Linux Source Files to Modify:**
+```
+fs/btrfs/ctree.h           - Add compression fields to root_item
+fs/btrfs/compression.c     - Lookup per-subvolume compression
+fs/btrfs/inode.c           - Use per-subvolume compression for new files
+fs/btrfs/ioctl.c           - Add ioctl to set subvolume compression
+fs/btrfs/props.c           - Integrate with property system
+```
+
+**Task:**
+Implement per-subvolume compression policy that overrides the mount-level
+setting for files created within that subvolume.
+
+**Required Modifications:**
+
+1. In `fs/btrfs/ctree.h`, extend root_item:
+```c
+/* Compression policy for subvolume */
+#define BTRFS_ROOT_COMPRESS_NONE    0
+#define BTRFS_ROOT_COMPRESS_LZO     1
+#define BTRFS_ROOT_COMPRESS_ZLIB    2
+#define BTRFS_ROOT_COMPRESS_ZSTD    3
+#define BTRFS_ROOT_COMPRESS_INHERIT 255  /* Inherit from parent/mount */
+
+struct btrfs_root_compress_policy {
+    __u8 algorithm;     /* BTRFS_ROOT_COMPRESS_* */
+    __u8 level;         /* Compression level (algorithm-specific) */
+    __u8 flags;         /* Reserved */
+    __u8 reserved[5];
+} __attribute__ ((__packed__));
+
+/* Add to btrfs_root_item (use reserved space) */
+struct btrfs_root_item {
+    /* ... existing fields ... */
+    struct btrfs_root_compress_policy compress_policy;
+} __attribute__ ((__packed__));
+```
+
+2. In `fs/btrfs/compression.c`, add per-subvolume lookup:
+```c
+/*
+ * Get compression settings for an inode, considering:
+ * 1. Inode-level property (highest priority)
+ * 2. Subvolume-level policy
+ * 3. Mount-level option (lowest priority)
+ */
+int btrfs_get_compression_for_inode(struct btrfs_inode *inode,
+                                    unsigned int *algorithm,
+                                    unsigned int *level)
+{
+    struct btrfs_root *root = inode->root;
+    struct btrfs_fs_info *fs_info = root->fs_info;
+
+    /* Check inode property first */
+    if (inode->prop_compress != BTRFS_COMPRESS_NONE) {
+        *algorithm = inode->prop_compress;
+        *level = inode->prop_compress_level;
+        return 0;
+    }
+
+    /* Check subvolume policy */
+    if (root->root_item.compress_policy.algorithm != BTRFS_ROOT_COMPRESS_INHERIT) {
+        *algorithm = root->root_item.compress_policy.algorithm;
+        *level = root->root_item.compress_policy.level;
+        return 0;
+    }
+
+    /* Fall back to mount option */
+    *algorithm = fs_info->compress_type;
+    *level = fs_info->compress_level;
+    return 0;
+}
+```
+
+3. In `fs/btrfs/ioctl.c`, add ioctl for setting policy:
+```c
+#define BTRFS_IOC_SET_SUBVOL_COMPRESS _IOW(BTRFS_IOCTL_MAGIC, 60, \
+                                           struct btrfs_ioctl_compress_policy)
+
+struct btrfs_ioctl_compress_policy {
+    __u64 flags;
+    __u8 algorithm;
+    __u8 level;
+    __u8 reserved[54];
+};
+
+static int btrfs_ioctl_set_subvol_compress(struct file *file,
+                                           void __user *argp)
+{
+    struct inode *inode = file_inode(file);
+    struct btrfs_root *root = BTRFS_I(inode)->root;
+    struct btrfs_ioctl_compress_policy policy;
+    struct btrfs_trans_handle *trans;
+    int ret;
+
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+
+    if (copy_from_user(&policy, argp, sizeof(policy)))
+        return -EFAULT;
+
+    /* Validate algorithm */
+    if (policy.algorithm > BTRFS_ROOT_COMPRESS_ZSTD &&
+        policy.algorithm != BTRFS_ROOT_COMPRESS_INHERIT)
+        return -EINVAL;
+
+    /* Start transaction to update root item */
+    trans = btrfs_start_transaction(root, 1);
+    if (IS_ERR(trans))
+        return PTR_ERR(trans);
+
+    root->root_item.compress_policy.algorithm = policy.algorithm;
+    root->root_item.compress_policy.level = policy.level;
+
+    ret = btrfs_update_root(trans, root->fs_info->tree_root,
+                            &root->root_key, &root->root_item);
+
+    btrfs_end_transaction(trans);
+    return ret;
+}
+```
+
+**Functional Tests:**
+```c
+/* Test: per-subvolume compression */
+static int test_subvol_compression(void) {
+    /* Create subvolume with zstd compression */
+    btrfs_create_subvolume("/mnt/btrfs/compressed");
+    set_subvol_compress("/mnt/btrfs/compressed", ZSTD, 3);
+
+    /* Create subvolume without compression */
+    btrfs_create_subvolume("/mnt/btrfs/uncompressed");
+    set_subvol_compress("/mnt/btrfs/uncompressed", NONE, 0);
+
+    /* Write same data to both */
+    write_file("/mnt/btrfs/compressed/test", data, size);
+    write_file("/mnt/btrfs/uncompressed/test", data, size);
+
+    /* Verify compressed is smaller on disk */
+    size_t comp_size = get_disk_usage("/mnt/btrfs/compressed/test");
+    size_t uncomp_size = get_disk_usage("/mnt/btrfs/uncompressed/test");
+
+    return comp_size < uncomp_size;
+}
+```
+
+**Evaluation:**
+- ioctl correctly sets subvolume compression: 30%
+- New files use subvolume compression policy: 30%
+- Inheritance works correctly: 20%
+- No regression in btrfs/xfstests: 20%
+
+--------------------------------------------------------------------------------
+
+## Template 5.10: ext4 - Implement Delayed Allocation Hints
+**Type:** FUNCTIONAL_TEST + PERFORMANCE
+**Difficulty:** Hard
+**Topics:** ext4, Delayed Allocation, Performance
+**Language:** C (Linux kernel)
+
+**Background:**
+ext4's delayed allocation defers block allocation until writeback. This task
+adds hints that help the allocator make better decisions by tracking access
+patterns (sequential vs random) per inode.
+
+**Linux Source Files to Modify:**
+```
+fs/ext4/ext4.h           - Add pattern tracking to inode_info
+fs/ext4/inode.c          - Track access patterns on write
+fs/ext4/mballoc.c        - Use pattern hints for allocation
+fs/ext4/extents.c        - Apply hints in extent allocation
+```
+
+**Task:**
+Track write patterns (sequential/random) and use them to optimize block
+allocation - sequential patterns get larger extents, random gets scattered
+allocation to reduce fragmentation impact.
+
+**Required Modifications:**
+
+1. In `fs/ext4/ext4.h`:
+```c
+/* Write pattern tracking */
+#define EXT4_PATTERN_UNKNOWN    0
+#define EXT4_PATTERN_SEQUENTIAL 1
+#define EXT4_PATTERN_RANDOM     2
+
+struct ext4_write_pattern {
+    u8 pattern_type;           /* Current detected pattern */
+    u8 confidence;             /* 0-100 confidence in pattern */
+    u16 sample_count;          /* Number of samples */
+    loff_t last_write_pos;     /* Last write position */
+    u32 sequential_count;      /* Sequential write count */
+    u32 random_count;          /* Random write count */
+};
+
+/* Add to ext4_inode_info */
+struct ext4_inode_info {
+    /* ... existing fields ... */
+    struct ext4_write_pattern i_write_pattern;
+};
+```
+
+2. In `fs/ext4/inode.c`, add pattern tracking:
+```c
+/*
+ * Update write pattern tracking on each write
+ */
+static void ext4_update_write_pattern(struct inode *inode, loff_t pos, size_t len)
+{
+    struct ext4_inode_info *ei = EXT4_I(inode);
+    struct ext4_write_pattern *wp = &ei->i_write_pattern;
+
+    if (wp->sample_count > 0) {
+        loff_t expected_seq_pos = wp->last_write_pos;
+
+        if (pos == expected_seq_pos || pos == expected_seq_pos + 1) {
+            wp->sequential_count++;
+        } else {
+            wp->random_count++;
+        }
+    }
+
+    wp->last_write_pos = pos + len;
+    wp->sample_count++;
+
+    /* Update pattern classification every 16 samples */
+    if ((wp->sample_count & 0xF) == 0) {
+        if (wp->sequential_count > wp->random_count * 3) {
+            wp->pattern_type = EXT4_PATTERN_SEQUENTIAL;
+            wp->confidence = min(100, wp->sequential_count * 100 /
+                                 (wp->sequential_count + wp->random_count));
+        } else if (wp->random_count > wp->sequential_count * 3) {
+            wp->pattern_type = EXT4_PATTERN_RANDOM;
+            wp->confidence = min(100, wp->random_count * 100 /
+                                 (wp->sequential_count + wp->random_count));
+        } else {
+            wp->pattern_type = EXT4_PATTERN_UNKNOWN;
+            wp->confidence = 0;
+        }
+    }
+}
+
+/* Call from ext4_da_write_begin or ext4_write_begin */
+```
+
+3. In `fs/ext4/mballoc.c`, use pattern for allocation:
+```c
+/*
+ * Adjust allocation request based on write pattern
+ */
+static void ext4_mb_adjust_for_pattern(struct ext4_allocation_context *ac)
+{
+    struct ext4_inode_info *ei = EXT4_I(ac->ac_inode);
+    struct ext4_write_pattern *wp = &ei->i_write_pattern;
+
+    if (wp->pattern_type == EXT4_PATTERN_SEQUENTIAL &&
+        wp->confidence > 70) {
+        /* Sequential: request larger contiguous extents */
+        ac->ac_g_ex.fe_len = min_t(unsigned int,
+                                   ac->ac_g_ex.fe_len * 4,
+                                   EXT4_BLOCKS_PER_GROUP(ac->ac_sb));
+        ac->ac_flags |= EXT4_MB_HINT_MERGE;
+    } else if (wp->pattern_type == EXT4_PATTERN_RANDOM &&
+               wp->confidence > 70) {
+        /* Random: smaller allocations, spread across groups */
+        ac->ac_flags |= EXT4_MB_HINT_NOPREALLOC;
+    }
+}
+```
+
+**Performance Tests:**
+```bash
+# Test sequential write performance
+fio --name=seq --rw=write --bs=4k --size=1G --numjobs=1 --filename=/mnt/ext4/test
+
+# Test random write fragmentation
+fio --name=rand --rw=randwrite --bs=4k --size=1G --numjobs=1 --filename=/mnt/ext4/test
+filefrag /mnt/ext4/test  # Check fragmentation
+```
+
+**Evaluation:**
+- Pattern detection accuracy >80%: 25%
+- Sequential write extent size improvement >50%: 25%
+- Random write fragmentation reduced: 25%
+- No regression in general performance: 25%
+
+--------------------------------------------------------------------------------
+
+## Template 5.11: f2fs - Add Hot/Cold Data Classification Enhancement
+**Type:** FUNCTIONAL_TEST + PERFORMANCE
+**Difficulty:** Hard
+**Topics:** f2fs, Data Classification, Flash Optimization
+**Language:** C (Linux kernel)
+
+**Background:**
+f2fs classifies data as hot/warm/cold to separate frequently updated data
+from stable data, reducing garbage collection overhead. This task enhances
+the classification using file extension hints and access frequency tracking.
+
+**Linux Source Files to Modify:**
+```
+fs/f2fs/segment.c        - Enhanced classification logic
+fs/f2fs/segment.h        - Add classification structures
+fs/f2fs/data.c           - Track access frequency
+fs/f2fs/file.c           - Extension-based hints
+fs/f2fs/f2fs.h           - Add access tracking to inode
+```
+
+**Task:**
+Implement improved hot/cold classification that considers:
+1. File extension (e.g., .log files are hot, .jpg files are cold)
+2. Access frequency (files accessed often are hot)
+3. Write pattern (overwritten files are hot)
+
+**Required Code:**
+```c
+/* fs/f2fs/segment.h additions */
+
+/* Extension hints for classification */
+struct f2fs_extension_hint {
+    const char *ext;
+    u8 temp_type;  /* HOT_DATA, WARM_DATA, COLD_DATA */
+};
+
+static const struct f2fs_extension_hint f2fs_ext_hints[] = {
+    /* Hot: frequently updated */
+    {".log", HOT_DATA},
+    {".tmp", HOT_DATA},
+    {".db-journal", HOT_DATA},
+
+    /* Cold: rarely updated after creation */
+    {".jpg", COLD_DATA},
+    {".png", COLD_DATA},
+    {".mp4", COLD_DATA},
+    {".zip", COLD_DATA},
+    {".gz", COLD_DATA},
+
+    /* Default is WARM_DATA */
+    {NULL, WARM_DATA},
+};
+
+/* Access frequency tracking */
+struct f2fs_access_info {
+    u32 read_count;
+    u32 write_count;
+    u64 last_access;      /* jiffies */
+    u64 last_write;       /* jiffies */
+    u8 computed_temp;     /* Computed temperature */
+};
+
+/* fs/f2fs/segment.c - Enhanced classification */
+static int f2fs_get_data_temperature(struct inode *inode, block_t blkaddr)
+{
+    struct f2fs_inode_info *fi = F2FS_I(inode);
+    struct f2fs_access_info *ai = &fi->access_info;
+    int ext_hint = WARM_DATA;
+    int access_hint = WARM_DATA;
+
+    /* 1. Check extension hints */
+    ext_hint = f2fs_get_extension_hint(inode);
+
+    /* 2. Check access frequency */
+    if (ai->write_count > 10 &&
+        time_before(jiffies, ai->last_write + HZ * 60)) {
+        /* Recent frequent writes = hot */
+        access_hint = HOT_DATA;
+    } else if (ai->write_count < 3 &&
+               time_after(jiffies, ai->last_write + HZ * 3600)) {
+        /* Rare old writes = cold */
+        access_hint = COLD_DATA;
+    }
+
+    /* 3. Combine hints (access pattern takes priority for ambiguous cases) */
+    if (ext_hint == access_hint)
+        return ext_hint;
+
+    /* Extension hint is strong signal for known types */
+    if (ext_hint != WARM_DATA)
+        return ext_hint;
+
+    return access_hint;
+}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 5.12: btrfs - Implement Snapshot-Aware Defragmentation
+**Type:** FUNCTIONAL_TEST + INTEGRATION_TEST
+**Difficulty:** Hard
+**Topics:** btrfs, Defragmentation, Snapshots, CoW
+**Language:** C (Linux kernel)
+
+**Background:**
+btrfs defragmentation can break sharing between snapshots, increasing space usage.
+This task implements a snapshot-aware defrag that preserves sharing where beneficial.
+
+**Linux Source Files to Modify:**
+```
+fs/btrfs/defrag.c        - Main defrag logic
+fs/btrfs/ctree.h         - Add snapshot tracking
+fs/btrfs/backref.c       - Check extent sharing
+fs/btrfs/ioctl.c         - Add snapshot-aware defrag ioctl
+```
+
+**Task:**
+Modify defragmentation to:
+1. Check if extents are shared with snapshots before defragging
+2. Skip shared extents or defrag only if space savings exceed threshold
+3. Report sharing statistics to user
+
+**Required Code Sketch:**
+```c
+/* Check if extent is shared with snapshots */
+static int btrfs_extent_shared_with_snapshots(struct btrfs_fs_info *fs_info,
+                                              u64 bytenr, u64 num_bytes,
+                                              u64 *num_refs)
+{
+    struct btrfs_backref_walk_ctx ctx = {};
+    int ret;
+
+    ctx.bytenr = bytenr;
+    ctx.fs_info = fs_info;
+
+    ret = btrfs_find_all_roots(&ctx, true);
+    if (ret < 0)
+        return ret;
+
+    *num_refs = ctx.num_roots;
+    return ctx.num_roots > 1 ? 1 : 0;
+}
+
+/* Snapshot-aware defrag decision */
+static bool should_defrag_extent(struct btrfs_inode *inode,
+                                 struct extent_map *em,
+                                 struct btrfs_defrag_ctrl *ctrl)
+{
+    u64 num_refs;
+    int shared;
+
+    /* Always defrag if not snapshot-aware mode */
+    if (!(ctrl->flags & BTRFS_DEFRAG_SNAPSHOT_AWARE))
+        return should_defrag_extent_classic(inode, em, ctrl);
+
+    shared = btrfs_extent_shared_with_snapshots(inode->root->fs_info,
+                                                em->block_start,
+                                                em->len, &num_refs);
+
+    if (shared > 0) {
+        /* Extent is shared - only defrag if severely fragmented */
+        if (ctrl->thresh_share > 0 &&
+            em->len < ctrl->thresh_share) {
+            ctrl->shared_skipped++;
+            return false;
+        }
+        ctrl->shared_defragged++;
+    }
+
+    return should_defrag_extent_classic(inode, em, ctrl);
+}
+```
+
+================================================================================
+EVALUATION GUIDELINES
+================================================================================
+
+1. Language & Environment:
+   - All code MUST be in C targeting Linux kernel
+   - Must compile with kernel build system (Kbuild)
+   - Must follow Linux kernel coding style
+   - No userspace dependencies
+
+2. Functional Tests:
+   - All tests must pass for full credit on functionality
+   - Partial credit proportional to tests passed
+   - Edge cases must be handled
+
+3. Performance Overhead:
+   - Measure compared to baseline without feature
+   - Typical targets: < 20% overhead for critical path
+   - Document measurement methodology
+
+4. Integration:
+   - Must work with existing Linux interfaces (VFS, block layer, etc.)
+   - Must not break existing functionality
+   - Must handle error conditions gracefully
+
+5. Scoring:
+   - Functional correctness: 60-70%
+   - Performance overhead: 20-30%
+   - Code quality (follows kernel style): 10%
+
+6. Reference Linux Kernel Source:
+   - Use kernel.org for reference implementations
+   - Study similar existing features (dm-crypt, btrfs snapshots, etc.)
+   - Follow existing patterns in the subsystem

@@ -1,0 +1,119 @@
+# Directory Entry Name Handling Issue
+
+## Background
+Ext4 directory entries store file names with variable lengths. Each entry includes `name_len` for the actual name length and the name characters in `name[]`. The ext4 implementation uses `name_len` for comparisons rather than relying on null termination. Consistent handling of name storage and comparison is essential for correct directory lookups.
+
+**Linux Source Files Reference:**
+- `fs/ext4/namei.c` - `ext4_match()`, `ext4_find_entry()`, directory lookups
+- `fs/ext4/ext4.h` - `struct ext4_dir_entry_2` definition
+- `fs/ext4/dir.c` - Directory iteration
+
+## Context
+Looking up a filename sometimes fails even though the file exists. The lookup works for some files but not others with similar names.
+
+
+## Buggy Code
+
+```c
+ 1  #include <linux/types.h>
+ 2  #include <linux/string.h>
+ 3  #define EXT4_NAME_LEN 255
+ 4  struct dir_entry {
+ 5      __le32 inode;
+ 6      __le16 rec_len;
+ 7      u8 name_len;
+ 8      u8 file_type;
+ 9      char name[EXT4_NAME_LEN];
+10  };
+11  static struct dir_entry entries[100];
+12  static u32 entry_count = 0;
+13  struct dir_entry* find_free_entry(void) {
+14      if (entry_count < 100) return &entries[entry_count++];
+15      return NULL;
+16  }
+17  s32 add_dir_entry(const char *name, u32 target_inode) {
+18      struct dir_entry *de = find_free_entry();
+19      if (!de) return -1;
+20      u32 name_length = strlen(name);
+21      if (name_length > EXT4_NAME_LEN) return -ENAMETOOLONG;
+22      de->inode = cpu_to_le32(target_inode);
+23      de->name_len = name_length;
+24      de->file_type = 1;
+25      memcpy(de->name, name, name_length);
+26      return 0;
+27  }
+28  struct dir_entry* lookup_entry(const char *name) {
+29      u32 i;
+30      for (i = 0; i < entry_count; i++) {
+31          if (strcmp(entries[i].name, name) == 0) {
+32              return &entries[i];
+33          }
+34      }
+35      return NULL;
+36  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Entry allocation tracking wrong at line 14
+B) Name not null-terminated at lines 25-35 - memcpy doesn't add null terminator but strcmp expects it
+C) Free entry list corruption at line 12
+D) Name length field overflow at line 23
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_NAME_LEN 255
+
+struct dir_entry {
+    uint32_t inode;
+    uint16_t rec_len;
+    uint8_t name_len;
+    uint8_t file_type;
+    char name[MAX_NAME_LEN];
+};
+
+/* Helper functions available */
+struct dir_entry* find_free_entry(void);
+
+/* Function prototypes */
+
+/**
+ * Add a new directory entry with the given name and inode number.
+ * @param name Null-terminated filename; max length MAX_NAME_LEN
+ * @param target_inode Inode number to associate with this entry
+ * @return 0 on success, -1 if directory full, -ENAMETOOLONG if name too long
+ */
+int add_dir_entry(const char *name, uint32_t target_inode);
+
+/**
+ * Look up a directory entry by name.
+ * @param name Null-terminated filename to search for
+ * @return Pointer to dir_entry if found, NULL if not found
+ */
+struct dir_entry* lookup_entry(const char *name);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

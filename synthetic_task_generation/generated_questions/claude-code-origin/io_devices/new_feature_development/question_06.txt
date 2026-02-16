@@ -1,0 +1,249 @@
+# New Feature Development Question 6: Add Error Recovery Mechanisms
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** I/O Devices, Error Handling, Recovery
+**Language:** C
+
+**Task:**
+Implement comprehensive error recovery for device drivers. The system should support
+retry logic, device reset on threshold, custom recovery policies, and error statistics.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+
+#define MAX_DEVICES 16
+#define MAX_REQUESTS 256
+#define MAX_ID_LEN 32
+
+/* Error types */
+#define ERR_TIMEOUT  0
+#define ERR_CRC      1
+#define ERR_PROTOCOL 2
+#define ERR_HARDWARE 3
+#define ERR_TYPE_COUNT 4
+
+/* Recovery actions */
+#define ACTION_RETRY     0
+#define ACTION_RESET     1
+#define ACTION_FAIL      2
+#define ACTION_RECOVERED 3
+
+struct device {
+    char id[MAX_ID_LEN];
+    bool needs_reset;
+};
+
+struct request {
+    int id;
+    int retry_count;
+};
+
+struct recovery_policy {
+    int action;
+    int max_retries;
+    int delay_ms;
+};
+
+struct error_recovery {
+    int max_retries;
+    int reset_threshold;
+    int consecutive_errors;
+    int error_counts[ERR_TYPE_COUNT];
+    int total_errors;
+    struct recovery_policy policies[ERR_TYPE_COUNT];
+    int request_retries[MAX_REQUESTS];
+};
+
+/* Initialize error recovery system */
+void recovery_init(struct error_recovery *er, int max_retries, int reset_threshold);
+
+/* Handle device error.
+ * Returns: ACTION_RETRY, ACTION_RESET, ACTION_FAIL, or ACTION_RECOVERED
+ */
+int recovery_handle_error(struct error_recovery *er, struct device *dev,
+                          int error_type, struct request *req);
+
+/* Perform device reset and reinitialize.
+ * Returns true if reset successful.
+ */
+bool recovery_reset_device(struct error_recovery *er, struct device *dev);
+
+/* Get error statistics by type.
+ * counts: output array of ERR_TYPE_COUNT elements
+ */
+void recovery_get_error_stats(struct error_recovery *er, int counts[ERR_TYPE_COUNT]);
+
+/* Check if device is healthy based on recent errors */
+bool recovery_is_device_healthy(struct error_recovery *er, const char *device_id);
+
+/* Set custom recovery policy for error type */
+void recovery_set_policy(struct error_recovery *er, int error_type,
+                         struct recovery_policy *policy);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_DEVICES 16
+#define MAX_REQUESTS 256
+#define MAX_ID_LEN 32
+
+#define ERR_TIMEOUT  0
+#define ERR_CRC      1
+#define ERR_PROTOCOL 2
+#define ERR_HARDWARE 3
+#define ERR_TYPE_COUNT 4
+
+#define ACTION_RETRY     0
+#define ACTION_RESET     1
+#define ACTION_FAIL      2
+#define ACTION_RECOVERED 3
+
+struct device {
+    char id[MAX_ID_LEN];
+    bool needs_reset;
+};
+
+struct request {
+    int id;
+    int retry_count;
+};
+
+struct recovery_policy {
+    int action;
+    int max_retries;
+    int delay_ms;
+};
+
+struct error_recovery {
+    int max_retries;
+    int reset_threshold;
+    int consecutive_errors;
+    int error_counts[ERR_TYPE_COUNT];
+    int total_errors;
+    struct recovery_policy policies[ERR_TYPE_COUNT];
+    int request_retries[MAX_REQUESTS];
+};
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct error_recovery er;
+    struct device dev;
+    struct request req;
+
+    strcpy(dev.id, "dev1");
+    dev.needs_reset = false;
+
+    /* Test 1: Retry on timeout */
+    recovery_init(&er, 3, 5);
+    req.id = 1;
+    req.retry_count = 0;
+    int action = recovery_handle_error(&er, &dev, ERR_TIMEOUT, &req);
+    if (action == ACTION_RETRY) {
+        printf("Test 1 (retry on timeout): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (retry on timeout): FAIL (action=%d)\n", action);
+    }
+
+    /* Test 2: Reset after threshold consecutive errors */
+    recovery_init(&er, 3, 5);
+    for (int i = 0; i < 5; i++) {
+        req.id = i;
+        req.retry_count = 0;
+        recovery_handle_error(&er, &dev, ERR_TIMEOUT, &req);
+    }
+    req.id = 100;
+    req.retry_count = 0;
+    action = recovery_handle_error(&er, &dev, ERR_TIMEOUT, &req);
+    if (action == ACTION_RESET) {
+        printf("Test 2 (reset after threshold): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (reset after threshold): FAIL (action=%d)\n", action);
+    }
+
+    /* Test 3: Fail after max retries for same request */
+    recovery_init(&er, 3, 10);
+    req.id = 1;
+    req.retry_count = 0;
+    for (int i = 0; i < 4; i++) {
+        action = recovery_handle_error(&er, &dev, ERR_TIMEOUT, &req);
+    }
+    if (action == ACTION_FAIL) {
+        printf("Test 3 (fail after max retries): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (fail after max retries): FAIL (action=%d)\n", action);
+    }
+
+    /* Test 4: Error stats tracking */
+    recovery_init(&er, 3, 10);
+    req.id = 1;
+    recovery_handle_error(&er, &dev, ERR_TIMEOUT, &req);
+    req.id = 2;
+    recovery_handle_error(&er, &dev, ERR_CRC, &req);
+    req.id = 3;
+    recovery_handle_error(&er, &dev, ERR_TIMEOUT, &req);
+    int counts[ERR_TYPE_COUNT];
+    recovery_get_error_stats(&er, counts);
+    if (counts[ERR_TIMEOUT] == 2 && counts[ERR_CRC] == 1) {
+        printf("Test 4 (error stats): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (error stats): FAIL (timeout=%d, crc=%d)\n",
+               counts[ERR_TIMEOUT], counts[ERR_CRC]);
+    }
+
+    /* Test 5: Custom policy */
+    recovery_init(&er, 3, 10);
+    struct recovery_policy policy = {ACTION_FAIL, 1, 0};
+    recovery_set_policy(&er, ERR_HARDWARE, &policy);
+    req.id = 1;
+    action = recovery_handle_error(&er, &dev, ERR_HARDWARE, &req);
+    if (action == ACTION_FAIL) {
+        printf("Test 5 (custom policy): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (custom policy): FAIL (action=%d)\n", action);
+    }
+
+    /* Test 6: Device reset function */
+    recovery_init(&er, 3, 5);
+    dev.needs_reset = true;
+    bool reset_ok = recovery_reset_device(&er, &dev);
+    if (reset_ok) {
+        printf("Test 6 (device reset): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (device reset): FAIL\n");
+    }
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 6/6 (100%)

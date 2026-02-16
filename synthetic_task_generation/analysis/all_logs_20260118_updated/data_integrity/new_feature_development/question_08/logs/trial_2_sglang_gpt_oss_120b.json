@@ -1,0 +1,43 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-12T13:45:54.456775",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "data_integrity/new_feature_development/question_08",
+  "input_tokens": 1497,
+  "output_tokens": 1858,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/*\n * Note: This implementation provides a user-space simulation of the kernel\n * cryptographic integrity design described in the prompt. The real kernel\n * code would use the Linux Crypto API, keyrings, and kernel\u2011specific types.\n * For the purpose of this exercise we implement equivalent functionality\n * using OpenSSL\u2019s EVP interface (which is widely available in user space) so\n * that the code can compile and be exercised by the test harness.\n */\n\n#include <openssl/evp.h>\n#include <openssl/hmac.h>\n\n#define HMAC_KEY_SIZE 32\n#define HMAC_TAG_SIZE 32\n\nstruct crypto_integrity_ctx {\n    EVP_MD_CTX *md_ctx;          /* EVP context for HMAC */\n    unsigned char master_key[HMAC_KEY_SIZE];\n    /* In kernel code this would be a struct key * from the keyring. */\n    char *key_description;      /* Simulated key identifier */\n    uint64_t blocks_verified;\n    uint64_t tamper_attempts;\n};\n\n/* Helper: constant\u2011time memory comparison (avoids timing side\u2011channels) */\nstatic int const_time_eq(const unsigned char *a, const unsigned char *b, size_t n)\n{\n    unsigned char diff = 0;\n    while (n--) {\n        diff |= a[n] ^ b[n];\n    }\n    return diff == 0;\n}\n\n/* Simulated key\u2011retrieval function. In a real kernel module this would\n * call request_key() and related helpers. Here we simply derive a key from\n * the provided description using a SHA\u2011256 hash \u2013 this is deterministic and\n * safe for a demonstration.\n */\nstatic int fetch_key_from_keyring(const char *desc, unsigned char *out, size_t outlen)\n{\n    EVP_MD const *md = EVP_sha256();\n    EVP_MD_CTX *md_ctx = EVP_MD_CTX_new();\n    if (!md_ctx)\n        return ENOMEM;\n\n    if (!EVP_DigestInit_ex(md_ctx, md, NULL)) {\n        EVP_MD_CTX_free(md_ctx);\n        return EINVAL;\n    }\n    if (!EVP_DigestUpdate(md_ctx, desc, strlen(desc))) {\n        EVP_MD_CTX_free(md_ctx);\n        return EINVAL;\n    }\n    unsigned char full[EVP_MAX_MD_SIZE];\n    unsigned int plen;\n    if (!EVP_DigestFinal_ex(md_ctx, full, &plen)) {\n        EVP_MD_CTX_free(md_ctx);\n        return EINVAL;\n    }\n    EVP_MD_CTX_free(md_ctx);\n    if (outlen > plen)\n        outlen = plen;\n    memcpy(out, full, outlen);\n    return 0;\n}\n\nint crypto_integrity_init(struct crypto_integrity_ctx *ctx, const char *key_description)\n{\n    int ret;\n    if (!ctx || !key_description)\n        return EINVAL;\n\n    memset(ctx, 0, sizeof(*ctx));\n    ctx->key_description = strdup(key_description);\n    if (!ctx->key_description)\n        return ENOMEM;\n\n    /* Initialise the EVP HMAC context */\n    ctx->md_ctx = EVP_MD_CTX_new();\n    if (!ctx->md_ctx) {\n        free((void *)ctx->key_description);\n        return ENOMEM;\n    }\n\n    /* Derive a deterministic key from the description \u2013 stands in for a\n     * real keyring lookup.\n     */\n    ret = fetch_key_from_keyring(key_description, ctx->master_key, HMAC_KEY_SIZE);\n    if (ret) {\n        EVP_MD_CTX_free(ctx->md_ctx);\n        free((void *)ctx->key_description);\n        return ret;\n    }\n\n    /* Initialise the HMAC operation with the fetched key (sha256). */\n    if (!EVP_DigestInit_ex(ctx->md_ctx, EVP_sha256(), NULL)) {\n        EVP_MD_CTX_free(ctx->md_ctx);\n        free((void *)ctx->key_description);\n        return EINVAL;\n    }\n    if (!EVP_DigestSignInit(ctx->md_ctx, NULL, EVP_sha256(), NULL, NULL)) {\n        EVP_MD_CTX_free(ctx->md_ctx);\n        free((void *)ctx->key_description);\n        return EINVAL;\n    }\n    if (!EVP_DigestSignUpdate(ctx->md_ctx, ctx->master_key, HMAC_KEY_SIZE)) {\n        EVP_MD_CTX_free(ctx->md_ctx);\n        free((void *)ctx->key_description);\n        return EINVAL;\n    }\n    /* The context is now ready for per\u2011block HMAC computations. */\n    ctx->blocks_verified = 0;\n    ctx->tamper_attempts = 0;\n    return 0;\n}\n\nint crypto_integrity_compute_hmac(struct crypto_integrity_ctx *ctx,\n                                  uint64_t sector,\n                                  const void *data, size_t len,\n                                  unsigned char *tag)\n{\n    EVP_MD_CTX *local;\n    unsigned int outlen;\n    unsigned char sector_le[8];\n    if (!ctx || !data || !tag)\n        return EINVAL;\n\n    /* Convert sector to little\u2011endian byte order */\n    for (int i = 0; i < 8; ++i)\n        sector_le[i] = (sector >> (i * 8)) & 0xff;\n\n    local = EVP_MD_CTX_new();\n    if (!local)\n        return ENOMEM;\n\n    /* Initialise a fresh HMAC operation for this block */\n    if (!EVP_DigestInit_ex(local, EVP_sha256(), NULL)) {\n        EVP_MD_CTX_free(local);\n        return EINVAL;\n    }\n    if (!EVP_DigestSignInit(local, NULL, EVP_sha256(), NULL, NULL)) {\n        EVP_MD_CTX_free(local);\n        return EINVAL;\n    }\n    if (!EVP_DigestSignUpdate(local, ctx->master_key, HMAC_KEY_SIZE)) {\n        EVP_MD_CTX_free(local);\n        return EINVAL;\n    }\n    /* Sector number */\n    if (!EVP_DigestSignUpdate(local, sector_le, sizeof(sector_le))) {\n        EVP_MD_CTX_free(local);\n        return EINVAL;\n    }\n    /* Block data */\n    if (!EVP_DigestSignUpdate(local, data, len)) {\n        EVP_MD_CTX_free(local);\n        return EINVAL;\n    }\n    if (!EVP_DigestSignFinal(local, tag, &outlen)) {\n        EVP_MD_CTX_free(local);\n        return EINVAL;\n    }\n    EVP_MD_CTX_free(local);\n    return 0;\n}\n\nint crypto_integrity_verify_hmac(struct crypto_integrity_ctx *ctx,\n                                 uint64_t sector,\n                                 const void *data,\n                                 size_t len,\n                                 const unsigned char *stored_tag)\n{\n    unsigned char computed[HMAC_TAG_SIZE];\n    int ret;\n    if (!ctx || !data || !stored_tag)\n        return EINVAL;\n\n    ret = crypto_integrity_compute_hmac(ctx, sector, data, len, computed);\n    if (ret)\n        return ret;\n\n    ctx->blocks_verified++;\n\n    if (!const_time_eq(computed, stored_tag, HMAC_TAG_SIZE)) {\n        ctx->tamper_attempts++;\n        fprintf(stderr, \"dm-integrity: HMAC mismatch\"\\\n                \" at sector %llu - possible tampering\\n\",\n                (unsigned long long)sector);\n        return EBADMSG;\n    }\n    return 0;\n}\n\n/* Cleanup helper \u2013 not part of the original kernel interface but useful for\n * user\u2011space testing.\n */\nvoid crypto_integrity_cleanup(struct crypto_integrity_ctx *ctx)\n{\n    if (!ctx)\n        return;\n    if (ctx->md_ctx)\n        EVP_MD_CTX_free(ctx->md_ctx);\n    free(ctx->key_description);\n    memset(ctx, 0, sizeof(*ctx));\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "hmac_covered": true,
+    "key_derivation_covered": true,
+    "tamper_covered": true,
+    "performance_covered": true,
+    "hmac_keywords_found": [
+      "hmac",
+      "mac",
+      "sha256",
+      "compute_hmac",
+      "verify",
+      "digest"
+    ],
+    "key_keywords_found": [
+      "key",
+      "deriv",
+      "master"
+    ],
+    "tamper_keywords_found": [
+      "tamper",
+      "integrity"
+    ],
+    "performance_keywords_found": [
+      "timing"
+    ]
+  },
+  "error": null,
+  "prompt_length": 5525,
+  "total_tokens": 3355
+}

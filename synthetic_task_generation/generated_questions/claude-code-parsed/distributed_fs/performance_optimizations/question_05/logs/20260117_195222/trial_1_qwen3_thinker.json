@@ -1,0 +1,30 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-18T14:30:43.864588",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260117_195222",
+  "question_path": "distributed_fs/performance_optimizations/question_05",
+  "input_tokens": 1358,
+  "output_tokens": 8747,
+  "total_tokens": 10105,
+  "prompt_length": 6212,
+  "llm_response": {
+    "code": "#include <string.h>\n#include <stdbool.h>\n\nstatic void send_client_batch(callback_manager_t *mgr, client_info_t *client) {\n    if (client->pending_count == 0) return;\n    const char *paths[client->pending_count];\n    for (int i = 0; i < client->pending_count; i++) {\n        paths[i] = client->pending[i].path;\n    }\n    client->handler(paths, client->pending_count);\n    mgr->callback_rpc_count++;\n    mgr->total_notifications += client->pending_count;\n    client->pending_count = 0;\n}\n\nstatic void add_notification(callback_manager_t *mgr, client_info_t *client, const char *path) {\n    for (int i = 0; i < client->pending_count; i++) {\n        if (strcmp(client->pending[i].path, path) == 0) {\n            return;\n        }\n    }\n\n    if (client->pending_count >= MAX_PENDING_NOTIFICATIONS) {\n        send_client_batch(mgr, client);\n    }\n\n    strcpy(client->pending[client->pending_count].path, path);\n    client->pending[client->pending_count].in_use = true;\n    client->pending_count++;\n\n    if (client->pending_count == mgr->max_batch_size) {\n        send_client_batch(mgr, client);\n    }\n}\n\nvoid callback_manager_init(callback_manager_t *mgr, float callback_latency_ms,\n                           int max_batch_size, float batch_timeout_ms) {\n    mgr->callback_latency_ms = callback_latency_ms;\n    mgr->max_batch_size = max_batch_size;\n    mgr->batch_timeout_ms = batch_timeout_ms;\n    mgr->callback_rpc_count = 0;\n    mgr->total_notifications = 0;\n    mgr->client_count = 0;\n    for (int i = 0; i < MAX_CLIENTS; i++) {\n        mgr->clients[i].in_use = false;\n        mgr->clients[i].cached_count = 0;\n        mgr->clients[i].pending_count = 0;\n    }\n}\n\nint register_client(callback_manager_t *mgr, const char *client_id) {\n    for (int i = 0; i < MAX_CLIENTS; i++) {\n        if (!mgr->clients[i].in_use) {\n            strcpy(mgr->clients[i].client_id, client_id);\n            mgr->clients[i].in_use = true;\n            mgr->clients[i].cached_count = 0;\n            mgr->clients[i].pending_count = 0;\n            mgr->client_count++;\n            return 0;\n        }\n    }\n    return -1;\n}\n\nint client_caches_file(callback_manager_t *mgr, const char *client_id, const char *path) {\n    for (int i = 0; i < MAX_CLIENTS; i++) {\n        if (mgr->clients[i].in_use && strcmp(mgr->clients[i].client_id, client_id) == 0) {\n            client_info_t *client = &mgr->clients[i];\n            for (int j = 0; j < client->cached_count; j++) {\n                if (strcmp(client->cached_files[j].path, path) == 0) {\n                    return 0;\n                }\n            }\n            if (client->cached_count < MAX_CACHED_FILES) {\n                strcpy(client->cached_files[client->cached_count].path, path);\n                client->cached_files[client->cached_count].in_use = true;\n                client->cached_count++;\n                return 0;\n            }\n            return -1;\n        }\n    }\n    return -1;\n}\n\nvoid notify_file_modified(callback_manager_t *mgr, const char *path,\n                          const char *modifier_client_id) {\n    for (int i = 0; i < MAX_CLIENTS; i++) {\n        client_info_t *client = &mgr->clients[i];\n        if (!client->in_use) continue;\n        if (strcmp(client->client_id, modifier_client_id) == 0) continue;\n        for (int j = 0; j < client->cached_count; j++) {\n            if (strcmp(client->cached_files[j].path, path) == 0) {\n                add_notification(mgr, client, path);\n                break;\n            }\n        }\n    }\n}\n\nvoid notify_files_modified(callback_manager_t *mgr, const char **paths, int paths_count,\n                           const char *modifier_client_id) {\n    for (int k = 0; k < paths_count; k++) {\n        notify_file_modified(mgr, paths[k], modifier_client_id);\n    }\n}\n\nvoid flush_pending(callback_manager_t *mgr) {\n    for (int i = 0; i < MAX_CLIENTS; i++) {\n        client_info_t *client = &mgr->clients[i];\n        if (client->in_use && client->pending_count > 0) {\n            send_client_batch(mgr, client);\n        }\n    }\n}\n\nint get_stats(callback_manager_t *mgr, int *callback_rpc_count) {\n    *callback_rpc_count = mgr->callback_rpc_count;\n    return mgr->total_notifications;\n}"
+  },
+  "score": 0.8599999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8599999999999999,
+    "code_compiled": true,
+    "output": "Test 1 (Basic callback): PASS\nTest 2 (Batching reduces RPC): PASS - 0 RPCs for 20 notifications\nTest 3 (All delivered): FAIL - only 0 of 20 delivered\nTest 4 (Multiple clients): PASS\nTest 5 (Performance 70% reduction): PASS - 96.0% reduction\nScore: 4/5\nPERF_TIME: 0.001164\n",
+    "tests_passed": 4,
+    "tests_total": 5,
+    "correctness_score": 0.8,
+    "performance_score": 1.0,
+    "student_time": 0.001164,
+    "reference_time": 0.006038,
+    "performance_ratio": 0.1927790659158662
+  },
+  "error": null,
+  "error_traceback": null
+}

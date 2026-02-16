@@ -1,0 +1,59 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T22:13:33.725561",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_215529",
+  "question_path": "data_integrity/new_feature_development/question_04",
+  "input_tokens": 1434,
+  "output_tokens": 5121,
+  "total_tokens": 6555,
+  "prompt_length": 5450,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Bit counting helper function */\nstatic int hweight8(uint8_t x) {\n    int count = 0;\n    while (x) {\n        count += (x & 1);\n        x >>= 1;\n    }\n    return count;\n}\n\n/* Helper to check if buffer is all zeros */\nstatic bool is_all_zeros(const uint8_t *data, size_t len) {\n    for (size_t i = 0; i < len; i++) {\n        if (data[i] != 0) {\n            return false;\n        }\n    }\n    return true;\n}\n\n/* Check for misdirected write - assumes sector metadata in first 8 bytes */\nstatic bool is_valid_but_wrong_sector(const uint8_t *expected, const uint8_t *actual, \n                                      size_t len, sector_t expected_sector) {\n    /* Simple check: actual data contains valid sector number not matching expected */\n    if (len < sizeof(sector_t)) {\n        return false;\n    }\n    \n    sector_t actual_sector = *(const sector_t *)actual;\n    sector_t expected_in_data = *(const sector_t *)expected;\n    \n    /* If sector numbers differ but both look valid (non-zero) */\n    if (actual_sector != 0 && actual_sector != expected_sector && \n        actual_sector != expected_in_data) {\n        return true;\n    }\n    return false;\n}\n\n/* Check for torn write - looks for partial pattern match */\nstatic bool has_partial_write_signature(const uint8_t *expected, const uint8_t *actual, \n                                       size_t len) {\n    if (len < 64) {\n        return false;\n    }\n    \n    /* Check if first half matches but second half doesn't */\n    size_t half = len / 2;\n    bool first_half_match = (memcmp(expected, actual, half) == 0);\n    bool second_half_match = (memcmp(expected + half, actual + half, len - half) == 0);\n    \n    /* Torn write: one half matches, other doesn't */\n    return (first_half_match != second_half_match);\n}\n\n/* Check for sequential corruption pattern */\nstatic bool has_sequential_pattern(const uint8_t *actual, size_t len) {\n    if (len < 2) {\n        return false;\n    }\n    \n    /* Check for repeating patterns or sequential values */\n    for (size_t i = 1; i < len; i++) {\n        if (actual[i] != actual[i-1] + 1 && actual[i] != actual[i-1]) {\n            return false;\n        }\n    }\n    return true;\n}\n\nvoid forensics_init(struct corruption_forensics *cf, const char *device_name) {\n    INIT_LIST_HEAD(&cf->events);\n    spin_lock_init(&cf->lock);\n    atomic_set(&cf->event_count, 0);\n    memset(cf->by_pattern, 0, sizeof(cf->by_pattern));\n    strscpy(cf->device_name, device_name, sizeof(cf->device_name));\n    cf->device_wwid = 0; /* Would be populated from device info */\n}\n\nstruct corruption_event *forensics_analyze(struct corruption_forensics *cf,\n                                          sector_t sector,\n                                          const uint8_t *expected,\n                                          const uint8_t *actual,\n                                          size_t len) {\n    struct corruption_event *event;\n    size_t i;\n    int bit_diff = 0;\n\n    event = malloc(sizeof(*event));\n    if (!event) {\n        return NULL;\n    }\n\n    event->sector = sector;\n    event->timestamp_jiffies = jiffies;\n\n    /* Count bit differences */\n    for (i = 0; i < len && i < 512; i++) { /* Limit to sector size */\n        uint8_t xor = expected[i] ^ actual[i];\n        bit_diff += hweight8(xor);\n    }\n    event->bit_diff_count = bit_diff;\n\n    /* Identify pattern */\n    if (bit_diff == 0) {\n        free(event);\n        return NULL; /* No corruption */\n    } else if (bit_diff == 1) {\n        event->pattern = PATTERN_SINGLE_BIT_FLIP;\n        event->cause = CAUSE_COSMIC_RAY;\n    } else if (bit_diff <= 3) {\n        event->pattern = PATTERN_MULTI_BIT_FLIP;\n        event->cause = CAUSE_MEMORY_ERROR;\n    } else if (is_all_zeros(actual, len)) {\n        event->pattern = PATTERN_ZEROED_BLOCK;\n        event->cause = CAUSE_LOST_WRITE;\n    } else if (is_valid_but_wrong_sector(expected, actual, len, sector)) {\n        event->pattern = PATTERN_MISDIRECTED_WRITE;\n        event->cause = CAUSE_CONTROLLER_BUG;\n    } else if (has_partial_write_signature(expected, actual, len)) {\n        event->pattern = PATTERN_TORN_WRITE;\n        event->cause = CAUSE_POWER_FAILURE;\n    } else if (has_sequential_pattern(actual, len)) {\n        event->pattern = PATTERN_RANDOM;\n        event->cause = CAUSE_FIRMWARE_BUG;\n    } else {\n        event->pattern = PATTERN_RANDOM;\n        event->cause = CAUSE_UNKNOWN;\n    }\n\n    /* Store samples for later analysis */\n    size_t sample_len = (len < 64) ? len : 64;\n    memcpy(event->expected_sample, expected, sample_len);\n    memcpy(event->actual_sample, actual, sample_len);\n    \n    if (len < 64) {\n        memset(event->expected_sample + len, 0, 64 - len);\n        memset(event->actual_sample + len, 0, 64 - len);\n    }\n\n    /* Add to event list */\n    spin_lock(&cf->lock);\n    list_add_tail(&event->list, &cf->events);\n    atomic_inc(&cf->event_count);\n    if (event->pattern >= 0 && event->pattern < 8) {\n        atomic_inc(&cf->by_pattern[event->pattern]);\n    }\n    spin_unlock(&cf->lock);\n\n    printf(\"dm-integrity: corruption at sector %llu, pattern=%d, cause=%d, bit_diff=%u\\n\",\n           (unsigned long long)sector, event->pattern, event->cause, event->bit_diff_count);\n\n    return event;\n}\n\n/* Generate diagnostic report */\nvoid forensics_generate_report(struct corruption_forensics *cf, FILE *out) {\n    struct corruption_event *event;\n    int total = atomic_read(&cf->event_count);\n    \n    fprintf(out, \"\\n=== Corruption Forensics Report ===\\n\");\n    fprintf(out, \"Device: %s\\n\", cf->device_name);\n    fprintf(out, \"Total corruption events: %d\\n\", total);\n    fprintf(out, \"\\nPattern distribution:\\n\");\n    \n    const char *pattern_names[] = {\n        \"UNKNOWN\", \"SINGLE_BIT_FLIP\", \"MULTI_BIT_FLIP\",\n        \"ZEROED_BLOCK\", \"MISDIRECTED_WRITE\", \"TORN_WRITE\",\n        \"RANDOM\"\n    };\n    \n    for (int i = 0; i < 7; i++) {\n        int count = atomic_read(&cf->by_pattern[i]);\n        if (count > 0) {\n            fprintf(out, \"  %s: %d (%.1f%%)\\n\", \n                   pattern_names[i], count, \n                   total ? (100.0 * count / total) : 0.0);\n        }\n    }\n    \n    fprintf(out, \"\\nRecent events:\\n\");\n    spin_lock(&cf->lock);\n    list_for_each_entry(event, &cf->events, list) {\n        fprintf(out, \"  Sector %llu: pattern=%s, cause=%d, bit_diff=%u\\n\",\n               (unsigned long long)event->sector,\n               pattern_names[event->pattern],\n               event->cause,\n               event->bit_diff_count);\n    }\n    spin_unlock(&cf->lock);\n}\n\n/* Correlate with hardware events (simplified) */\nvoid forensics_correlate_hardware(struct corruption_forensics *cf,\n                                 const char *hw_event_log) {\n    FILE *log = fopen(hw_event_log, \"r\");\n    if (!log) {\n        return;\n    }\n    \n    /* Simple correlation: check if hardware events coincide with corruption timestamps */\n    char line[256];\n    while (fgets(line, sizeof(line), log)) {\n        /* Parse hardware event line - simplified */\n        if (strstr(line, \"ECC_ERROR\") || strstr(line, \"UNCORRECTABLE\")) {\n            printf(\"Found hardware ECC error near corruption events\\n\");\n            /* Would correlate timestamps here */\n        }\n    }\n    fclose(log);\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "pattern_covered": true,
+    "root_cause_covered": true,
+    "correlation_covered": true,
+    "reporting_covered": true,
+    "pattern_keywords_found": [
+      "pattern",
+      "zero",
+      "misdirect",
+      "torn",
+      "partial",
+      "xor",
+      "difference",
+      "analyze",
+      "identify"
+    ],
+    "root_cause_keywords_found": [
+      "cause",
+      "cosmic",
+      "memory",
+      "controller",
+      "power",
+      "bug",
+      "failure",
+      "error",
+      "hardware"
+    ],
+    "correlation_keywords_found": [
+      "correlat",
+      "hardware",
+      "event",
+      "log",
+      "time",
+      "sector"
+    ],
+    "reporting_keywords_found": [
+      "report",
+      "analysis"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,153 @@
+# Debugging Question 1: Imap Not Updated After Inode Write
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** LFS, Inode Map, Address Update
+**Language:** C
+
+**Context:**
+In LFS, when an inode is written to a new location in the log, the inode map must be updated to reflect this new address. This buggy code writes the inode but fails to update the imap.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3  #include <string.h>
+  4
+  5  #define MAX_INODES 256
+  6  #define SEGMENT_SIZE 4096
+  7
+  8  typedef struct {
+  9      int32_t imap[MAX_INODES];      /* inode_num -> disk_addr */
+ 10      uint8_t segment_buffer[SEGMENT_SIZE];
+ 11      size_t segment_offset;
+ 12  } LFS;
+ 13
+ 14  void lfs_init(LFS *fs) {
+ 15      memset(fs->imap, -1, sizeof(fs->imap));
+ 16      fs->segment_offset = 0;
+ 17  }
+ 18
+ 19  int32_t lfs_write_inode(LFS *fs, int inode_num, const uint8_t *data, size_t len) {
+ 20      if (inode_num < 0 || inode_num >= MAX_INODES) return -1;
+ 21      if (fs->segment_offset + len > SEGMENT_SIZE) return -1;
+ 22
+ 23      int32_t disk_addr = fs->segment_offset;
+ 24      memcpy(fs->segment_buffer + fs->segment_offset, data, len);
+ 25      fs->segment_offset += len;
+ 26
+ 27      /* BUG: imap not updated with new inode location! */
+ 28      return disk_addr;
+ 29  }
+ 30
+ 31  int32_t lfs_lookup_inode(LFS *fs, int inode_num) {
+ 32      if (inode_num < 0 || inode_num >= MAX_INODES) return -1;
+ 33      return fs->imap[inode_num];
+ 34  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 28 (missing imap update before return)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 19  int32_t lfs_write_inode(LFS *fs, int inode_num, const uint8_t *data, size_t len) {
+ 20      if (inode_num < 0 || inode_num >= MAX_INODES) return -1;
+ 21      if (fs->segment_offset + len > SEGMENT_SIZE) return -1;
+ 22
+ 23      int32_t disk_addr = fs->segment_offset;
+ 24      memcpy(fs->segment_buffer + fs->segment_offset, data, len);
+ 25      fs->segment_offset += len;
+ 26
+ 27      /* FIX: Update imap with new inode location */
+ 28      fs->imap[inode_num] = disk_addr;
+ 29      return disk_addr;
+ 30  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_INODES 256
+#define SEGMENT_SIZE 4096
+
+typedef struct {
+    int32_t imap[MAX_INODES];
+    uint8_t segment_buffer[SEGMENT_SIZE];
+    size_t segment_offset;
+} LFS;
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    LFS fs;
+
+    /* Test 1: Write and lookup finds inode */
+    lfs_init(&fs);
+    uint8_t data[] = "inode_data";
+    int32_t addr = lfs_write_inode(&fs, 1, data, sizeof(data));
+    if (addr >= 0 && lfs_lookup_inode(&fs, 1) == addr) {
+        printf("Test 1 (write updates imap): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (write updates imap): FAIL\n");
+    }
+
+    /* Test 2: Multiple writes */
+    int32_t addr2 = lfs_write_inode(&fs, 2, data, sizeof(data));
+    if (lfs_lookup_inode(&fs, 1) == addr && lfs_lookup_inode(&fs, 2) == addr2) {
+        printf("Test 2 (multiple inodes): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (multiple inodes): FAIL\n");
+    }
+
+    /* Test 3: Update existing inode */
+    int32_t addr3 = lfs_write_inode(&fs, 1, data, sizeof(data));
+    if (lfs_lookup_inode(&fs, 1) == addr3 && addr3 != addr) {
+        printf("Test 3 (update inode): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (update inode): FAIL\n");
+    }
+
+    /* Test 4: Invalid inode number */
+    if (lfs_write_inode(&fs, -1, data, sizeof(data)) == -1 &&
+        lfs_write_inode(&fs, 300, data, sizeof(data)) == -1) {
+        printf("Test 4 (invalid inode): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (invalid inode): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+    if "28" in line_answer or "27" in line_answer:
+        score += 0.3
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+    return {"score": score, "line_correct": "28" in line_answer or "27" in line_answer,
+            "tests_passed": result.passed, "tests_total": result.total}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

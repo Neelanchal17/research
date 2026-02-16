@@ -1,0 +1,25 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-17T15:14:40.373752",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "raid/basic_implementation/question_05",
+  "input_tokens": 1208,
+  "output_tokens": 2266,
+  "total_tokens": 3474,
+  "prompt_length": 4867,
+  "llm_response": {
+    "code": "#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <stddef.h>\n\n/* Count the number of dirty entries in the cache */\nint cache_dirty_count(CachedRAID *array)\n{\n    if (!array)\n        return 0;\n    int cnt = 0;\n    for (int i = 0; i < array->cache_count; ++i) {\n        if (array->cache[i].dirty)\n            ++cnt;\n    }\n    return cnt;\n}\n\n/* Flush all dirty entries to the underlying disks and mark them clean */\nvoid cache_flush(CachedRAID *array)\n{\n    if (!array)\n        return;\n    for (int i = 0; i < array->cache_count; ++i) {\n        if (array->cache[i].dirty) {\n            int d = array->cache[i].disk;\n            int s = array->cache[i].stripe;\n            memcpy(array->disks[d][s], array->cache[i].data, BLOCK_SIZE);\n            array->cache[i].dirty = false;\n        }\n    }\n    /* Count this as one flush operation */\n    array->flushes++;\n}\n\n/* Initialise the RAID structure and its cache */\nvoid cache_init(CachedRAID *array, int max_cache_size)\n{\n    if (!array)\n        return;\n    if (max_cache_size < 1)\n        max_cache_size = 1;\n    if (max_cache_size > MAX_CACHE_ENTRIES)\n        max_cache_size = MAX_CACHE_ENTRIES;\n\n    array->max_cache_size = max_cache_size;\n    array->cache_count = 0;\n    array->total_writes = 0;\n    array->cache_hits = 0;\n    array->flushes = 0;\n\n    /* Zero the underlying disks */\n    memset(array->disks, 0, sizeof(array->disks));\n    /* Zero the cache entries */\n    memset(array->cache, 0, sizeof(array->cache));\n}\n\n/* Read data, using cache if possible */\nvoid cache_read(CachedRAID *array, int stripe, int disk, uint8_t *output)\n{\n    if (!array || !output)\n        return;\n    for (int i = 0; i < array->cache_count; ++i) {\n        if (array->cache[i].stripe == stripe && array->cache[i].disk == disk) {\n            memcpy(output, array->cache[i].data, BLOCK_SIZE);\n            array->cache_hits++;\n            return;\n        }\n    }\n    /* Not found in cache \u2013 read from the underlying storage */\n    memcpy(output, array->disks[disk][stripe], BLOCK_SIZE);\n}\n\n/* Write data into the cache, evicting if necessary */\nvoid cache_write(CachedRAID *array, int stripe, int disk, uint8_t *data)\n{\n    if (!array || !data)\n        return;\n\n    /* Search for an existing cache entry */\n    for (int i = 0; i < array->cache_count; ++i) {\n        if (array->cache[i].stripe == stripe && array->cache[i].disk == disk) {\n            memcpy(array->cache[i].data, data, BLOCK_SIZE);\n            array->cache[i].dirty = true;\n            array->cache[i].age = ++array->total_writes;\n            array->total_writes++;\n            return;\n        }\n    }\n\n    /* No existing entry \u2013 need to add a new one */\n    if (array->cache_count < array->max_cache_size) {\n        int idx = array->cache_count;\n        array->cache[idx].stripe = stripe;\n        array->cache[idx].disk = disk;\n        memcpy(array->cache[idx].data, data, BLOCK_SIZE);\n        array->cache[idx].dirty = true;\n        array->cache[idx].age = ++array->total_writes;\n        array->cache_count++;\n        array->total_writes++;\n        return;\n    }\n\n    /* Cache is full \u2013 evict the oldest entry */\n    int oldest_idx = 0;\n    int oldest_age = array->cache[0].age;\n    for (int i = 1; i < array->cache_count; ++i) {\n        if (array->cache[i].age < oldest_age) {\n            oldest_age = array->cache[i].age;\n            oldest_idx = i;\n        }\n    }\n\n    /* If the evicted entry is dirty, write it back to disk */\n    if (array->cache[oldest_idx].dirty) {\n        int ev_disk = array->cache[oldest_idx].disk;\n        int ev_stripe = array->cache[oldest_idx].stripe;\n        memcpy(array->disks[ev_disk][ev_stripe], array->cache[oldest_idx].data, BLOCK_SIZE);\n        array->flushes++;\n    }\n\n    /* Replace the evicted slot with the new entry */\n    array->cache[oldest_idx].stripe = stripe;\n    array->cache[oldest_idx].disk = disk;\n    memcpy(array->cache[oldest_idx].data, data, BLOCK_SIZE);\n    array->cache[oldest_idx].dirty = true;\n    array->cache[oldest_idx].age = ++array->total_writes;\n    array->total_writes++;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 4,
+    "total": 4,
+    "compiled": true,
+    "output": "Test 1 (write to cache): PASS\nTest 2 (read from cache): PASS\nTest 3 (flush to disk): PASS\nTest 4 (cache eviction): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

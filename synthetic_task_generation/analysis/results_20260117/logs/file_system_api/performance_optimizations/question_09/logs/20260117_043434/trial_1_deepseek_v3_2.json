@@ -1,0 +1,38 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-17T06:54:57.317957",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "file_system_api/performance_optimizations/question_09",
+  "input_tokens": 1214,
+  "output_tokens": 3261,
+  "total_tokens": 4475,
+  "prompt_length": 4992,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n#include <errno.h>\n#include <unistd.h>\n#include <stdlib.h>\n\n/* Helper function to compare two read_request structures by offset */\nstatic int compare_requests(const void *a, const void *b) {\n    const struct read_request *req_a = (const struct read_request *)a;\n    const struct read_request *req_b = (const struct read_request *)b;\n    \n    if (req_a->offset < req_b->offset) return -1;\n    if (req_a->offset > req_b->offset) return 1;\n    return 0;\n}\n\nvoid sched_init(struct read_scheduler *sched) {\n    if (!sched) return;\n    \n    sched->count = 0;\n    sched->seeks_performed = 0;\n    sched->bytes_read = 0;\n    \n    /* Initialize all requests as not completed */\n    for (int i = 0; i < MAX_REQUESTS; i++) {\n        sched->requests[i].completed = 0;\n    }\n}\n\nint sched_add_read(struct read_scheduler *sched, u64 offset, size_t size, void *buffer) {\n    if (!sched) return -EINVAL;\n    \n    if (sched->count >= MAX_REQUESTS) {\n        return -ENOSPC;\n    }\n    \n    struct read_request *req = &sched->requests[sched->count];\n    req->offset = offset;\n    req->size = size;\n    req->buffer = buffer;\n    req->completed = 0;\n    \n    sched->count++;\n    return 0;\n}\n\nint sched_execute(struct read_scheduler *sched, int fd) {\n    if (!sched) return -EINVAL;\n    if (fd < 0) return -EBADF;\n    \n    sched->seeks_performed = 0;\n    sched->bytes_read = 0;\n    \n    if (sched->count == 0) {\n        return 0;\n    }\n    \n    /* Sort requests by offset to minimize seeks */\n    qsort(sched->requests, sched->count, sizeof(struct read_request), compare_requests);\n    \n    u64 last_offset = 0;\n    int first_request = 1;\n    \n    for (int i = 0; i < sched->count; i++) {\n        struct read_request *req = &sched->requests[i];\n        \n        /* Count a seek if this request is not contiguous with previous one */\n        if (first_request) {\n            sched->seeks_performed = 1;  /* First request always requires a seek */\n            first_request = 0;\n        } else if (req->offset != last_offset) {\n            sched->seeks_performed++;\n        }\n        \n        /* Execute the read using pread (positional read) */\n        ssize_t bytes = pread(fd, req->buffer, req->size, req->offset);\n        \n        if (bytes < 0) {\n            /* Read error - mark as completed but don't count bytes */\n            req->completed = 1;\n            continue;\n        }\n        \n        sched->bytes_read += bytes;\n        req->completed = 1;\n        last_offset = req->offset + bytes;\n    }\n    \n    return sched->bytes_read;\n}\n\nu32 sched_get_seeks(struct read_scheduler *sched) {\n    if (!sched) return 0;\n    return sched->seeks_performed;\n}\n\nfloat sched_efficiency(struct read_scheduler *sched) {\n    if (!sched) return 0.0f;\n    \n    if (sched->seeks_performed == 0) {\n        /* No seeks performed - either no requests or all were contiguous */\n        return (float)sched->bytes_read;\n    }\n    \n    return (float)sched->bytes_read / (float)sched->seeks_performed;\n}"
+  },
+  "score": 0.5249999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5249999999999999,
+    "compiled": true,
+    "tests_passed": 3,
+    "tests_total": 4,
+    "passed_tests": [
+      "add requests",
+      "sorted order",
+      "coalesce"
+    ],
+    "failed_tests": [
+      "efficiency 0.0"
+    ],
+    "correctness_score": 0.75,
+    "performance_score": 0.0,
+    "student_time": 0.003368,
+    "reference_time": 9.4e-05,
+    "performance_ratio": 35.829787234042556,
+    "output": "Test 1 (add requests): PASS\nTest 2 (sorted order): PASS (seeks=0)\nTest 3 (coalesce): PASS (seeks=0)\nTest 4 (efficiency 0.0): FAIL\nScore: 3/4\nPERF_TIME: 0.003368\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

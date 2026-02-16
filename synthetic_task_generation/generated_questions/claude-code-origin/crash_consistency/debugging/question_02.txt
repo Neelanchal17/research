@@ -1,0 +1,133 @@
+## Task: Block Reuse Race Condition
+**Language:** C
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** Crash Consistency, Journaling, Block Reuse
+
+**Buggy Code:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdbool.h>
+
+typedef struct {
+    int data_block;
+    int num_blocks;
+} Inode;
+
+typedef struct {
+    void *journal;
+    int *block_bitmap;
+} FS;
+
+Inode* lookup(const char *path);
+int alloc_block(FS *fs);
+void free_block(FS *fs, int block);
+Inode* alloc_inode(FS *fs);
+void free_inode(FS *fs, Inode *inode);
+void journal_write_metadata(void *journal, void *metadata);
+void journal_commit(void *journal);
+void write_block(int block, void *data);
+
+// Line 1
+void delete_and_create_file(FS *fs, char *old_path, char *new_path, void *new_data) {
+    // Line 2: Delete old file
+    Inode *old_inode = lookup(old_path);  // Line 3
+    int freed_block = old_inode->data_block;  // Line 4
+    free_block(fs, freed_block);  // Line 5
+    free_inode(fs, old_inode);  // Line 6
+
+    // Line 7: Create new file, might reuse the freed block
+    Inode *new_inode = alloc_inode(fs);  // Line 8
+    new_inode->data_block = alloc_block(fs);  // Line 9: Could return freed_block!
+
+    // Line 10: Journal only contains metadata (not data for new file)
+    journal_write_metadata(fs->journal, new_inode);  // Line 11: BUG
+    journal_commit(fs->journal);  // Line 12
+
+    // Line 13: Write new file data to the reused block
+    write_block(new_inode->data_block, new_data);  // Line 14
+}
+```
+
+**Part 1 - LINE_IDENTIFICATION:**
+
+If a crash occurs during recovery replay, what problem can arise with block reuse?
+A) The new file's data will be corrupted
+B) Old directory metadata may overwrite new file data during replay
+C) The freed block will be double-allocated
+D) The journal will overflow
+
+**Expected Answer:** B
+
+**Part 2 - FIX_IMPLEMENTATION:**
+
+Provide the corrected implementation with revoke records:
+
+```c
+__STUDENT_CODE__
+```
+
+**Test Harness:**
+
+```c
+#include <stdio.h>
+#include <string.h>
+
+int revoke_calls = 0;
+int revoked_blocks[10];
+int data_write_before_commit = 0;
+int commit_called = 0;
+
+void journal_add_revoke(void *journal, int block_id) { revoked_blocks[revoke_calls++] = block_id; }
+void journal_write_metadata(void *journal, void *m) {}
+void journal_commit(void *journal) { commit_called = 1; }
+Inode* lookup(const char *p) { static Inode i = {50, 1}; return &i; }
+int alloc_block(FS *fs) { return 50; }  // Returns same block
+void free_block(FS *fs, int b) {}
+Inode* alloc_inode(FS *fs) { static Inode i; return &i; }
+void free_inode(FS *fs, Inode *i) {}
+void write_block(int b, void *d) { if (!commit_called) data_write_before_commit = 1; }
+
+int main() {
+    int passed = 0, total = 3;
+
+    printf("Test 1: Revoke record added... ");
+    {
+        revoke_calls = 0; commit_called = 0; data_write_before_commit = 0;
+        FS fs = {0};
+        delete_and_create_file(&fs, "old", "new", (void*)"data");
+        if (revoke_calls > 0) { printf("PASS\n"); passed++; }
+        else printf("FAIL (no revoke record)\n");
+    }
+
+    printf("Test 2: Freed block revoked... ");
+    {
+        revoke_calls = 0;
+        FS fs = {0};
+        delete_and_create_file(&fs, "old", "new", (void*)"data");
+        bool found = false;
+        for (int i = 0; i < revoke_calls; i++) if (revoked_blocks[i] == 50) found = true;
+        if (found) { printf("PASS\n"); passed++; }
+        else printf("FAIL (block 50 not revoked)\n");
+    }
+
+    printf("Test 3: Data written before commit... ");
+    {
+        revoke_calls = 0; commit_called = 0; data_write_before_commit = 0;
+        FS fs = {0};
+        delete_and_create_file(&fs, "old", "new", (void*)"data");
+        if (data_write_before_commit) { printf("PASS\n"); passed++; }
+        else printf("FAIL (data not written before commit)\n");
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Answer Derivation:**
+In metadata journaling, the journal may contain the old directory's metadata. During recovery, replaying old metadata would overwrite the new file's data. The solution is to use revoke records when deleting blocks.
+
+**Scoring:** Total 3 points, Pass threshold 2/3 (67%)

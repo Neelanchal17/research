@@ -1,0 +1,124 @@
+# Task: Linux md RAID-10 Mirror Selection Issue
+
+## Background
+RAID-10 organizes disks into mirrored pairs and stripes data across these pairs. For reads, either disk in a pair can serve the request, enabling both load balancing (distributing reads across disks) and failover (using the other mirror when one fails). A proper mirror selection function should check disk health status and ideally balance load between healthy mirrors. The code must properly handle the case when a disk fails and failover to the alternate mirror in the pair.
+
+In the Linux kernel, RAID-10 read balancing is implemented in `drivers/md/raid10.c`. The `read_balance()` function selects which mirror to read from based on pending I/O counts and disk availability. The `rdev->in_sync` and `test_bit(Faulty, &rdev->flags)` checks ensure only healthy disks are selected.
+
+**Language:** C (Linux Kernel Module Style)
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** struct raid, RAID-10, Mirror Selection, Read Distribution, Linux md
+
+**Linux Source Files to Reference:**
+- `drivers/md/raid10.c` - read_balance() implementation
+- `drivers/md/raid10.h` - RAID-10 configuration structures
+- `drivers/md/md.h` - rdev flags for disk status
+
+## Context
+Read performance on degraded RAID-5 is extremely poor - much worse than expected even accounting for reconstruction overhead.
+
+
+## Buggy Code
+
+```c
+ 1  #ifndef __KERNEL__
+ 2  #include <stdio.h>
+ 3  #include <stdlib.h>
+ 4  #include <string.h>
+ 5  #include <stdint.h>
+ 6  #include <stdbool.h>
+ 7
+ 8  typedef uint8_t  u8;
+ 9  typedef uint32_t u32;
+10  typedef uint64_t u64;
+11  typedef int32_t  s32;
+12
+13  #endif
+14
+15  #define NUM_DISKS 8
+16  #define BLOCK_SIZE 4096
+17
+18  struct raid10_array {
+19      u8 disks[NUM_DISKS][1000][BLOCK_SIZE];
+20      bool disk_failed[NUM_DISKS];
+21      s32 read_count[NUM_DISKS];
+22  };
+23
+24  s32 select_mirror(Raid10Array *array, s32 pair, s32 block) {
+25      s32 primary = pair * 2;
+26      s32 secondary = pair * 2 + 1;
+27      return primary;
+28  }
+29
+30  s32 raid10_read(Raid10Array *array, s32 logical_block,
+31                  u8 *buffer) {
+32      s32 num_pairs = NUM_DISKS / 2;
+33      s32 pair = logical_block % num_pairs;
+34      s32 offset = logical_block / num_pairs;
+35
+36      s32 disk = select_mirror(array, pair, logical_block);
+37
+38      if (array->disk_failed[disk]) {
+39          return -1;
+40      }
+41
+42      memcpy(buffer, array->disks[disk][offset], BLOCK_SIZE);
+43      array->read_count[disk]++;
+44      return 0;
+45  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) I/O queue depth too low at line 21
+B) No failover to secondary mirror at lines 24-28, 38-40 - always returns primary disk without checking status or failing over
+C) Cache bypass in degraded mode at line 32
+D) Request merging disabled at line 36
+
+## Part 2 - FIX_IMPLEMENTATION
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define NUM_DISKS 8
+#define BLOCK_SIZE 8
+
+struct raid10_array {
+    uint8_t disks[NUM_DISKS][100][BLOCK_SIZE];
+    bool disk_failed[NUM_DISKS];
+    int read_count[NUM_DISKS];
+};
+
+/* Function prototypes */
+
+/**
+ * select_mirror - Select which mirror disk to read from in a RAID-10 pair.
+ * @param array Pointer to the raid10_array structure
+ * @param pair Mirror pair number (0 to NUM_DISKS/2 - 1)
+ * @param block Logical block number being accessed (for load balancing decisions)
+ * @return Disk index to read from, or -1 if both mirrors in the pair have failed
+ */
+int select_mirror(struct raid10_array *array, int pair, int block);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.

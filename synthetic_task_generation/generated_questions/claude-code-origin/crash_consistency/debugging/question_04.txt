@@ -1,0 +1,149 @@
+## Task: Circular Log Wraparound Bug
+**Language:** C
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** Journaling, Circular Log
+
+**Buggy Code:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+
+#define BLOCK_SIZE 4096
+
+typedef struct {
+    int log_start;
+    int log_size;
+    int head;
+    int tail;  // Missing in original!
+} Journal;
+
+void write_block(int addr, void *data);
+void wait_for_checkpoint(Journal *j);
+
+int journal_write(Journal *j, void *data, size_t size) {
+    size_t blocks_needed = (size + BLOCK_SIZE - 1) / BLOCK_SIZE;
+
+    // Line 1: Check if enough space (BUG: doesn't consider wraparound correctly)
+    if (j->head + blocks_needed > j->log_size) {  // Line 2
+        // Line 3: Wait for checkpoint to free space
+        wait_for_checkpoint(j);  // Line 4
+        j->head = 0;  // Line 5: Wrap around - BUG!
+    }
+
+    // Line 6: Write to log
+    for (size_t i = 0; i < blocks_needed; i++) {  // Line 7
+        write_block(j->log_start + j->head, (char*)data + i * BLOCK_SIZE);  // Line 8
+        j->head++;  // Line 9
+    }
+    return 0;  // Line 10
+}
+```
+
+**Part 1 - LINE_IDENTIFICATION:**
+
+What is the bug in this circular log implementation?
+A) The head pointer is not updated atomically
+B) Wraparound may overwrite uncommitted transactions still in the log
+C) Block size calculation is incorrect
+D) Missing sync after writes
+
+**Expected Answer:** B
+
+**Part 2 - FIX_IMPLEMENTATION:**
+
+Implement the corrected circular log with proper head/tail tracking:
+
+```c
+__STUDENT_CODE__
+```
+
+**Provided Code Structure:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdbool.h>
+
+#define BLOCK_SIZE 4096
+#define LOG_SIZE 64
+
+typedef struct {
+    int log_start;
+    int log_size;
+    int head;
+    int tail;
+} Journal;
+
+void journal_init(Journal *j, int log_start, int log_size);
+int journal_space_available(Journal *j);
+bool journal_can_write(Journal *j, int blocks_needed);
+int journal_write(Journal *j, void *data, size_t size);
+void journal_checkpoint(Journal *j, int new_tail);
+```
+
+**Test Harness:**
+
+```c
+#include <stdio.h>
+
+int writes[100];
+int write_count = 0;
+
+void write_block(int addr, void *data) { writes[write_count++] = addr; }
+
+int main() {
+    int passed = 0, total = 4;
+
+    printf("Test 1: Space available calculation... ");
+    {
+        Journal j;
+        journal_init(&j, 0, 10);
+        if (journal_space_available(&j) == 10) { printf("PASS\n"); passed++; }
+        else printf("FAIL\n");
+    }
+
+    printf("Test 2: Tracks used space... ");
+    {
+        Journal j;
+        journal_init(&j, 0, 10);
+        uint8_t data[BLOCK_SIZE];
+        journal_write(&j, data, BLOCK_SIZE);
+        journal_write(&j, data, BLOCK_SIZE);
+        if (journal_space_available(&j) == 8) { printf("PASS\n"); passed++; }
+        else printf("FAIL (expected 8, got %d)\n", journal_space_available(&j));
+    }
+
+    printf("Test 3: Cannot write when full... ");
+    {
+        Journal j;
+        journal_init(&j, 0, 2);
+        uint8_t data[BLOCK_SIZE];
+        journal_write(&j, data, BLOCK_SIZE);
+        journal_write(&j, data, BLOCK_SIZE);
+        if (!journal_can_write(&j, 1)) { printf("PASS\n"); passed++; }
+        else printf("FAIL\n");
+    }
+
+    printf("Test 4: Checkpoint frees space... ");
+    {
+        Journal j;
+        journal_init(&j, 0, 4);
+        uint8_t data[BLOCK_SIZE];
+        journal_write(&j, data, BLOCK_SIZE);
+        journal_write(&j, data, BLOCK_SIZE);
+        journal_checkpoint(&j, 2);  // Free first 2 blocks
+        if (journal_can_write(&j, 2)) { printf("PASS\n"); passed++; }
+        else printf("FAIL\n");
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Answer Derivation:**
+The code resets head to 0 without checking if there are uncommitted transactions between positions 0 and tail. The fix requires tracking both head and tail pointers.
+
+**Scoring:** Total 4 points, Pass threshold 3/4 (75%)

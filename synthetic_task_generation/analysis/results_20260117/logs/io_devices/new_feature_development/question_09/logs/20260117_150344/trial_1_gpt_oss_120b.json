@@ -1,0 +1,29 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-17T15:38:15.286678",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "io_devices/new_feature_development/question_09",
+  "input_tokens": 1536,
+  "output_tokens": 2120,
+  "total_tokens": 3656,
+  "prompt_length": 6081,
+  "llm_response": {
+    "code": "#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\n/* Helper: find virtual device index */\nstatic int find_vdev_index(struct vdev_layer *vdl, const char *id)\n{\n    for (int i = 0; i < vdl->vdev_count; ++i) {\n        if (vdl->vdevs[i].active && strncmp(vdl->vdevs[i].vdev_id, id, MAX_ID_LEN) == 0)\n            return i;\n    }\n    return -1;\n}\n\nvoid vdl_init(struct vdev_layer *vdl, struct physical_device *pdev)\n{\n    if (!vdl)\n        return;\n    vdl->pdev = pdev;\n    vdl->vdev_count = 0;\n    for (int i = 0; i < MAX_VDEVS; ++i) {\n        vdl->vdevs[i].active = false;\n        vdl->vdevs[i].vdev_id[0] = '\\0';\n    }\n}\n\nint vdl_create_vdev(struct vdev_layer *vdl, const char *str, struct vdev_config *config)\n{\n    if (!vdl || !str || !config)\n        return -1;\n    /* Check for duplicate ID */\n    if (find_vdev_index(vdl, str) >= 0)\n        return -1;\n    /* Capacity and offset validation */\n    if (config->capacity == 0)\n        return -1;\n    if (config->offset + config->capacity > vdl->pdev->capacity)\n        return -1;\n    if (vdl->vdev_count >= MAX_VDEVS)\n        return -1;\n    /* Initialise new entry */\n    struct virtual_device *vdev = &vdl->vdevs[vdl->vdev_count];\n    strncpy(vdev->vdev_id, str, MAX_ID_LEN - 1);\n    vdev->vdev_id[MAX_ID_LEN - 1] = '\\0';\n    vdev->config = *config;\n    vdev->active = true;\n    vdl->vdev_count++;\n    return 0;\n}\n\nvoid vdl_destroy_vdev(struct vdev_layer *vdl, const char *str)\n{\n    if (!vdl || !str)\n        return;\n    int idx = find_vdev_index(vdl, str);\n    if (idx < 0)\n        return;\n    /* Shift later devices forward to keep array compact */\n    for (int i = idx; i < vdl->vdev_count - 1; ++i) {\n        vdl->vdevs[i] = vdl->vdevs[i + 1];\n    }\n    /* Clear last entry */\n    vdl->vdevs[vdl->vdev_count - 1].active = false;\n    vdl->vdevs[vdl->vdev_count - 1].vdev_id[0] = '\\0';\n    vdl->vdev_count--;\n}\n\nint vdl_get_config(struct vdev_layer *vdl, const char *str, struct vdev_config *out_config)\n{\n    if (!vdl || !str || !out_config)\n        return -1;\n    int idx = find_vdev_index(vdl, str);\n    if (idx < 0)\n        return -1;\n    *out_config = vdl->vdevs[idx].config;\n    return 0;\n}\n\nint vdl_get_vdevs(struct vdev_layer *vdl, char *ids, int max_ids)\n{\n    if (!vdl || !ids || max_ids <= 0)\n        return 0;\n    int count = vdl->vdev_count < max_ids ? vdl->vdev_count : max_ids;\n    for (int i = 0; i < count; ++i) {\n        /* Copy each ID into the caller buffer, each occupies MAX_ID_LEN bytes */\n        memcpy(ids + i * MAX_ID_LEN, vdl->vdevs[i].vdev_id, MAX_ID_LEN);\n    }\n    return count;\n}\n\nint vdl_read(struct vdev_layer *vdl, const char *str, uint8_t *read_buf, int n3, int n4)\n{\n    if (!vdl || !str || !read_buf || n3 < 0 || n4 <= 0)\n        return -1;\n    int idx = find_vdev_index(vdl, str);\n    if (idx < 0)\n        return -1;\n    struct virtual_device *vdev = &vdl->vdevs[idx];\n    uint64_t offset = (uint64_t)n3;\n    uint64_t size   = (uint64_t)n4;\n    if (offset + size > vdev->config.capacity)\n        return -1;\n    uint64_t phys_off = vdev->config.offset + offset;\n    if (phys_off + size > vdl->pdev->capacity)\n        return -1;\n    memcpy(read_buf, vdl->pdev->data + phys_off, size);\n    return (int)size;\n}\n\nint vdl_write(struct vdev_layer *vdl, const char *str, uint8_t *write_buf, int n3, int n4)\n{\n    if (!vdl || !str || !write_buf || n3 < 0 || n4 <= 0)\n        return -1;\n    int idx = find_vdev_index(vdl, str);\n    if (idx < 0)\n        return -1;\n    struct virtual_device *vdev = &vdl->vdevs[idx];\n    if (vdev->config.readonly)\n        return -1;\n    uint64_t offset = (uint64_t)n3;\n    uint64_t size   = (uint64_t)n4;\n    if (offset + size > vdev->config.capacity)\n        return -1;\n    uint64_t phys_off = vdev->config.offset + offset;\n    if (phys_off + size > vdl->pdev->capacity)\n        return -1;\n    memcpy(vdl->pdev->data + phys_off, write_buf, size);\n    return (int)size;\n}\n"
+  },
+  "score": 0.7899999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7899999999999999,
+    "correctness_score": 0.7,
+    "performance_score": 1.0,
+    "passed": 7,
+    "total": 10,
+    "compiled": true,
+    "output": "Test 1 (create vdev): FAIL\nTest 2 (read/write): PASS\nTest 3 (readonly): PASS\nTest 4 (destroy vdev): PASS\nTest 5 (offset mapping): PASS\nTest 6 (get config): FAIL\nTest 7 (500 R/W ops): PASS\nTest 8 (16 vdevs): FAIL (created=0, count=16)\nTest 9 (out of bounds): PASS\nTest 10 (isolation): PASS\nScore: 7/10\nPERF_TIME: 0.001735\n",
+    "student_perf_time": 0.001735,
+    "reference_perf_time": 0.00119
+  },
+  "error": null,
+  "error_traceback": null
+}

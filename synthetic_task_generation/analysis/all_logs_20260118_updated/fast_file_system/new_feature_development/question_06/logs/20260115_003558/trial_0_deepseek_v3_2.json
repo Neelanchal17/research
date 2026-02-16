@@ -1,0 +1,42 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T03:31:04.831275",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_003558",
+  "question_path": "fast_file_system/new_feature_development/question_06",
+  "input_tokens": 906,
+  "output_tokens": 6187,
+  "total_tokens": 7093,
+  "prompt_length": 3348,
+  "llm_response": {
+    "design": "The design implements an SSD-optimized allocation strategy for ext4 with the following key components:\n\n1. **Device Initialization**: Stores SSD characteristics (page size, erase block size) and sets up wear tracking and TRIM queue structures.\n\n2. **Aligned Allocation**: Allocates blocks aligned to both page boundaries (for efficient write operations) and erase block boundaries (to minimize write amplification). Uses wear leveling to select erase blocks with lower wear counts.\n\n3. **Batched TRIM**: Queues deleted blocks and issues batched TRIM commands when the queue reaches capacity, reducing overhead compared to immediate TRIM.\n\n4. **Wear Leveling**: Tracks erase counts per erase block and preferentially allocates from blocks with lower wear counts to extend SSD lifespan.\n\nImplementation details:\n- Allocation alignment uses the erase block size as the primary alignment boundary\n- Wear tracking maintains per-erase-block counters and averages for decision making\n- TRIM batching uses a circular queue to accumulate blocks before issuing discard commands\n- Error handling includes validation of inputs and allocation failures\n- Compatibility with standard ext4 is maintained by not changing on-disk formats\n\nKey optimizations:\n- Eliminates rotational/seek optimizations (irrelevant for SSDs)\n- Minimizes write amplification through erase-block-aligned allocations\n- Reduces TRIM overhead through batching\n- Distributes writes evenly across the device\n\nImplementation code:\n\n```c\n#include <stdlib.h>\n#include <string.h>\n#include <stdint.h>\n#include <errno.h>\n\nvoid ext4_ssd_init(struct ext4_ssd_alloc *ssd, u32 page_size, u32 erase_size)\n{\n    if (!ssd || page_size == 0 || erase_size == 0 || erase_size % page_size != 0) {\n        return;\n    }\n    \n    memset(ssd, 0, sizeof(*ssd));\n    \n    ssd->dev_info.page_size = page_size;\n    ssd->dev_info.erase_block_size = erase_size;\n    ssd->dev_info.blocks_per_erase = erase_size / page_size;\n    \n    ssd->trim_queue_size = EXT4_TRIM_BATCH_SIZE;\n    ssd->trim_queue = (u32*)malloc(ssd->trim_queue_size * sizeof(u32));\n    if (!ssd->trim_queue) {\n        ssd->trim_queue_size = 0;\n    }\n    ssd->trim_queue_head = 0;\n    \n    ssd->wear.erase_counts = NULL;\n    ssd->wear.erase_block_count = 0;\n    ssd->wear.avg_erase_count = 0;\n}\n\nint ext4_ssd_allocate_aligned(struct ext4_ssd_alloc *ssd, u32 num_blocks)\n{\n    if (!ssd || num_blocks == 0 || ssd->dev_info.page_size == 0) {\n        return -EINVAL;\n    }\n    \n    u32 starting_block = ext4_ssd_find_low_wear(ssd, num_blocks);\n    if (starting_block == (u32)-1) {\n        return -ENOSPC;\n    }\n    \n    u32 erase_blocks_needed = (num_blocks + ssd->dev_info.blocks_per_erase - 1) / \n                              ssd->dev_info.blocks_per_erase;\n    \n    for (u32 i = 0; i < erase_blocks_needed; i++) {\n        u32 erase_block_idx = (starting_block / ssd->dev_info.blocks_per_erase) + i;\n        if (erase_block_idx < ssd->wear.erase_block_count) {\n            ssd->wear.erase_counts[erase_block_idx]++;\n            ssd->wear.avg_erase_count = \n                (ssd->wear.avg_erase_count * (ssd->wear.erase_block_count - 1) + \n                 ssd->wear.erase_counts[erase_block_idx]) / ssd->wear.erase_block_count;\n        }\n    }\n    \n    return starting_block;\n}\n\nvoid ext4_ssd_queue_trim(struct ext4_ssd_alloc *ssd, u32 block)\n{\n    if (!ssd || !ssd->trim_queue || ssd->trim_queue_size == 0) {\n        return;\n    }\n    \n    ssd->trim_queue[ssd->trim_queue_head++] = block;\n    \n    if (ssd->trim_queue_head >= ssd->trim_queue_size) {\n        ext4_ssd_flush_trim(ssd);\n    }\n}\n\nint ext4_ssd_flush_trim(struct ext4_ssd_alloc *ssd)\n{\n    if (!ssd || !ssd->trim_queue || ssd->trim_queue_head == 0) {\n        return 0;\n    }\n    \n    u32 range_start = ssd->trim_queue[0];\n    u32 range_end = range_start;\n    u32 range_len = 0;\n    \n    for (u32 i = 0; i < ssd->trim_queue_head; i++) {\n        u32 block = ssd->trim_queue[i];\n        if (block == range_end + range_len) {\n            range_len++;\n        } else {\n            if (range_len > 0) {\n                /* In kernel: blkdev_issue_discard(range_start, range_len) */\n            }\n            range_start = block;\n            range_len = 1;\n            range_end = block;\n        }\n    }\n    \n    if (range_len > 0) {\n        /* In kernel: blkdev_issue_discard(range_start, range_len) */\n    }\n    \n    ssd->trim_queue_head = 0;\n    return 0;\n}\n\nu32 ext4_ssd_find_low_wear(struct ext4_ssd_alloc *ssd, u32 blocks_needed)\n{\n    if (!ssd || blocks_needed == 0 || !ssd->wear.erase_counts || \n        ssd->wear.erase_block_count == 0) {\n        return (u32)-1;\n    }\n    \n    u32 erase_blocks_needed = (blocks_needed + ssd->dev_info.blocks_per_erase - 1) /\n                              ssd->dev_info.blocks_per_erase;\n    \n    if (erase_blocks_needed > ssd->wear.erase_block_count) {\n        return (u32)-1;\n    }\n    \n    u32 best_start_idx = 0;\n    u32 best_total_wear = (u32)-1;\n    \n    for (u32 i = 0; i <= ssd->wear.erase_block_count - erase_blocks_needed; i++) {\n        u32 total_wear = 0;\n        for (u32 j = 0; j < erase_blocks_needed; j++) {\n            total_wear += ssd->wear.erase_counts[i + j];\n        }\n        \n        if (total_wear < best_total_wear) {\n            best_total_wear = total_wear;\n            best_start_idx = i;\n        }\n    }\n    \n    return best_start_idx * ssd->dev_info.blocks_per_erase;\n}\n```\n\nThis implementation provides the core SSD optimization logic while maintaining compatibility with standard ext4. The actual block allocation would integrate with ext4's existing mballoc infrastructure, replacing seek-based optimizations with the alignment and wear-leveling strategies shown here."
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "concepts_found": [
+      "ssd",
+      "erase block",
+      "page",
+      "trim",
+      "discard",
+      "wear leveling",
+      "write amplification",
+      "alignment"
+    ],
+    "concepts_expected": [
+      "ssd",
+      "erase block",
+      "page",
+      "trim",
+      "discard",
+      "wear leveling",
+      "write amplification",
+      "alignment"
+    ],
+    "coverage": "8/8"
+  },
+  "error": null,
+  "error_traceback": null
+}

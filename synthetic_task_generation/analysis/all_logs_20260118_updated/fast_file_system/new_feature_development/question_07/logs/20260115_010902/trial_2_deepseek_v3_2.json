@@ -1,0 +1,40 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T14:50:47.194496",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "fast_file_system/new_feature_development/question_07",
+  "input_tokens": 874,
+  "output_tokens": 4926,
+  "total_tokens": 5800,
+  "prompt_length": 3485,
+  "llm_response": {
+    "design": "The hierarchical block group design extends ext4's existing block group structure to support petabyte-scale filesystems with efficient multi-level management. The hierarchy consists of three levels: regions (highest), zones (middle), and block groups (lowest). This design integrates with the bigalloc feature where clusters (multiple blocks) are the allocation unit.\n\nKey design decisions:\n1. **Hierarchy Layout**: Regions contain zones (EXT4_ZONES_PER_REGION=16), zones contain block groups (EXT4_BGS_PER_ZONE=64). This creates a balanced tree where each region manages ~1024 block groups (16\u00d764).\n2. **Allocation Policies**: Each region can have policy_flags for allocation strategies (e.g., locality preference, SSD optimization). Zones inherit policies from their region but can be overridden.\n3. **Navigation**: Direct mapping via precomputed tables (zone_to_region, bg_to_zone) enables O(1) lookup from any block group to its parent zone and region.\n4. **Statistics**: Free cluster counts are maintained at each level for efficient capacity management. Updates propagate upward.\n5. **Scalability**: The hierarchy reduces metadata overhead by aggregating statistics at higher levels, enabling efficient operations on petabyte filesystems.\n\nImplementation details in C:\n\n```c\n#include <stdlib.h>\n#include <stdint.h>\n#include <string.h>\n#include <errno.h>\n\n#define EXT4_ZONES_PER_REGION     16\n#define EXT4_BGS_PER_ZONE         64\n\nvoid ext4_hier_init(struct ext4_hierarchical_bg *hbg, u32 total_groups)\n{\n    if (!hbg || total_groups == 0) {\n        errno = EINVAL;\n        return;\n    }\n    \n    hbg->region_count = (total_groups + (EXT4_BGS_PER_ZONE * EXT4_ZONES_PER_REGION) - 1) \n                        / (EXT4_BGS_PER_ZONE * EXT4_ZONES_PER_REGION);\n    hbg->zone_count = (total_groups + EXT4_BGS_PER_ZONE - 1) / EXT4_BGS_PER_ZONE;\n    \n    hbg->regions = calloc(hbg->region_count, sizeof(struct ext4_region));\n    hbg->zones = calloc(hbg->zone_count, sizeof(struct ext4_zone));\n    hbg->zone_to_region = calloc(hbg->zone_count, sizeof(u32));\n    hbg->bg_to_zone = calloc(total_groups, sizeof(u32));\n    \n    if (!hbg->regions || !hbg->zones || !hbg->zone_to_region || !hbg->bg_to_zone) {\n        free(hbg->regions);\n        free(hbg->zones);\n        free(hbg->zone_to_region);\n        free(hbg->bg_to_zone);\n        errno = ENOMEM;\n        return;\n    }\n    \n    for (u32 reg = 0; reg < hbg->region_count; reg++) {\n        hbg->regions[reg].region_id = reg;\n        hbg->regions[reg].free_clusters = 0;\n        hbg->regions[reg].zone_count = 0;\n        hbg->regions[reg].policy_flags = 0;\n    }\n    \n    for (u32 zone = 0; zone < hbg->zone_count; zone++) {\n        u32 reg_id = zone / EXT4_ZONES_PER_REGION;\n        \n        hbg->zones[zone].zone_id = zone;\n        hbg->zones[zone].region_id = reg_id;\n        hbg->zones[zone].free_clusters = 0;\n        hbg->zones[zone].bg_count = 0;\n        \n        hbg->zone_to_region[zone] = reg_id;\n        \n        if (reg_id < hbg->region_count) {\n            hbg->regions[reg_id].zone_count++;\n        }\n    }\n    \n    for (u32 bg = 0; bg < total_groups; bg++) {\n        u32 zone_id = bg / EXT4_BGS_PER_ZONE;\n        hbg->bg_to_zone[bg] = zone_id;\n        \n        if (zone_id < hbg->zone_count) {\n            hbg->zones[zone_id].bg_count++;\n        }\n    }\n}\n\nvoid ext4_get_hierarchy_path(struct ext4_hierarchical_bg *hbg, u32 bg,\n                             u32 *region, u32 *zone)\n{\n    if (!hbg || !region || !zone) {\n        errno = EINVAL;\n        return;\n    }\n    \n    u32 zone_id = hbg->bg_to_zone[bg];\n    *zone = zone_id;\n    *region = hbg->zone_to_region[zone_id];\n}\n\nu32 ext4_find_allocation_target(struct ext4_hierarchical_bg *hbg,\n                                 u32 parent_inode_bg, u64 size_hint)\n{\n    if (!hbg) {\n        errno = EINVAL;\n        return (u32)-1;\n    }\n    \n    u32 current_region, current_zone;\n    ext4_get_hierarchy_path(hbg, parent_inode_bg, &current_region, &current_zone);\n    \n    u32 start_bg = parent_inode_bg;\n    u32 end_bg = (current_zone + 1) * EXT4_BGS_PER_ZONE;\n    \n    for (u32 bg = start_bg; bg < end_bg; bg++) {\n        u32 zone_id = hbg->bg_to_zone[bg];\n        if (zone_id != current_zone) break;\n        \n        if (hbg->zones[zone_id].free_clusters >= size_hint) {\n            return bg;\n        }\n    }\n    \n    for (u32 reg_zone = 0; reg_zone < EXT4_ZONES_PER_REGION; reg_zone++) {\n        u32 zone_id = (current_region * EXT4_ZONES_PER_REGION) + reg_zone;\n        if (zone_id >= hbg->zone_count) break;\n        \n        if (hbg->zones[zone_id].free_clusters >= size_hint) {\n            return zone_id * EXT4_BGS_PER_ZONE;\n        }\n    }\n    \n    for (u32 zone = 0; zone < hbg->zone_count; zone++) {\n        if (hbg->zones[zone].free_clusters >= size_hint) {\n            return zone * EXT4_BGS_PER_ZONE;\n        }\n    }\n    \n    for (u32 zone = 0; zone < hbg->zone_count; zone++) {\n        if (hbg->zones[zone].free_clusters > 0) {\n            return zone * EXT4_BGS_PER_ZONE;\n        }\n    }\n    \n    return (u32)-1;\n}\n\nvoid ext4_update_hierarchy_stats(struct ext4_hierarchical_bg *hbg,\n                                  u32 bg, s64 cluster_delta)\n{\n    if (!hbg) {\n        errno = EINVAL;\n        return;\n    }\n    \n    u32 zone_id = hbg->bg_to_zone[bg];\n    u32 region_id = hbg->zone_to_region[zone_id];\n    \n    if (zone_id < hbg->zone_count) {\n        if (cluster_delta < 0 && (-cluster_delta) > hbg->zones[zone_id].free_clusters) {\n            hbg->zones[zone_id].free_clusters = 0;\n        } else {\n            hbg->zones[zone_id].free_clusters += cluster_delta;\n        }\n    }\n    \n    if (region_id < hbg->region_count) {\n        if (cluster_delta < 0 && (-cluster_delta) > hbg->regions[region_id].free_clusters) {\n            hbg->regions[region_id].free_clusters = 0;\n        } else {\n            hbg->regions[region_id].free_clusters += cluster_delta;\n        }\n    }\n}\n```\n\nKey implementation notes:\n- **ext4_hier_init()**: Computes region/zone counts with ceiling division, allocates arrays, and initializes mapping tables. Handles memory allocation failures.\n- **ext4_get_hierarchy_path()**: Uses precomputed mapping tables for O(1) lookup from block group to zone/region.\n- **ext4_find_allocation_target()**: Implements a locality-aware allocation strategy: first tries the exact block group, then local zone, then region, then global filesystem.\n- **ext4_update_hierarchy_stats()**: Updates free cluster counts at zone and region levels with underflow protection.\n- **Error handling**: Uses errno for error reporting and validates all input parameters.\n- **Memory management**: Properly allocates and zero-initializes all arrays.\n\nThis design maintains backward compatibility with existing ext4 structures while adding hierarchical management for improved scalability. The implementation can be integrated with existing ext4 allocation code in balloc.c and mballoc.c, using the hierarchical structure as a supplement to existing block group descriptors."
+  },
+  "score": 0.75,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.75,
+    "concepts_found": [
+      "hierarchy",
+      "region",
+      "zone",
+      "block group",
+      "policy",
+      "locality"
+    ],
+    "concepts_expected": [
+      "hierarchy",
+      "region",
+      "zone",
+      "block group",
+      "policy",
+      "quota",
+      "locality",
+      "scalable"
+    ],
+    "coverage": "6/8"
+  },
+  "error": null,
+  "error_traceback": null
+}

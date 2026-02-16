@@ -1,0 +1,25 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T13:38:30.891438",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "crash_consistency/new_feature_development/question_10",
+  "input_tokens": 815,
+  "output_tokens": 2905,
+  "total_tokens": 3720,
+  "prompt_length": 3198,
+  "llm_response": {
+    "code": "#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\nvoid ojw_init(OrderedJournalWriter *ojw) {\n    memset(ojw, 0, sizeof(*ojw));\n    ojw->next_entry_id = 0;\n    ojw->current_group = 0;\n    ojw->entry_count = 0;\n    ojw->writes_performed = 0;\n    ojw->flushes_performed = 0;\n}\n\nint ojw_add_entry(OrderedJournalWriter *ojw, int block_id, const uint8_t *data, int depends_on) {\n    if (ojw->entry_count >= MAX_ENTRIES) {\n        return -ENOSPC;\n    }\n    if (block_id < 0) {\n        return -EINVAL;\n    }\n    \n    JournalEntry *entry = &ojw->entries[ojw->entry_count];\n    entry->entry_id = ojw->next_entry_id;\n    entry->block_id = block_id;\n    entry->depends_on = depends_on;\n    entry->written = false;\n    entry->order_group = ojw->current_group;\n    \n    if (data) {\n        memcpy(entry->data, data, BLOCK_SIZE);\n    } else {\n        memset(entry->data, 0, BLOCK_SIZE);\n    }\n    \n    ojw->entry_count++;\n    ojw->next_entry_id++;\n    return entry->entry_id;\n}\n\nvoid ojw_insert_barrier(OrderedJournalWriter *ojw) {\n    ojw->current_group++;\n}\n\nstatic JournalEntry* find_entry_by_id(OrderedJournalWriter *ojw, int entry_id) {\n    for (int i = 0; i < ojw->entry_count; i++) {\n        if (ojw->entries[i].entry_id == entry_id) {\n            return &ojw->entries[i];\n        }\n    }\n    return NULL;\n}\n\nstatic bool all_dependencies_written(OrderedJournalWriter *ojw, JournalEntry *entry) {\n    if (entry->depends_on == -1) {\n        return true;\n    }\n    JournalEntry *dep = find_entry_by_id(ojw, entry->depends_on);\n    return dep && dep->written;\n}\n\nstatic int write_entry_group(OrderedJournalWriter *ojw, int group, bool *progress) {\n    int writes_in_group = 0;\n    *progress = false;\n    \n    for (int i = 0; i < ojw->entry_count; i++) {\n        JournalEntry *entry = &ojw->entries[i];\n        \n        if (entry->order_group != group || entry->written) {\n            continue;\n        }\n        \n        if (all_dependencies_written(ojw, entry)) {\n            entry->written = true;\n            ojw->writes_performed++;\n            writes_in_group++;\n            *progress = true;\n        }\n    }\n    return writes_in_group;\n}\n\nint ojw_flush(OrderedJournalWriter *ojw) {\n    int max_group = 0;\n    for (int i = 0; i < ojw->entry_count; i++) {\n        if (ojw->entries[i].order_group > max_group) {\n            max_group = ojw->entries[i].order_group;\n        }\n    }\n    \n    for (int group = 0; group <= max_group; group++) {\n        bool progress;\n        int iterations = 0;\n        \n        do {\n            progress = false;\n            write_entry_group(ojw, group, &progress);\n            iterations++;\n            if (iterations > MAX_ENTRIES * 2) {\n                return -EDEADLK;\n            }\n        } while (progress);\n        \n        ojw->flushes_performed++;\n        \n        for (int i = 0; i < ojw->entry_count; i++) {\n            if (ojw->entries[i].order_group == group && !ojw->entries[i].written) {\n                return -EIO;\n            }\n        }\n    }\n    return 0;\n}\n\nbool ojw_is_written(OrderedJournalWriter *ojw, int entry_id) {\n    JournalEntry *entry = find_entry_by_id(ojw, entry_id);\n    return entry ? entry->written : false;\n}\n\nvoid ojw_get_stats(OrderedJournalWriter *ojw, int *entries, int *writes, int *flushes) {\n    if (entries) *entries = ojw->entry_count;\n    if (writes) *writes = ojw->writes_performed;\n    if (flushes) *flushes = ojw->flushes_performed;\n}\n"
+  },
+  "score": 0.8,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8,
+    "passed": 4,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Initialize ordered writer... PASS\nTest 2: Add entries... PASS\nTest 3: Barrier creates new group... PASS\nTest 4: Flush writes entries... FAIL\nTest 5: Dependencies respected... PASS\n\nScore: 4/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

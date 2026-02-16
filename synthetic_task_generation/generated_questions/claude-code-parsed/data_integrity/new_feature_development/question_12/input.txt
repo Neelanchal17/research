@@ -1,0 +1,134 @@
+# New Feature Development Question 12: Integrity Journal Manager
+
+## Background
+Lost writes occur when the storage device reports that a write has completed successfully, but the data never actually persists to the medium. The Linux kernel's btrfs filesystem addresses this problem by storing checksums of data blocks in their parent blocks. When a data block write is lost, the checksum stored in the parent will not match the actual block contents. The btrfs tree-checker (fs/btrfs/tree-checker.c) validates tree nodes to ensure consistency. This parent-checksum pattern is central to btrfs's copy-on-write design.
+
+## Linux Source Files Reference
+- fs/btrfs/tree-checker.c - Tree validation functions
+- fs/btrfs/ctree.h - B-tree structure definitions
+- fs/btrfs/disk-io.c - Disk I/O and checksum verification
+
+## System Code
+
+```c
+/* From btrfs ctree.h - tree node structure */
+struct btrfs_header {
+	u8 csum[BTRFS_CSUM_SIZE];
+	u8 fsid[BTRFS_FSID_SIZE];
+	__le64 bytenr;
+	__le64 flags;
+	u8 level;
+	__le64 generation;
+	/* ... */
+};
+
+/* From btrfs disk-io.c - checksum verification */
+static int csum_tree_block(struct extent_buffer *buf, int verify)
+{
+	/* Compute and verify/store checksum in parent reference */
+}
+```
+Implement btrfs-style lost write detection where parent blocks store checksums of child blocks.
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+struct block_info {
+    uint32_t checksum;
+    uint32_t version;
+};
+
+struct lost_write_detector {
+    uint8_t *data_blocks[1024];
+    size_t block_sizes[1024];
+    struct block_info parent_info[1024];
+};
+```
+
+**Required Implementation:**
+```c
+/*
+ * lwd_init - Initialize the lost write detector
+ * @det: pointer to lost_write_detector structure
+ */
+void lwd_init(struct lost_write_detector *det);
+
+/*
+ * lwd_write_block - Write a block and update parent checksum
+ * @det: pointer to lost_write_detector structure
+ * @block_id: block identifier
+ * @data: pointer to data buffer
+ * @len: length of data
+ *
+ * Return: true on success (data stored and parent checksum updated).
+ *         false on failure (invalid block_id or allocation failure).
+ */
+bool lwd_write_block(struct lost_write_detector *det, u32 block_id,
+                     const u8 *data, size_t len);
+
+/*
+ * lwd_read_and_verify - Read and verify against parent checksum
+ * @det: pointer to lost_write_detector structure
+ * @block_id: block identifier
+ * @data: output pointer to data
+ * @len: output length of data
+ *
+ * Return: true if verification passes (data checksum matches parent-stored
+ *         checksum, no lost write detected). false if verification fails
+ *         (checksum mismatch indicates lost write or corruption).
+ */
+bool lwd_read_and_verify(struct lost_write_detector *det, u32 block_id,
+                         u8 **data, size_t *len);
+
+/*
+ * lwd_simulate_lost_write - Simulate a lost write by reverting data
+ * @det: pointer to lost_write_detector structure
+ * @block_id: block identifier to corrupt
+ */
+void lwd_simulate_lost_write(struct lost_write_detector *det, u32 block_id);
+
+/*
+ * lwd_detect_lost_write - Detect if block has lost write
+ * @det: pointer to lost_write_detector structure
+ * @block_id: block identifier
+ *
+ * Return: true if lost write detected (current data checksum does not match
+ *         parent-stored checksum, indicating write was lost). false if no
+ *         lost write detected (checksums match).
+ */
+bool lwd_detect_lost_write(struct lost_write_detector *det, u32 block_id);
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, checksums computed correctly
+2. **Detection (30%)**: Catches corruption accurately
+3. **Efficiency (30%)**: Computation overhead, space usage
+
+Different checksum/integrity algorithms may achieve different efficiency scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

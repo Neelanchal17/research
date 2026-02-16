@@ -1,0 +1,25 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-16T03:23:34.615423",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_031513",
+  "question_path": "flash_ssd/new_feature_development/question_01",
+  "input_tokens": 878,
+  "output_tokens": 2702,
+  "total_tokens": 3580,
+  "prompt_length": 3469,
+  "llm_response": {
+    "code": "#include <stdlib.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <string.h>\n\n/* Pre\u2011declared struct (do not redefine) */\n/*\ntypedef struct {\n    int64_t *l2p_map;\n    int64_t *log_entries;\n    int log_count;\n    int num_pages;\n    int checkpoint_interval;\n    int writes_since_checkpoint;\n    bool power_lost;\n} PowerSafeFTL;\n*/\n\n/* Encode a logical\u2011to\u2011physical pair into a single 64\u2011bit value */\nstatic inline int64_t encode_entry(int logical, int physical)\n{\n    return (((int64_t)logical) << 32) | ((uint32_t)physical);\n}\n\nstatic inline int decode_logical(int64_t entry)\n{\n    return (int)(entry >> 32);\n}\n\nstatic inline int decode_physical(int64_t entry)\n{\n    return (int)(entry & 0xffffffffULL);\n}\n\nvoid psftl_checkpoint(PowerSafeFTL *ftl)\n{\n    int i;\n    if (!ftl)\n        return;\n\n    /* Apply all pending log entries to the persistent mapping */\n    for (i = 0; i < ftl->log_count; i++) {\n        int logical = decode_logical(ftl->log_entries[i]);\n        int physical = decode_physical(ftl->log_entries[i]);\n        if (logical >= 0 && logical < ftl->num_pages)\n            ftl->l2p_map[logical] = (int64_t)physical;\n    }\n\n    /* Log is now persisted \u2013 clear it */\n    ftl->log_count = 0;\n    ftl->writes_since_checkpoint = 0;\n}\n\nvoid psftl_destroy(PowerSafeFTL *ftl)\n{\n    if (!ftl)\n        return;\n\n    if (ftl->l2p_map) {\n        free(ftl->l2p_map);\n        ftl->l2p_map = NULL;\n    }\n    if (ftl->log_entries) {\n        free(ftl->log_entries);\n        ftl->log_entries = NULL;\n    }\n    ftl->log_count = 0;\n    ftl->num_pages = 0;\n    ftl->checkpoint_interval = 0;\n    ftl->writes_since_checkpoint = 0;\n    ftl->power_lost = false;\n}\n\nint psftl_get_mapping(PowerSafeFTL *ftl, int n)\n{\n    if (!ftl || n < 0 || n >= ftl->num_pages)\n        return -1;\n    return (int)ftl->l2p_map[n];\n}\n\nvoid psftl_init(PowerSafeFTL *ftl, int n, int n2)\n{\n    if (!ftl || n <= 0 || n2 <= 0) {\n        return;\n    }\n\n    ftl->num_pages = n;\n    ftl->checkpoint_interval = n2;          /* number of writes before a checkpoint */\n    ftl->writes_since_checkpoint = 0;\n    ftl->log_count = 0;\n    ftl->power_lost = false;\n\n    ftl->l2p_map = (int64_t *)malloc(sizeof(int64_t) * n);\n    if (!ftl->l2p_map) {\n        ftl->num_pages = 0;\n        return;\n    }\n    /* Initialise mapping to an invalid value */\n    for (int i = 0; i < n; i++)\n        ftl->l2p_map[i] = -1LL;\n\n    /* Allocate space for log entries; use the same size as the checkpoint interval\n       (a larger buffer would also work, but this keeps the design simple). */\n    ftl->log_entries = (int64_t *)malloc(sizeof(int64_t) * n2);\n    if (!ftl->log_entries) {\n        free(ftl->l2p_map);\n        ftl->l2p_map = NULL;\n        ftl->num_pages = 0;\n    }\n}\n\nvoid psftl_recover(PowerSafeFTL *ftl)\n{\n    if (!ftl)\n        return;\n\n    /* After a power loss the volatile log is lost; the mapping that was\n       checkpointed (already applied to l2p_map) is the only reliable state.\n       Hence we simply clear any pending log and reset the loss flag. */\n    ftl->log_count = 0;\n    ftl->writes_since_checkpoint = 0;\n    ftl->power_lost = false;\n}\n\nvoid psftl_simulate_power_loss(PowerSafeFTL *ftl)\n{\n    if (!ftl)\n        return;\n\n    /* Mark that a power loss happened and discard the volatile log */\n    ftl->power_lost = true;\n    ftl->log_count = 0;\n    ftl->writes_since_checkpoint = 0;\n}\n\nvoid psftl_write(PowerSafeFTL *ftl, int n, int n2)\n{\n    if (!ftl || ftl->power_lost)\n        return;\n    if (n < 0 || n >= ftl->num_pages)\n        return;\n\n    /* If the log buffer is full we force a checkpoint first. */\n    if (ftl->log_count >= ftl->checkpoint_interval) {\n        psftl_checkpoint(ftl);\n    }\n\n    ftl->log_entries[ftl->log_count++] = encode_entry(n, n2);\n    ftl->writes_since_checkpoint++;\n\n    if (ftl->writes_since_checkpoint >= ftl->checkpoint_interval) {\n        psftl_checkpoint(ftl);\n    }\n}\n"
+  },
+  "score": 0.8888888888888888,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8888888888888888,
+    "passed": 8,
+    "total": 9,
+    "compiled": true,
+    "output": "Test 1 (normal operation): PASS\nTest 2 (recovery works): PASS\nTest 3 (logging durability): PASS\nTest 4 (boundary pages): FAIL\nTest 5 (invalid page handling): PASS\nTest 6 (stress overwrites): PASS\nTest 7 (stress 1000 writes): PASS\nTest 8 (10000 page FTL lookup): PASS\nTest 9 (multiple checkpoint cycles): PASS\nScore: 8/9\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

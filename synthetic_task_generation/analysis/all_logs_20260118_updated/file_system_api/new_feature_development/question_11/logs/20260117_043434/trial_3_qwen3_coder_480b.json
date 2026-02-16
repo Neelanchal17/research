@@ -1,0 +1,46 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T05:43:41.057594",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260117_043434",
+  "question_path": "file_system_api/new_feature_development/question_11",
+  "input_tokens": 1509,
+  "output_tokens": 2084,
+  "total_tokens": 3593,
+  "prompt_length": 5825,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define MIN(a,b) (((a)<(b))?(a):(b))\n\n/**\n * Initializes the asynchronous I/O queue to an empty state.\n * @param q Pointer to the AIO queue structure to initialize (must not be NULL)\n */\nvoid aio_init(aio_queue_t *q) {\n    if (!q) return;\n    memset(q, 0, sizeof(aio_queue_t));\n    q->next_id = 1; // Start IDs from 1, reserve 0 for error cases if needed\n}\n\n/**\n * Submits an asynchronous read request.\n * @param q Pointer to the AIO queue (must not be NULL)\n * @param fd File descriptor to read from\n * @param offset Byte offset to start reading from\n * @param length Number of bytes to read (max MAX_DATA)\n * @param priority Request priority (higher value = higher priority)\n * @return Request ID (>= 0) on success, -ENOSPC if queue is full\n */\ns32 aio_submit_read(aio_queue_t *q, int fd, size_t offset, size_t length, int priority) {\n    if (!q) return -EINVAL;\n    \n    // Find a free slot\n    int index = -1;\n    for (int i = 0; i < MAX_REQUESTS; i++) {\n        if (!q->requests[i].in_use) {\n            index = i;\n            break;\n        }\n    }\n    \n    if (index == -1) {\n        return -ENOSPC;\n    }\n    \n    aio_request_t *req = &q->requests[index];\n    \n    // Initialize the request\n    req->id = q->next_id++;\n    if (q->next_id < 0) q->next_id = 1; // Handle overflow, avoid negative IDs\n    req->fd = fd;\n    req->op = AIO_READ;\n    req->offset = offset;\n    req->length = MIN(length, MAX_DATA);\n    memset(req->data, 0, MAX_DATA);\n    req->status = AIO_PENDING;\n    req->priority = priority;\n    req->result = 0;\n    req->in_use = true;\n    \n    q->pending_count++;\n    \n    return req->id;\n}\n\n/**\n * Submits an asynchronous write request.\n * @param q Pointer to the AIO queue (must not be NULL)\n * @param fd File descriptor to write to\n * @param offset Byte offset to start writing at\n * @param data Data to write (must not be NULL)\n * @param length Number of bytes to write (max MAX_DATA)\n * @param priority Request priority (higher value = higher priority)\n * @return Request ID (>= 0) on success, -ENOSPC if queue is full\n */\ns32 aio_submit_write(aio_queue_t *q, int fd, size_t offset, const char *data, size_t length, int priority) {\n    if (!q || !data) return -EINVAL;\n    \n    // Find a free slot\n    int index = -1;\n    for (int i = 0; i < MAX_REQUESTS; i++) {\n        if (!q->requests[i].in_use) {\n            index = i;\n            break;\n        }\n    }\n    \n    if (index == -1) {\n        return -ENOSPC;\n    }\n    \n    aio_request_t *req = &q->requests[index];\n    \n    // Initialize the request\n    req->id = q->next_id++;\n    if (q->next_id < 0) q->next_id = 1; // Handle overflow, avoid negative IDs\n    req->fd = fd;\n    req->op = AIO_WRITE;\n    req->offset = offset;\n    req->length = MIN(length, MAX_DATA);\n    memcpy(req->data, data, req->length);\n    req->status = AIO_PENDING;\n    req->priority = priority;\n    req->result = 0;\n    req->in_use = true;\n    \n    q->pending_count++;\n    \n    return req->id;\n}\n\n/**\n * Returns the status of a request.\n * @param q Pointer to the AIO queue (must not be NULL)\n * @param req_id Request ID to check\n * @return Status: AIO_PENDING, AIO_IN_PROGRESS, AIO_COMPLETED, or AIO_ERROR\n */\naio_status_t aio_get_status(aio_queue_t *q, s32 req_id) {\n    if (!q || req_id < 0) return AIO_ERROR;\n    \n    for (int i = 0; i < MAX_REQUESTS; i++) {\n        if (q->requests[i].in_use && q->requests[i].id == req_id) {\n            return q->requests[i].status;\n        }\n    }\n    \n    return AIO_ERROR; // Not found\n}\n\n/**\n * Waits for a request to complete and returns the result.\n * @param q Pointer to the AIO queue (must not be NULL)\n * @param req_id Request ID to wait for\n * @return Number of bytes transferred on success, negative errno on error\n */\nssize_t aio_wait(aio_queue_t *q, s32 req_id) {\n    if (!q || req_id < 0) return -EINVAL;\n    \n    aio_request_t *req = NULL;\n    for (int i = 0; i < MAX_REQUESTS; i++) {\n        if (q->requests[i].in_use && q->requests[i].id == req_id) {\n            req = &q->requests[i];\n            break;\n        }\n    }\n    \n    if (!req) return -EINVAL;\n    \n    // Simulate waiting by processing until completion\n    while (req->status != AIO_COMPLETED && req->status != AIO_ERROR) {\n        aio_process_one(q);\n    }\n    \n    return req->result;\n}\n\n/**\n * Processes one pending request, simulating I/O completion.\n * @param q Pointer to the AIO queue (must not be NULL)\n * @return Request ID that was processed, or -1 if no pending requests\n */\ns32 aio_process_one(aio_queue_t *q) {\n    if (!q) return -1;\n    \n    // Find the highest priority pending request\n    int best_index = -1;\n    int best_priority = INT32_MIN;\n    \n    for (int i = 0; i < MAX_REQUESTS; i++) {\n        if (q->requests[i].in_use && \n            q->requests[i].status == AIO_PENDING && \n            q->requests[i].priority > best_priority) {\n            best_priority = q->requests[i].priority;\n            best_index = i;\n        }\n    }\n    \n    if (best_index == -1) {\n        return -1; // No pending requests\n    }\n    \n    aio_request_t *req = &q->requests[best_index];\n    \n    // Move to in progress\n    req->status = AIO_IN_PROGRESS;\n    \n    // Simulate I/O completion\n    req->status = AIO_COMPLETED;\n    req->result = (ssize_t)req->length; // Simulate successful transfer of all data\n    q->pending_count--;\n    q->completed_count++;\n    \n    return req->id;\n}\n\n/**\n * Cancels a pending request.\n * @param q Pointer to the AIO queue (must not be NULL)\n * @param req_id Request ID to cancel\n * @return 0 on success, -EINVAL if request not found or already completed\n */\nint aio_cancel(aio_queue_t *q, s32 req_id) {\n    if (!q || req_id < 0) return -EINVAL;\n    \n    for (int i = 0; i < MAX_REQUESTS; i++) {\n        if (q->requests[i].in_use && q->requests[i].id == req_id) {\n            if (q->requests[i].status == AIO_COMPLETED || q->requests[i].status == AIO_ERROR) {\n                return -EINVAL; // Already completed\n            }\n            \n            // Cancel the request\n            q->requests[i].in_use = false;\n            q->pending_count--;\n            return 0;\n        }\n    }\n    \n    return -EINVAL; // Not found\n}\n\n/**\n * Returns the count of pending (not yet completed) requests.\n * @param q Pointer to the AIO queue (must not be NULL)\n * @return Number of pending requests\n */\nu32 aio_pending_count(aio_queue_t *q) {\n    if (!q) return 0;\n    return (u32)q->pending_count;\n}\n"
+  },
+  "score": 0.9416666666666667,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.9416666666666667,
+    "compiled": true,
+    "tests_passed": 11,
+    "tests_total": 12,
+    "passed_tests": [
+      "submit read",
+      "submit write",
+      "pending status",
+      "process one",
+      "completed status",
+      "cancel",
+      "stress 500 ops",
+      "cancel+process",
+      "write request",
+      "unique IDs",
+      "cancel completed"
+    ],
+    "failed_tests": [
+      "priority"
+    ],
+    "correctness_score": 0.9166666666666666,
+    "performance_score": 1.0,
+    "student_time": 0.379138,
+    "reference_time": 0.398113,
+    "performance_ratio": 0.9523376528774493,
+    "output": "Test 1 (submit read): PASS\nTest 2 (submit write): PASS\nTest 3 (pending status): PASS\nTest 4 (process one): PASS\nTest 5 (completed status): PASS\nTest 6 (cancel): PASS\nTest 7 (priority): FAIL (processed=1, expected=2)\nTest 8 (stress 500 ops): PASS\nTest 9 (cancel+process): PASS\nTest 10 (write request): PASS\nTest 11 (unique IDs): PASS\nTest 12 (cancel completed): PASS\nScore: 11/12\nPERF_TIME: 0.379138\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

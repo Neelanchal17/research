@@ -1,0 +1,258 @@
+# Debugging Question 12: RAID Write Hole Bug
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** RAID, Write Hole, Crash Consistency, Parity Inconsistency
+**Language:** C
+
+**Context:**
+The following RAID-5 write function has a "write hole" bug. If a crash occurs
+after writing data but before writing parity (or vice versa), the stripe becomes
+inconsistent and cannot be correctly reconstructed.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3  #include <string.h>
+  4
+  5  #define BLOCK_SIZE 4096
+  6  #define NUM_DISKS 5
+  7
+  8  struct raid5_array {
+  9      uint8_t disks[NUM_DISKS][1000][BLOCK_SIZE];
+ 10      int parity_disk;
+ 11      /* Missing: no write log for crash recovery */
+ 12  };
+ 13
+ 14  /* Write to RAID-5 - has write hole vulnerability */
+ 15  int raid5_write(struct raid5_array *array, int stripe, int disk,
+ 16                  uint8_t *new_data) {
+ 17      /* Read old data and old parity */
+ 18      uint8_t old_data[BLOCK_SIZE];
+ 19      uint8_t old_parity[BLOCK_SIZE];
+ 20      memcpy(old_data, array->disks[disk][stripe], BLOCK_SIZE);
+ 21      memcpy(old_parity, array->disks[array->parity_disk][stripe], BLOCK_SIZE);
+ 22
+ 23      /* Compute new parity: P_new = P_old XOR D_old XOR D_new */
+ 24      uint8_t new_parity[BLOCK_SIZE];
+ 25      for (int i = 0; i < BLOCK_SIZE; i++) {
+ 26          new_parity[i] = old_parity[i] ^ old_data[i] ^ new_data[i];
+ 27      }
+ 28
+ 29      /* Bug: Write data first, then parity - crash between = inconsistent */
+ 30      memcpy(array->disks[disk][stripe], new_data, BLOCK_SIZE);
+ 31      /* <-- CRASH HERE CAUSES WRITE HOLE */
+ 32      memcpy(array->disks[array->parity_disk][stripe], new_parity, BLOCK_SIZE);
+ 33
+ 34      return 0;
+ 35  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 30-32 (non-atomic writes without journaling/logging)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+  8  struct raid5_array {
+  9      uint8_t disks[NUM_DISKS][1000][BLOCK_SIZE];
+ 10      int parity_disk;
+ 11      /* Add write log for crash recovery */
+ 12      struct {
+ 13          int valid;
+ 14          int stripe;
+ 15          int disk;
+ 16          uint8_t old_data[BLOCK_SIZE];
+ 17          uint8_t new_data[BLOCK_SIZE];
+ 18          uint8_t new_parity[BLOCK_SIZE];
+ 19      } write_log;
+ 20  };
+...
+ 15  int raid5_write(struct raid5_array *array, int stripe, int disk,
+ 16                  uint8_t *new_data) {
+ 17      uint8_t old_data[BLOCK_SIZE];
+ 18      uint8_t old_parity[BLOCK_SIZE];
+ 19      memcpy(old_data, array->disks[disk][stripe], BLOCK_SIZE);
+ 20      memcpy(old_parity, array->disks[array->parity_disk][stripe], BLOCK_SIZE);
+ 21
+ 22      uint8_t new_parity[BLOCK_SIZE];
+ 23      for (int i = 0; i < BLOCK_SIZE; i++) {
+ 24          new_parity[i] = old_parity[i] ^ old_data[i] ^ new_data[i];
+ 25      }
+ 26
+ 27      /* Step 1: Write to log first (journaling) */
+ 28      array->write_log.stripe = stripe;
+ 29      array->write_log.disk = disk;
+ 30      memcpy(array->write_log.old_data, old_data, BLOCK_SIZE);
+ 31      memcpy(array->write_log.new_data, new_data, BLOCK_SIZE);
+ 32      memcpy(array->write_log.new_parity, new_parity, BLOCK_SIZE);
+ 33      array->write_log.valid = 1;
+ 34      /* sync log to disk */
+ 35
+ 36      /* Step 2: Write data and parity */
+ 37      memcpy(array->disks[disk][stripe], new_data, BLOCK_SIZE);
+ 38      memcpy(array->disks[array->parity_disk][stripe], new_parity, BLOCK_SIZE);
+ 39
+ 40      /* Step 3: Invalidate log */
+ 41      array->write_log.valid = 0;
+ 42
+ 43      return 0;
+ 44  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define BLOCK_SIZE 8
+#define NUM_DISKS 5
+
+struct raid5_array {
+    uint8_t disks[NUM_DISKS][100][BLOCK_SIZE];
+    int parity_disk;
+    struct {
+        int valid;
+        int stripe;
+        int disk;
+        uint8_t old_data[BLOCK_SIZE];
+        uint8_t new_data[BLOCK_SIZE];
+        uint8_t new_parity[BLOCK_SIZE];
+    } write_log;
+};
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+void setup_stripe(struct raid5_array *array, int stripe) {
+    uint8_t d0[] = {0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0};
+    uint8_t d1[] = {0xAB, 0xCD, 0xEF, 0x01, 0x23, 0x45, 0x67, 0x89};
+    uint8_t d2[] = {0xFF, 0x00, 0xAA, 0x55, 0xCC, 0x33, 0x99, 0x66};
+    uint8_t d3[] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
+
+    memcpy(array->disks[0][stripe], d0, BLOCK_SIZE);
+    memcpy(array->disks[1][stripe], d1, BLOCK_SIZE);
+    memcpy(array->disks[2][stripe], d2, BLOCK_SIZE);
+    memcpy(array->disks[3][stripe], d3, BLOCK_SIZE);
+
+    for (int i = 0; i < BLOCK_SIZE; i++) {
+        array->disks[4][stripe][i] = d0[i] ^ d1[i] ^ d2[i] ^ d3[i];
+    }
+    array->parity_disk = 4;
+}
+
+bool verify_parity(struct raid5_array *array, int stripe) {
+    uint8_t xor_all[BLOCK_SIZE] = {0};
+    for (int d = 0; d < NUM_DISKS; d++) {
+        for (int i = 0; i < BLOCK_SIZE; i++) {
+            xor_all[i] ^= array->disks[d][stripe][i];
+        }
+    }
+    for (int i = 0; i < BLOCK_SIZE; i++) {
+        if (xor_all[i] != 0) return false;
+    }
+    return true;
+}
+
+int main() {
+    struct raid5_array array;
+    uint8_t new_data[BLOCK_SIZE];
+    int passed = 0;
+
+    /* Test 1: Write updates data correctly */
+    memset(&array, 0, sizeof(array));
+    setup_stripe(&array, 0);
+    memset(new_data, 0xBB, BLOCK_SIZE);
+
+    raid5_write(&array, 0, 1, new_data);
+    if (memcmp(array.disks[1][0], new_data, BLOCK_SIZE) == 0) {
+        printf("Test 1 (data updated): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (data updated): FAIL\n");
+    }
+
+    /* Test 2: Parity is consistent after write */
+    if (verify_parity(&array, 0)) {
+        printf("Test 2 (parity consistent): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (parity consistent): FAIL\n");
+    }
+
+    /* Test 3: Log is used (has valid entry during write) */
+    memset(&array, 0, sizeof(array));
+    setup_stripe(&array, 0);
+    memset(new_data, 0xCC, BLOCK_SIZE);
+
+    /* Check that log contains write info */
+    raid5_write(&array, 0, 2, new_data);
+    if (array.write_log.stripe == 0 && array.write_log.disk == 2) {
+        printf("Test 3 (log used): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (log used): FAIL\n");
+    }
+
+    /* Test 4: Multiple writes maintain consistency */
+    memset(&array, 0, sizeof(array));
+    setup_stripe(&array, 0);
+
+    for (int i = 0; i < 10; i++) {
+        memset(new_data, i, BLOCK_SIZE);
+        raid5_write(&array, 0, i % 4, new_data);
+    }
+
+    if (verify_parity(&array, 0)) {
+        printf("Test 4 (multiple writes): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (multiple writes): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+
+    if any(x in line_answer for x in ["30", "31", "32"]):
+        score += 0.3
+
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+
+    return {
+        "score": score,
+        "compiled": result.success,
+        "tests_passed": result.passed,
+        "tests_total": result.total
+    }
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%
+
+**Answer Derivation:**
+The RAID write hole occurs when data and parity are not updated atomically.
+If a crash occurs between the two writes:
+- Data written, parity not: old parity + new data = wrong reconstruction
+- Parity written, data not: new parity + old data = wrong reconstruction
+
+Solutions include:
+1. Write-ahead logging (journal the write before performing it)
+2. Battery-backed write cache
+3. Full-stripe writes only
+4. Scrubbing after unclean shutdown

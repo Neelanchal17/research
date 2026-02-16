@@ -1,0 +1,213 @@
+# Extended Attributes (xattr) Support Implementation
+
+## Background
+Extended attributes (xattrs) allow arbitrary metadata to be associated with files beyond the standard file attributes (owner, permissions, timestamps). They are commonly used for storing ACLs, security labels, custom application metadata, and capability information. NFSv4 supports named attributes, and most modern file systems (ext4, XFS, ZFS) implement xattrs with namespaced keys.
+
+## Required Implementation
+
+Implement the following functions for an extended attributes manager:
+
+```c
+/**
+ * Initialize the xattr manager with size limits.
+ * @param mgr Pointer to the xattr manager structure to initialize; must not be NULL
+ * @param max_name_len Maximum length for attribute names
+ * @param max_value_size Maximum size in bytes for attribute values
+ * @param max_attrs_per_file Maximum number of attributes per file
+ */
+void xattr_manager_init(xattr_manager_t *mgr, int max_name_len, int max_value_size,
+                        int max_attrs_per_file);
+
+/**
+ * Set an extended attribute on a file.
+ * @param mgr Pointer to the initialized xattr manager
+ * @param inode_num Inode number of the file
+ * @param namespace Attribute namespace (XATTR_NS_USER, XATTR_NS_SYSTEM, etc.)
+ * @param name Attribute name within the namespace
+ * @param value Pointer to the attribute value data
+ * @param value_len Length of the value in bytes
+ * @param flags XATTR_CREATE (fail if exists), XATTR_REPLACE (fail if not exists), or 0 (normal)
+ * @return 0 on success, -1 on failure
+ */
+int xattr_setxattr(xattr_manager_t *mgr, uint32_t inode_num, int namespace,
+                   const char *name, const uint8_t *value, int value_len, int flags);
+
+/**
+ * Get an extended attribute value.
+ * @param mgr Pointer to the initialized xattr manager
+ * @param inode_num Inode number of the file
+ * @param namespace Attribute namespace
+ * @param name Attribute name to retrieve
+ * @param value_out Output buffer for the value; must be at least MAX_VALUE_SIZE bytes
+ * @return Value length on success, -1 if attribute not found
+ */
+int xattr_getxattr(xattr_manager_t *mgr, uint32_t inode_num, int namespace,
+                   const char *name, uint8_t *value_out);
+
+/**
+ * Remove an extended attribute.
+ * @param mgr Pointer to the initialized xattr manager
+ * @param inode_num Inode number of the file
+ * @param namespace Attribute namespace
+ * @param name Attribute name to remove
+ * @return 0 on success, -1 if attribute not found
+ */
+int xattr_removexattr(xattr_manager_t *mgr, uint32_t inode_num, int namespace,
+                      const char *name);
+
+/**
+ * List attribute names on a file, optionally filtered by namespace.
+ * @param mgr Pointer to the initialized xattr manager
+ * @param inode_num Inode number of the file
+ * @param filter_ns Namespace to filter by; -1 to list all namespaces
+ * @param names_out Output array for full names with namespace prefix (e.g., "user.myattr"); each entry is MAX_XATTR_FULLNAME bytes
+ * @return Count of attributes found
+ */
+int xattr_listxattr(xattr_manager_t *mgr, uint32_t inode_num, int filter_ns,
+                    char names_out[][MAX_XATTR_FULLNAME]);
+
+/**
+ * Get the size of an attribute's value without copying the data.
+ * @param mgr Pointer to the initialized xattr manager
+ * @param inode_num Inode number of the file
+ * @param namespace Attribute namespace
+ * @param name Attribute name
+ * @return Value size in bytes on success, -1 if attribute not found
+ */
+int xattr_getxattr_size(xattr_manager_t *mgr, uint32_t inode_num, int namespace,
+                        const char *name);
+
+/**
+ * Copy all extended attributes from one inode to another.
+ * @param mgr Pointer to the initialized xattr manager
+ * @param src_inode Source inode number
+ * @param dst_inode Destination inode number
+ * @return Count of attributes copied
+ */
+int xattr_copy_xattrs(xattr_manager_t *mgr, uint32_t src_inode, uint32_t dst_inode);
+
+/**
+ * Atomically update attribute if current value matches expected value.
+ * @param mgr Pointer to the initialized xattr manager
+ * @param inode_num Inode number of the file
+ * @param namespace Attribute namespace
+ * @param name Attribute name
+ * @param expected Expected current value to compare against
+ * @param expected_len Length of expected value in bytes
+ * @param new_value New value to set if comparison succeeds
+ * @param new_value_len Length of new value in bytes
+ * @return 0 if swap succeeded, -1 if comparison failed or attribute not found
+ */
+int xattr_compare_and_swap(xattr_manager_t *mgr, uint32_t inode_num, int namespace,
+                           const char *name, const uint8_t *expected, int expected_len,
+                           const uint8_t *new_value, int new_value_len);
+
+/**
+ * Get total size of all xattr values for a file.
+ * @param mgr Pointer to the initialized xattr manager
+ * @param inode_num Inode number of the file
+ * @return Total size in bytes of all attribute values
+ */
+int xattr_get_total_size(xattr_manager_t *mgr, uint32_t inode_num);
+
+/**
+ * Check if an attribute exists on a file.
+ * @param mgr Pointer to the initialized xattr manager
+ * @param inode_num Inode number of the file
+ * @param namespace Attribute namespace
+ * @param name Attribute name to check
+ * @return 1 if attribute exists, 0 otherwise
+ */
+int xattr_has_xattr(xattr_manager_t *mgr, uint32_t inode_num, int namespace,
+                    const char *name);
+```
+
+## Requirements
+1. `xattr_manager_init`: Initialize with size limits, clear all entries
+2. `xattr_setxattr`: Create/update attribute respecting flags and size limits
+3. `xattr_getxattr`: Retrieve attribute value, return -1 if not found
+4. `xattr_removexattr`: Remove attribute, return -1 if not found
+5. `xattr_listxattr`: List all attributes, optionally filtered by namespace
+6. `xattr_getxattr_size`: Return value size without copying data
+7. `xattr_copy_xattrs`: Copy all attributes from one inode to another
+8. `xattr_compare_and_swap`: Atomic compare-and-swap operation
+9. `xattr_get_total_size`: Sum of all attribute value sizes
+10. `xattr_has_xattr`: Check existence of attribute
+
+## Scoring
+
+Total 10 points, Pass threshold 5/10 (50%)
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define MAX_XATTRS 256
+#define MAX_NAME_LEN 255
+#define MAX_VALUE_SIZE 4096
+#define MAX_XATTR_FULLNAME 320  /* namespace prefix + name */
+
+/* Namespace constants */
+#define XATTR_NS_USER     0
+#define XATTR_NS_SYSTEM   1
+#define XATTR_NS_SECURITY 2
+#define XATTR_NS_TRUSTED  3
+
+/* Flags for setxattr */
+#define XATTR_CREATE  1  /* Fail if attribute exists */
+#define XATTR_REPLACE 2  /* Fail if attribute doesn't exist */
+
+/* Namespace name lookup */
+static const char *namespace_names[] = {"user", "system", "security", "trusted"};
+
+typedef struct {
+    uint32_t inode_num;
+    int namespace;
+    char name[MAX_NAME_LEN + 1];
+    uint8_t value[MAX_VALUE_SIZE];
+    int value_len;
+    bool in_use;
+} xattr_entry_t;
+
+typedef struct {
+    int max_name_len;
+    int max_value_size;
+    int max_attrs_per_file;
+    xattr_entry_t entries[MAX_XATTRS];
+} xattr_manager_t;
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, consistency maintained
+2. **Performance (30%)**: Latency, throughput
+3. **Fault Tolerance (30%)**: Handles failures gracefully
+
+Different distributed system approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

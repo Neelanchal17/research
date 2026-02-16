@@ -1,0 +1,100 @@
+# Debugging Question 3: Path Validation Issue (Linux VFS Compatible)
+
+## Background
+Linux VFS path resolution in `fs/namei.c` handles path traversal securely through careful validation. The kernel uses `LOOKUP_BENEATH` flag (added in Linux 5.6) to prevent escaping a directory tree. The `user_path_at()` function validates paths before resolving them. The `kern_path()` function properly resolves ".." components. Userspace applications must sanitize paths before constructing full paths. The `openat2()` syscall with `RESOLVE_BENEATH` flag is the secure approach.
+
+## Linux Source Files Reference
+- `fs/namei.c` - Path resolution (link_path_walk, path_parentat)
+- `include/linux/namei.h` - LOOKUP_* flags
+- `include/uapi/linux/openat2.h` - RESOLVE_BENEATH, RESOLVE_NO_SYMLINKS
+- `fs/open.c` - do_sys_openat2 with path validation
+
+## Context
+A file server allows users to download files from a specific directory. Security audit reveals that users can access files outside the designated directory by using specially crafted filenames.
+
+
+## Buggy Code
+
+The following code contains a bug:
+
+```c
+ 1  #include <stdio.h>
+ 2  #include <stdlib.h>
+ 3  #include <string.h>
+ 4
+ 5  #ifndef __KERNEL__
+ 6  typedef unsigned char       u8;
+ 7  typedef unsigned short      u16;
+ 8  typedef unsigned int        u32;
+ 9  typedef unsigned long long  u64;
+10  typedef signed char         s8;
+11  typedef signed short        s16;
+12  typedef signed int          s32;
+13  typedef signed long long    s64;
+14  typedef int                 bool;
+15  #define true  1
+16  #define false 0
+17  #endif
+18
+19  #define MAX_PATH 256
+20  #define BASE_DIR "/var/data"
+21
+22  int open_user_file(const char *filename, char *full_path, u32 path_size) {
+23      snprintf(full_path, path_size, "%s/%s", BASE_DIR, filename);
+24      return 0;
+25  }
+26
+27  bool is_safe_path(const char *path) {
+28      if (strstr(path, "..") != NULL) {
+29          return false;
+30      }
+31      return true;
+32  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Buffer overflow in filename handling at line 23
+B) Incomplete path validation at lines 22-25 and 27-32 - validation not called before path construction
+C) Permission check bypass at line 24
+D) Symlink race condition at line 23
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_PATH 256
+
+/* Helper functions available */
+char* realpath(const char *path, char *resolved_path);
+
+/**
+ * Safely constructs a full path for user-requested files within a restricted base directory.
+ * @param filename User-provided filename to open (must not be NULL); must not contain path traversal sequences
+ * @param full_path Buffer to store the constructed full path (must not be NULL)
+ * @param path_size Size of the full_path buffer in bytes
+ * @return 0 on success if filename is safe and path constructed, -1 if filename is invalid or contains path traversal
+ */
+int open_user_file(const char *filename, char *full_path, u32 path_size);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

@@ -1,0 +1,27 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T16:05:15.966246",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "fast_file_system/debugging/question_06",
+  "input_tokens": 1370,
+  "output_tokens": 1535,
+  "total_tokens": 2905,
+  "prompt_length": 5073,
+  "llm_response": {
+    "answer": "B) Locality preference not implemented at lines 27-34 - insert doesn't check for adjacent extents to merge",
+    "code": "/*\n * Extent tree management implementation with merging of adjacent/overlapping\n * extents on insertion. This addresses the bug where inserts never coalesce\n * neighbouring extents, causing fragmentation and poor locality.\n */\n\n#include <stddef.h>\n#include <errno.h>\n\nstruct extent* extent_tree_lookup(struct extent_tree *tree, uint64_t block)\n{\n    if (!tree)\n        return NULL;\n\n    for (int i = 0; i < tree->count; i++) {\n        uint64_t start = tree->extents[i].start_block;\n        uint64_t end   = start + tree->extents[i].length; // one\u2011past last block\n        if (block >= start && block < end)\n            return &tree->extents[i];\n    }\n    return NULL;\n}\n\n/*\n * Helper that tries to merge a candidate extent (cand_start, cand_len) into\n * an existing extent at index idx. It returns true if a merge happened and\n * updates the candidate to the merged range so that further merges are\n * possible.\n */\nstatic bool merge_with_existing(struct extent *exist, uint64_t *cand_start,\n                               uint32_t *cand_len)\n{\n    uint64_t exist_start = exist->start_block;\n    uint64_t exist_end   = exist_start + exist->length;\n    uint64_t cand_end    = *cand_start + *cand_len;\n\n    /* Check for overlap or adjacency */\n    if (!((cand_end < exist_start) || (*cand_start > exist_end))) {\n        /* They touch or overlap \u2013 compute union */\n        uint64_t new_start = (exist_start < *cand_start) ? exist_start : *cand_start;\n        uint64_t new_end   = (exist_end   > cand_end)    ? exist_end   : cand_end;\n        exist->start_block = new_start;\n        exist->length      = (uint32_t)(new_end - new_start);\n        *cand_start = new_start;\n        *cand_len   = (uint32_t)(new_end - new_start);\n        return true;\n    }\n    return false;\n}\n\nint extent_tree_insert(struct extent_tree *tree, uint64_t start, uint32_t length)\n{\n    if (!tree || length == 0)\n        return -EINVAL;\n\n    /* First try to merge with any existing extents */\n    uint64_t merged_start = start;\n    uint32_t merged_len   = length;\n    int i = 0;\n    while (i < tree->count) {\n        if (merge_with_existing(&tree->extents[i], &merged_start, &merged_len)) {\n            /* The current extent has been merged; the candidate has been\n             * expanded, so we must continue scanning because the new range\n             * may also merge with other entries.\n             */\n            /* Remove the merged entry (it is now represented by the one we\n             * just merged into). To keep the array compact we replace it with\n             * the last element.\n             */\n            tree->extents[i] = tree->extents[tree->count - 1];\n            tree->count--;\n            /* Do not increment i \u2013 the element swapped in needs to be checked\n             * as well.\n             */\n            continue;\n        }\n        i++;\n    }\n\n    /* If we merged into an existing extent we are done */\n    if (merged_start != start || merged_len != length)\n        return 0; // merged successfully, no new slot needed\n\n    /* No merge possible \u2013 need a new slot */\n    if (tree->count >= tree->capacity)\n        return -ENOSPC; // tree full\n\n    tree->extents[tree->count].start_block = start;\n    tree->extents[tree->count].length      = length;\n    tree->extents[tree->count].flags       = 0;\n    tree->count++;\n    return 0;\n}\n\nint extent_tree_remove(struct extent_tree *tree, uint64_t start)\n{\n    if (!tree)\n        return -EINVAL;\n\n    for (int i = 0; i < tree->count; i++) {\n        if (tree->extents[i].start_block == start) {\n            /* Replace the removed entry with the last one to keep the array\n             * packed. Order is not required for correctness of lookup.\n             */\n            tree->extents[i] = tree->extents[tree->count - 1];\n            tree->count--;\n            return 0;\n        }\n    }\n    return -ENOENT; // not found\n}\n"
+  },
+  "score": 0.6499999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6499999999999999,
+    "mcq_correct": true,
+    "code_compiled": true,
+    "tests_passed": 2,
+    "tests_total": 4,
+    "output": "Test 1 (insert): PASS\nTest 2 (lookup): PASS\nTest 3 (adjacent): FAIL\nTest 4 (remove): FAIL\nScore: 2/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

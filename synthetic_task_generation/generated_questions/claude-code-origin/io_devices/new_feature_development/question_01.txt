@@ -1,0 +1,206 @@
+# New Feature Development Question 1: Add Timeout Support to Device Driver
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Medium
+**Topics:** I/O Devices, Device Driver, Timeout
+**Language:** C
+
+**Task:**
+Add timeout support to a polling-based device driver. The driver should track
+timeout counts and support configurable timeout values per operation.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#define STATUS_OK      0
+#define STATUS_TIMEOUT 1
+#define STATUS_ERROR   2
+
+struct device {
+    volatile uint32_t *status_reg;
+    volatile uint32_t *data_reg;
+};
+
+struct timeout_driver {
+    struct device *dev;
+    uint32_t default_timeout_us;
+    uint32_t timeout_count;
+    uint32_t total_ops;
+};
+
+/* Initialize timeout driver with device and default timeout */
+void driver_init(struct timeout_driver *drv, struct device *dev,
+                 uint32_t default_timeout_us);
+
+/* Read from device with timeout.
+ * data: output buffer for read data
+ * timeout_us: timeout in microseconds (0 = use default)
+ * Returns: STATUS_OK, STATUS_TIMEOUT, or STATUS_ERROR
+ */
+int driver_read_with_timeout(struct timeout_driver *drv, uint32_t *data,
+                             uint32_t timeout_us);
+
+/* Write to device with timeout.
+ * data: data to write
+ * timeout_us: timeout in microseconds (0 = use default)
+ * Returns: STATUS_OK, STATUS_TIMEOUT, or STATUS_ERROR
+ */
+int driver_write_with_timeout(struct timeout_driver *drv, uint32_t data,
+                              uint32_t timeout_us);
+
+/* Set new default timeout */
+void driver_set_default_timeout(struct timeout_driver *drv, uint32_t timeout_us);
+
+/* Get number of operations that timed out */
+uint32_t driver_get_timeout_count(struct timeout_driver *drv);
+
+/* Get total number of operations attempted */
+uint32_t driver_get_total_ops(struct timeout_driver *drv);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#define STATUS_OK      0
+#define STATUS_TIMEOUT 1
+#define STATUS_ERROR   2
+
+#define DEV_STATUS_BUSY  0
+#define DEV_STATUS_READY 1
+#define DEV_STATUS_ERROR 2
+
+static uint32_t sim_status = DEV_STATUS_BUSY;
+static uint32_t sim_data = 0;
+static uint32_t device_ready_after_us = 100;
+static uint32_t elapsed_us = 0;
+
+struct device {
+    volatile uint32_t *status_reg;
+    volatile uint32_t *data_reg;
+};
+
+struct timeout_driver {
+    struct device *dev;
+    uint32_t default_timeout_us;
+    uint32_t timeout_count;
+    uint32_t total_ops;
+};
+
+/* Simulate busy waiting */
+void busy_wait_us(uint32_t us) {
+    elapsed_us += us;
+    if (elapsed_us >= device_ready_after_us) {
+        sim_status = DEV_STATUS_READY;
+    }
+}
+
+uint32_t get_device_status(struct device *dev) {
+    return sim_status;
+}
+
+void reset_device(uint32_t ready_after_us) {
+    device_ready_after_us = ready_after_us;
+    elapsed_us = 0;
+    sim_status = DEV_STATUS_BUSY;
+    sim_data = 0x12345678;
+}
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct device dev = {&sim_status, &sim_data};
+    struct timeout_driver drv;
+
+    /* Test 1: Normal read completes before timeout */
+    reset_device(100);
+    driver_init(&drv, &dev, 1000);
+    uint32_t data;
+    int ret = driver_read_with_timeout(&drv, &data, 0);
+    if (ret == STATUS_OK) {
+        printf("Test 1 (normal read): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (normal read): FAIL (ret=%d)\n", ret);
+    }
+
+    /* Test 2: Read times out */
+    reset_device(2000);
+    driver_init(&drv, &dev, 500);
+    ret = driver_read_with_timeout(&drv, &data, 0);
+    if (ret == STATUS_TIMEOUT) {
+        printf("Test 2 (timeout read): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (timeout read): FAIL (ret=%d)\n", ret);
+    }
+
+    /* Test 3: Custom timeout per operation */
+    reset_device(500);
+    driver_init(&drv, &dev, 100);  /* Default would timeout */
+    ret = driver_read_with_timeout(&drv, &data, 1000);  /* Custom allows completion */
+    if (ret == STATUS_OK) {
+        printf("Test 3 (custom timeout): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (custom timeout): FAIL (ret=%d)\n", ret);
+    }
+
+    /* Test 4: Timeout counter */
+    driver_init(&drv, &dev, 100);
+    reset_device(200);
+    driver_read_with_timeout(&drv, &data, 0);  /* Should timeout */
+    reset_device(200);
+    driver_read_with_timeout(&drv, &data, 0);  /* Should timeout */
+    reset_device(50);
+    driver_read_with_timeout(&drv, &data, 0);  /* Should succeed */
+    if (driver_get_timeout_count(&drv) == 2) {
+        printf("Test 4 (timeout count): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (timeout count): FAIL (count=%d)\n", driver_get_timeout_count(&drv));
+    }
+
+    /* Test 5: Total ops counter */
+    if (driver_get_total_ops(&drv) == 3) {
+        printf("Test 5 (total ops): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (total ops): FAIL (count=%d)\n", driver_get_total_ops(&drv));
+    }
+
+    /* Test 6: Set default timeout */
+    reset_device(200);
+    driver_init(&drv, &dev, 100);
+    driver_set_default_timeout(&drv, 500);
+    ret = driver_read_with_timeout(&drv, &data, 0);
+    if (ret == STATUS_OK) {
+        printf("Test 6 (set default timeout): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (set default timeout): FAIL (ret=%d)\n", ret);
+    }
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 6/6 (100%)

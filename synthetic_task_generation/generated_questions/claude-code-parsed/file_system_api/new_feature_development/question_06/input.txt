@@ -1,0 +1,164 @@
+# New Feature Development Question 6: Disk Quota Management (Linux VFS Compatible)
+
+## Background
+Linux implements disk quotas through the VFS layer in `fs/quota/`. The quota subsystem tracks per-user and per-group usage of blocks and inodes. The kernel maintains quota structures via `struct dquot` defined in `include/linux/quota.h`. When a user approaches their soft limit, a grace period timer starts. Hard limits cannot be exceeded. The `dquot_alloc_space()` and `dquot_alloc_inode()` functions check quotas before allocations. User-space tools like `quotactl()` syscall manage quota settings.
+
+## Linux Source Files Reference
+- `fs/quota/dquot.c` - Core quota implementation (dquot_alloc_space, dquot_free_space)
+- `include/linux/quota.h` - struct dquot, quota operations
+- `include/linux/quotaops.h` - Quota operation wrappers
+- `fs/quota/quota.c` - quotactl syscall handling
+
+## Task
+Implement disk quota management for users and groups.
+
+## Required Implementation
+
+You must implement the following functions using Linux kernel-compatible types:
+
+```c
+/**
+ * Initializes the quota system with the specified grace period for soft limit violations.
+ * @param qs Pointer to the quota system structure to initialize (must not be NULL)
+ * @param grace_period Grace period in seconds before soft limit becomes hard limit
+ */
+void quota_init(quota_system_t *qs, time_t grace_period);
+
+/**
+ * Sets quota limits for a user or group.
+ * @param qs Pointer to the quota system (must not be NULL)
+ * @param type Quota type: QUOTA_USER=1 or QUOTA_GROUP=2
+ * @param id User ID or group ID
+ * @param block_soft Soft limit for blocks (warning threshold)
+ * @param block_hard Hard limit for blocks (cannot exceed)
+ * @param inode_soft Soft limit for inodes
+ * @param inode_hard Hard limit for inodes
+ * @return 0 on success
+ */
+int quota_set_limits(quota_system_t *qs, s32 type, s32 id, u64 block_soft, u64 block_hard, u64 inode_soft, u64 inode_hard);
+
+/**
+ * Checks if an allocation would be allowed under quota limits.
+ * @param qs Pointer to the quota system (must not be NULL)
+ * @param type Quota type: QUOTA_USER or QUOTA_GROUP
+ * @param id User ID or group ID
+ * @param blocks Number of blocks to allocate
+ * @param inodes Number of inodes to allocate
+ * @return 0 if allocation allowed, -EDQUOT if would exceed hard limit
+ */
+int quota_check_alloc(quota_system_t *qs, s32 type, s32 id, u64 blocks, u64 inodes);
+
+/**
+ * Records a successful allocation against the quota.
+ * @param qs Pointer to the quota system (must not be NULL)
+ * @param type Quota type: QUOTA_USER or QUOTA_GROUP
+ * @param id User ID or group ID
+ * @param blocks Number of blocks allocated
+ * @param inodes Number of inodes allocated
+ */
+void quota_record_alloc(quota_system_t *qs, s32 type, s32 id, u64 blocks, u64 inodes);
+
+/**
+ * Records a deallocation (space freed) against the quota.
+ * @param qs Pointer to the quota system (must not be NULL)
+ * @param type Quota type: QUOTA_USER or QUOTA_GROUP
+ * @param id User ID or group ID
+ * @param blocks Number of blocks freed
+ * @param inodes Number of inodes freed
+ */
+void quota_record_free(quota_system_t *qs, s32 type, s32 id, u64 blocks, u64 inodes);
+
+/**
+ * Checks if a user or group is over their soft quota limit.
+ * @param qs Pointer to the quota system (must not be NULL)
+ * @param type Quota type: QUOTA_USER or QUOTA_GROUP
+ * @param id User ID or group ID
+ * @return true if over soft limit for blocks or inodes, false otherwise
+ */
+bool quota_over_soft(quota_system_t *qs, s32 type, s32 id);
+
+/**
+ * Retrieves current usage for a user or group.
+ * @param qs Pointer to the quota system (must not be NULL)
+ * @param type Quota type: QUOTA_USER or QUOTA_GROUP
+ * @param id User ID or group ID
+ * @param blocks Pointer to store current block usage (must not be NULL)
+ * @param inodes Pointer to store current inode usage (must not be NULL)
+ */
+void quota_get_usage(quota_system_t *qs, s32 type, s32 id, u64 *blocks, u64 *inodes);
+```
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions. Do NOT redefine these in your code:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <time.h>
+
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define MAX_QUOTAS 256
+#define QUOTA_USER  1
+#define QUOTA_GROUP 2
+
+typedef struct {
+    int type;
+    int id;
+    uint64_t block_soft;
+    uint64_t block_hard;
+    uint64_t inode_soft;
+    uint64_t inode_hard;
+    uint64_t blocks_used;
+    uint64_t inodes_used;
+    time_t block_grace;
+    time_t inode_grace;
+    bool in_use;
+} quota_entry_t;
+
+typedef struct {
+    quota_entry_t quotas[MAX_QUOTAS];
+    int count;
+    time_t grace_period;
+} quota_system_t;
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (70%)**: All tests pass, API behaves as specified
+2. **Performance (30%)**: Your implementation's performance is compared against a reference implementation. Performance tests measure quota initialization and setup throughput (10000 ops), allocation check throughput (100000 ops), alloc/free cycle throughput (100000 ops), and usage query throughput (100000 ops).
+
+**Performance Scoring (relative to reference implementation):**
+- Within 1.5x of reference time: Full performance credit (100%)
+- Within 2.0x of reference time: Good performance credit (75%)
+- Within 3.0x of reference time: Partial performance credit (50%)
+- Slower than 3.0x: No performance credit (0%)
+
+Different implementation approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

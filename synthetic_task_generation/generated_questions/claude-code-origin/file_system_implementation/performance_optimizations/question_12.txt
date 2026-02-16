@@ -1,0 +1,121 @@
+# Performance Optimization Question 12: Journal Checkpointing
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** File System Implementation, Journaling, Checkpoint
+**Language:** C
+
+**Performance Metric:** Journal space efficiency
+**Measurement Method:** Track journal usage during sustained writes
+**Baseline:** Full journal requires sync before continuing
+**Target:** Checkpoint frees completed transactions
+
+**Potential Optimization Methods:**
+- Background checkpointing
+- Transaction batching before checkpoint
+- Selective metadata journaling
+- Checkpoint interval tuning
+
+**Task:**
+Implement journal checkpointing to reclaim journal space from completed transactions.
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define JOURNAL_SIZE 32
+#define MAX_TX_SIZE 4
+
+struct journal_entry {
+    uint32_t tx_id;
+    uint32_t block_num;
+    uint8_t data[64];
+    bool committed;
+    bool checkpointed;
+};
+
+struct journal {
+    struct journal_entry entries[JOURNAL_SIZE];
+    uint32_t head;
+    uint32_t tail;
+    uint32_t next_tx_id;
+    uint32_t checkpoint_tx;
+    int used_entries;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct journal jnl;
+    int passed = 0;
+
+    journal_init(&jnl);
+
+    /* Test 1: Write transaction uses journal space */
+    uint32_t tx1 = journal_begin(&jnl);
+    journal_write(&jnl, tx1, 100, "data1");
+    journal_commit(&jnl, tx1);
+    if (jnl.used_entries == 1) {
+        printf("Test 1 (tx write): PASS\n"); passed++;
+    } else { printf("Test 1 (tx write): FAIL\n"); }
+
+    /* Test 2: Checkpoint frees committed transactions */
+    uint32_t tx2 = journal_begin(&jnl);
+    journal_write(&jnl, tx2, 101, "data2");
+    journal_commit(&jnl, tx2);
+    int before = jnl.used_entries;
+    journal_checkpoint(&jnl, tx2);
+    if (jnl.used_entries < before) {
+        printf("Test 2 (checkpoint): PASS\n"); passed++;
+    } else { printf("Test 2 (checkpoint): FAIL\n"); }
+
+    /* Test 3: Uncommitted transaction not checkpointed */
+    journal_init(&jnl);
+    uint32_t tx3 = journal_begin(&jnl);
+    journal_write(&jnl, tx3, 102, "data3");
+    /* Not committed */
+    uint32_t tx4 = journal_begin(&jnl);
+    journal_write(&jnl, tx4, 103, "data4");
+    journal_commit(&jnl, tx4);
+    journal_checkpoint(&jnl, tx4);
+    /* tx3 should still be in journal */
+    if (jnl.used_entries >= 1) {
+        printf("Test 3 (uncommitted kept): PASS\n"); passed++;
+    } else { printf("Test 3 (uncommitted kept): FAIL\n"); }
+
+    /* Test 4: Journal wrap-around after checkpoint */
+    journal_init(&jnl);
+    for (int i = 0; i < JOURNAL_SIZE + 5; i++) {
+        uint32_t tx = journal_begin(&jnl);
+        journal_write(&jnl, tx, i, "test");
+        journal_commit(&jnl, tx);
+        if (i > 0 && i % 8 == 0) {
+            journal_checkpoint(&jnl, tx);
+        }
+    }
+    if (jnl.used_entries < JOURNAL_SIZE) {
+        printf("Test 4 (wrap): PASS\n"); passed++;
+    } else { printf("Test 4 (wrap): FAIL\n"); }
+
+    printf("Score: %d/4\n", passed);
+    return passed >= 3 ? 0 : 1;
+}
+```
+
+**Required Implementation:**
+```c
+void journal_init(struct journal *jnl);
+uint32_t journal_begin(struct journal *jnl);
+int journal_write(struct journal *jnl, uint32_t tx_id, uint32_t block, const void *data);
+int journal_commit(struct journal *jnl, uint32_t tx_id);
+int journal_checkpoint(struct journal *jnl, uint32_t up_to_tx);
+int journal_recover(struct journal *jnl);
+```
+
+**Scoring:**
+- Transaction management: 25%
+- Checkpoint correctness: 50%
+- Space reclamation: 25%
+- Pass threshold: 3/4 tests

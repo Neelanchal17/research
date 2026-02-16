@@ -1,0 +1,25 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T16:10:23.533975",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "fast_file_system/basic_implementation/question_05",
+  "input_tokens": 1253,
+  "output_tokens": 1761,
+  "total_tokens": 3014,
+  "prompt_length": 4741,
+  "llm_response": {
+    "code": "/*\n * Block Group Summary Implementation\n * Implements basic per\u2011cylinder\u2011group accounting for free blocks,\n * free inodes and directory counts, together with a simple best\u2011CG\n * selection algorithm.\n *\n * The implementation follows the semantics described in the task\n * description and mirrors the simple bookkeeping performed by the\n * ext2 allocator.  It does not attempt to be a full replica of the\n * kernel\u2019s percpu_counter logic \u2013 a plain uint32_t is sufficient for\n * the purposes of the test harness.\n */\n\n#include <stddef.h>   // for NULL\n#include <assert.h>\n\n/* Forward declarations \u2013 the structs and constants are supplied by the\n * test harness, so we only provide the function bodies.\n */\n\nvoid summary_init(struct ffs_summary *sum)\n{\n    assert(sum != NULL);\n\n    // Initialise each cylinder group\n    for (int i = 0; i < NUM_CG; i++) {\n        sum->cg_sum[i].ndir   = 0;                     // no directories yet\n        sum->cg_sum[i].nbfree = BLOCKS_PER_CG;        // all blocks are free\n        sum->cg_sum[i].nifree = INODES_PER_CG;        // all inodes are free\n        sum->cg_sum[i].nffree = 0;                    // fragment accounting unused\n    }\n\n    // Global totals are simple sums of the per\u2011CG values\n    sum->total_dirs          = 0;\n    sum->total_free_blocks   = NUM_CG * BLOCKS_PER_CG;\n    sum->total_free_inodes   = NUM_CG * INODES_PER_CG;\n}\n\nvoid summary_alloc_block(struct ffs_summary *sum, int cg)\n{\n    assert(sum != NULL);\n    assert(cg >= 0 && cg < NUM_CG);\n\n    // Safety: avoid under\u2011flow \u2013 in a real kernel this would be a BUG_ON.\n    if (sum->cg_sum[cg].nbfree == 0) {\n        // No free blocks in this group \u2013 nothing to do.\n        return;\n    }\n\n    sum->cg_sum[cg].nbfree--;\n    if (sum->total_free_blocks > 0)\n        sum->total_free_blocks--;\n}\n\nvoid summary_free_block(struct ffs_summary *sum, int cg)\n{\n    assert(sum != NULL);\n    assert(cg >= 0 && cg < NUM_CG);\n\n    sum->cg_sum[cg].nbfree++;\n    sum->total_free_blocks++;\n}\n\nvoid summary_alloc_inode(struct ffs_summary *sum, int cg, bool is_dir)\n{\n    assert(sum != NULL);\n    assert(cg >= 0 && cg < NUM_CG);\n\n    if (sum->cg_sum[cg].nifree == 0) {\n        // No free inodes \u2013 nothing to do.\n        return;\n    }\n\n    sum->cg_sum[cg].nifree--;\n    if (sum->total_free_inodes > 0)\n        sum->total_free_inodes--;\n\n    if (is_dir) {\n        sum->cg_sum[cg].ndir++;\n        sum->total_dirs++;\n    }\n}\n\nvoid summary_free_inode(struct ffs_summary *sum, int cg, bool was_dir)\n{\n    assert(sum != NULL);\n    assert(cg >= 0 && cg < NUM_CG);\n\n    sum->cg_sum[cg].nifree++;\n    sum->total_free_inodes++;\n\n    if (was_dir) {\n        // Guard against under\u2011flow \u2013 a mismatch would be a logic error.\n        if (sum->cg_sum[cg].ndir > 0)\n            sum->cg_sum[cg].ndir--;\n        if (sum->total_dirs > 0)\n            sum->total_dirs--;\n    }\n}\n\nint summary_find_best_cg(struct ffs_summary *sum, bool for_dir)\n{\n    assert(sum != NULL);\n\n    int best_cg = -1;\n    uint32_t best_metric = 0;      // metric depends on allocation type\n    uint32_t best_dir_cnt = UINT32_MAX; // used only for directory allocation\n\n    for (int cg = 0; cg < NUM_CG; cg++) {\n        const struct cg_summary *cgs = &sum->cg_sum[cg];\n\n        // A candidate must have at least one free block and one free inode.\n        if (cgs->nbfree == 0 || cgs->nifree == 0)\n            continue;\n\n        if (for_dir) {\n            // Orlov\u2011style heuristic: prefer groups with fewer directories.\n            // Among groups with the same ndir, pick the one with most free inodes.\n            if (cgs->ndir < best_dir_cnt) {\n                best_cg = cg;\n                best_dir_cnt = cgs->ndir;\n                best_metric = cgs->nifree; // only for tie\u2011break later\n            } else if (cgs->ndir == best_dir_cnt && cgs->nifree > best_metric) {\n                best_cg = cg;\n                best_metric = cgs->nifree;\n            }\n        } else {\n            // For regular files we simply pick the group with the most free blocks.\n            if (cgs->nbfree > best_metric) {\n                best_cg = cg;\n                best_metric = cgs->nbfree;\n            }\n        }\n    }\n\n    return best_cg; // -1 if no suitable group was found\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "passed": 4,
+    "total": 4,
+    "output": "Test 1 (init): PASS\nTest 2 (alloc block): PASS\nTest 3 (alloc dir): PASS\nTest 4 (best cg): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

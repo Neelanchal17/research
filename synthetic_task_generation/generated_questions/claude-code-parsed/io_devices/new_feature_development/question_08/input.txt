@@ -1,0 +1,196 @@
+# New Feature Development Question 8: Add Multi-Path I/O Support
+
+## Background
+
+I/O device drivers must handle various real-world conditions including device timeouts, error recovery, and varying device response times. Modern drivers often implement features like configurable timeouts, retry mechanisms, and statistics collection for monitoring and debugging. The interaction between CPU and devices follows a canonical protocol using status, command, and data registers, with communication occurring through either polling or interrupt-driven I/O. Adding new features to drivers requires careful consideration of concurrency, error handling, and maintaining compatibility with existing functionality.
+
+## Linux Kernel Reference
+This task is modeled after Linux kernel multi-path I/O. See:
+- `drivers/md/dm-mpath.c` - Device mapper multipath
+- `include/linux/device-mapper.h` - DM interfaces
+- `drivers/scsi/scsi_dh.c` - SCSI device handlers for multipath
+
+## Task
+
+Implement multi-path I/O for redundancy and load balancing. The system should
+support multiple paths to a device, different selection policies (round-robin,
+failover), path failure detection, and recovery.
+
+## Required Implementation
+
+```c
+#include <linux/types.h>
+#include <linux/slab.h>
+
+#define MAX_PATHS 16
+#define MAX_ID_LEN 32
+
+/* Path selection policies */
+#define POLICY_ROUND_ROBIN 0
+#define POLICY_LEAST_QUEUE 1
+#define POLICY_FAILOVER    2
+
+struct path_info {
+    char path_id[MAX_ID_LEN];
+    int priority;           /* Lower = higher priority for failover */
+    bool healthy;
+    int queue_depth;
+    u64 bytes_transferred;
+    int io_count;
+    bool active;
+};
+
+struct multipath_io {
+    struct path_info paths[MAX_PATHS];
+    int path_count;
+    int policy;
+    int rr_index;           /* Round-robin current index */
+};
+
+/**
+ * Initialize the multi-path I/O system with a path selection policy.
+ * @param mp Pointer to the multipath_io structure to initialize; must not be NULL
+ * @param policy Path selection policy: POLICY_ROUND_ROBIN (0), POLICY_LEAST_QUEUE (1), or POLICY_FAILOVER (2)
+ */
+void mpio_init(struct multipath_io *mp, int policy);
+
+/**
+ * Add a new path to the multi-path configuration.
+ * @param mp Pointer to the multipath_io structure; must not be NULL
+ * @param path_id Unique string identifier for the path; max length MAX_ID_LEN-1 characters
+ * @return true if path was successfully added, false if path limit reached
+ */
+bool mpio_add_path(struct multipath_io *mp, const char *path_id);
+
+/**
+ * Remove a path from the multi-path configuration.
+ * @param mp Pointer to the multipath_io structure; must not be NULL
+ * @param path_id Unique string identifier of the path to remove
+ * @return true if path was found and removed, false if path not found
+ */
+bool mpio_remove_path(struct multipath_io *mp, const char *path_id);
+
+/**
+ * Set the priority for a path (used by failover policy).
+ * @param mp Pointer to the multipath_io structure; must not be NULL
+ * @param path_id Unique string identifier of the path
+ * @param priority Priority value; lower values indicate higher priority for failover
+ */
+void mpio_set_path_priority(struct multipath_io *mp, const char *path_id, int priority);
+
+/**
+ * Select the next path for I/O based on the configured policy.
+ * @param mp Pointer to the multipath_io structure; must not be NULL
+ * @return Pointer to the selected path_id string, or NULL if no healthy paths available
+ */
+const char* mpio_select_path(struct multipath_io *mp);
+
+/**
+ * Mark a path as failed/unhealthy.
+ * @param mp Pointer to the multipath_io structure; must not be NULL
+ * @param path_id Unique string identifier of the path to mark as failed
+ */
+void mpio_mark_path_failed(struct multipath_io *mp, const char *path_id);
+
+/**
+ * Mark a previously failed path as healthy again.
+ * @param mp Pointer to the multipath_io structure; must not be NULL
+ * @param path_id Unique string identifier of the path to mark as healthy
+ */
+void mpio_mark_path_healthy(struct multipath_io *mp, const char *path_id);
+
+/**
+ * Get the list of currently active (healthy) path IDs.
+ * @param mp Pointer to the multipath_io structure; must not be NULL
+ * @param out_ids Output array to receive path ID strings; each entry is MAX_ID_LEN bytes
+ * @param max_ids Maximum number of path IDs to copy (size of out_ids array)
+ * @return Number of active paths copied to out_ids array
+ */
+int mpio_get_active_paths(struct multipath_io *mp, char out_ids[][MAX_ID_LEN], int max_ids);
+
+/**
+ * Get I/O statistics for a specific path.
+ * @param mp Pointer to the multipath_io structure; must not be NULL
+ * @param path_id Unique string identifier of the path to query
+ * @param out_bytes Output pointer to receive total bytes transferred; must not be NULL
+ * @param out_ios Output pointer to receive total I/O count; must not be NULL
+ */
+void mpio_get_path_stats(struct multipath_io *mp, const char *path_id,
+                         uint64_t *out_bytes, int *out_ios);
+
+```
+
+
+**Output:** Provide complete C code implementing all required functions. Do not include explanations, only output the C function implementations.
+
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, device operations work
+2. **Throughput (30%)**: Operations per second
+3. **Latency (30%)**: Average and tail latency
+
+Different I/O scheduling approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_PATHS 16
+#define MAX_ID_LEN 32
+#define POLICY_ROUND_ROBIN 0
+#define POLICY_LEAST_QUEUE 1
+#define POLICY_FAILOVER    2
+
+struct path_info {
+    char path_id[MAX_ID_LEN];
+    int priority;
+    bool healthy;
+    int queue_depth;
+    uint64_t bytes_transferred;
+    int io_count;
+    bool active;
+};
+
+struct multipath_io {
+    struct path_info paths[MAX_PATHS];
+    int path_count;
+    int policy;
+    int rr_index;
+};
+
+/* Function prototypes */
+void mpio_add_path(struct multipath_io * mp, const char * str);
+
+/* Returns: Number of active (healthy) paths copied to active array. */
+int mpio_get_active_paths(struct multipath_io * mp, char * active, int MAX_PATHS);
+
+void mpio_init(struct multipath_io * mp, int POLICY_ROUND_ROBIN);
+void mpio_mark_path_failed(struct multipath_io * mp, const char * str);
+void mpio_mark_path_healthy(struct multipath_io * mp, const char * str);
+void mpio_remove_path(struct multipath_io * mp, const char * str);
+
+/* Returns: Index of selected path based on policy,
+ *          -1 if no healthy paths available. */
+int mpio_select_path(struct multipath_io * mp);
+
+void mpio_set_path_priority(struct multipath_io * mp, const char * str, int n2);
+```

@@ -1,0 +1,21 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-14T03:54:04.587679",
+  "model": "sglang-deepseek-v3.2",
+  "run_timestamp": "20260114_005633",
+  "question_path": "file_system_api/debugging/question_04",
+  "input_tokens": 833,
+  "output_tokens": 489,
+  "llm_response": {
+    "answer": "The bug is on lines 14 and 25. Line 14 uses `stat()` on a path to check file ownership, and line 25 opens the same path with `open()`. Between these two operations, an attacker can replace the file with a symlink or different file, leading to a TOCTOU race condition where the ownership check does not apply to the file actually opened. This violates the atomic permission checking principle of the Linux VFS.\n\nThe fixed implementation uses the `openat()` approach with `O_NOFOLLOW | O_NOFOLLOW` to prevent symlink attacks, checks ownership via `fstat()` on the file descriptor to ensure atomicity, and handles the AT_FDCWD case appropriately. This ensures the file opened is the same file whose ownership was verified.",
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <unistd.h>\n#include <fcntl.h>\n#include <sys/stat.h>\n\n#define ALLOWED_UID 1000\n\n/* Write to file if user owns it - FIXED VERSION */\nint write_if_owner(const char *path, const char *data, size_t len) {\n    struct stat st;\n    int fd;\n\n    /* Open the file atomically with O_NOFOLLOW to prevent symlink races */\n    fd = openat(AT_FDCWD, path, O_WRONLY | O_NOFOLLOW);\n    if (fd < 0) {\n        return -1; /* Open failed */\n    }\n\n    /* Check ownership on the open file descriptor */\n    if (fstat(fd, &st) != 0) {\n        close(fd);\n        return -1;\n    }\n\n    if (st.st_uid != ALLOWED_UID) {\n        close(fd);\n        return -2; /* Not owner */\n    }\n\n    /* Write to the verified file */\n    if (write(fd, data, len) < 0) {\n        close(fd);\n        return -3; /* Write failed */\n    }\n\n    close(fd);\n    return 0;\n}"
+  },
+  "score": 0.3,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.3
+  },
+  "error": null,
+  "prompt_length": 2738,
+  "total_tokens": 1322
+}

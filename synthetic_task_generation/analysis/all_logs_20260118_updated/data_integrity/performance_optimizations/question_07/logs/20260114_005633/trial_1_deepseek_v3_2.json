@@ -1,0 +1,33 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-14T01:29:30.900180",
+  "model": "sglang-deepseek-v3.2",
+  "run_timestamp": "20260114_005633",
+  "question_path": "data_integrity/performance_optimizations/question_07",
+  "input_tokens": 1014,
+  "output_tokens": 1709,
+  "llm_response": {
+    "code": "static struct scrub_zone *selective_scrubber_lookup(struct selective_scrubber *scrubber, u64 start)\n{\n    struct rb_node *node = scrubber->zones.rb_node;\n    while (node) {\n        struct scrub_zone *zone = rb_entry(node, struct scrub_zone, node);\n        if (start < zone->start) {\n            node = node->rb_left;\n        } else if (start >= zone->end) {\n            node = node->rb_right;\n        } else {\n            return zone;\n        }\n    }\n    return NULL;\n}\n\nstatic struct scrub_zone *selective_scrubber_insert(struct selective_scrubber *scrubber, struct scrub_zone *new_zone)\n{\n    struct rb_node **link = &scrubber->zones.rb_node;\n    struct rb_node *parent = NULL;\n    struct scrub_zone *zone;\n    while (*link) {\n        parent = *link;\n        zone = rb_entry(parent, struct scrub_zone, node);\n        if (new_zone->start < zone->start) {\n            link = &parent->rb_left;\n        } else if (new_zone->start >= zone->end) {\n            link = &parent->rb_right;\n        } else {\n            return zone; /* Overlap, return existing zone */\n        }\n    }\n    rb_link_node(&new_zone->node, parent, link);\n    rb_insert_color(&new_zone->node, &scrubber->zones);\n    return new_zone;\n}\n\nstatic void selective_scrubber_remove(struct selective_scrubber *scrubber, struct scrub_zone *zone)\n{\n    rb_erase(&zone->node, &scrubber->zones);\n}\n\nstatic void selective_scrubber_update_access(struct selective_scrubber *scrubber, u64 start, u64 len)\n{\n    u64 zone_start = start - (start % ZONE_SIZE);\n    u64 zone_end = zone_start + ZONE_SIZE;\n    unsigned long now = jiffies;\n    unsigned long flags;\n    spin_lock_irqsave(&scrubber->lock, flags);\n    struct scrub_zone *zone = selective_scrubber_lookup(scrubber, zone_start);\n    if (!zone) {\n        zone = kzalloc(sizeof(struct scrub_zone), GFP_ATOMIC);\n        if (!zone) {\n            spin_unlock_irqrestore(&scrubber->lock, flags);\n            return;\n        }\n        zone->start = zone_start;\n        zone->end = zone_end;\n        zone->temp = TEMP_HOT;\n        zone->last_access_jiffies = now;\n        zone->error_count = 0;\n        zone->last_scrub_jiffies = 0;\n        if (!selective_scrubber_insert(scrubber, zone)) {\n            kfree(zone);\n        }\n    } else {\n        zone->last_access_jiffies = now;\n    }\n    spin_unlock_irqrestore(&scrubber->lock, flags);\n}\n\nstatic void selective_scrubber_update_error(struct selective_scrubber *scrubber, u64 start, u64 len)\n{\n    u64 zone_start = start - (start % ZONE_SIZE);\n    u64 zone_end = zone_start + ZONE_SIZE;\n    unsigned long flags;\n    spin_lock_irqsave(&scrubber->lock, flags);\n    struct scrub_zone *zone = selective_scrubber_lookup(scrubber, zone_start);\n    if (!zone) {\n        zone = kzalloc(sizeof(struct scrub_zone), GFP_ATOMIC);\n        if (!zone) {\n            spin_unlock_irqrestore(&scrubber->lock, flags);\n            return;\n        }\n        zone->start = zone_start;\n        zone->end = zone_end;\n        zone->temp = TEMP_ERROR;\n        zone->last_access_jiffies = jiffies;\n        zone->error_count = 1;\n        zone->last_scrub_jiffies = 0;\n        if (!selective_scrubber_insert(scrubber, zone)) {\n            kfree(zone);\n        }\n    } else {\n        zone->error_count++;\n        zone->temp = TEMP_ERROR;\n    }\n    spin_unlock_irqrestore(&scrubber->lock, flags);\n}\n\nstatic bool selective_scrubber_should_scrub(struct selective_scrubber *scrubber, u64 start, u64 len)\n{\n    u64 zone_start = start - (start % ZONE_SIZE);\n    unsigned long flags;\n    bool should_scrub = true;\n    spin_lock_irqsave(&scrubber->lock, flags);\n    struct scrub_zone *zone = selective_scrubber_lookup(scrubber, zone_start);\n    if (zone) {\n        enum block_temperature temp = categorize_zone(zone);\n        zone->temp = temp;\n        should_scrub = should_scrub_now(zone, temp);\n        if (should_scrub) {\n            zone->last_scrub_jiffies = jiffies;\n            zone->error_count = 0;\n        }\n    } else {\n        struct scrub_zone *new_zone = kzalloc(sizeof(struct scrub_zone), GFP_ATOMIC);\n        if (new_zone) {\n            new_zone->start = zone_start;\n            new_zone->end = zone_start + ZONE_SIZE;\n            new_zone->temp = TEMP_COLD;\n            new_zone->last_access_jiffies = jiffies;\n            new_zone->error_count = 0;\n            new_zone->last_scrub_jiffies = jiffies;\n            selective_scrubber_insert(scrubber, new_zone);\n            should_scrub = true;\n        }\n    }\n    spin_unlock_irqrestore(&scrubber->lock, flags);\n    return should_scrub;\n}\n\nstatic int selective_scrubber_scrub_one(struct selective_scrubber *scrubber, u64 start, u64 len, int mirror_num)\n{\n    if (!selective_scrubber_should_scrub(scrubber, start, len)) {\n        return 0;\n    }\n    return scrub_one_block(scrubber->fs_info, start, len, mirror_num, 0);\n}\n\nstatic void selective_scrubber_destroy(struct selective_scrubber *scrubber)\n{\n    struct rb_node *node;\n    unsigned long flags;\n    spin_lock_irqsave(&scrubber->lock, flags);\n    while ((node = rb_first(&scrubber->zones)) != NULL) {\n        struct scrub_zone *zone = rb_entry(node, struct scrub_zone, node);\n        rb_erase(node, &scrubber->zones);\n        kfree(zone);\n    }\n    spin_unlock_irqrestore(&scrubber->lock, flags);\n    kfree(scrubber);\n}"
+  },
+  "score": 0.55,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.55,
+    "categorization_covered": true,
+    "scheduling_covered": false,
+    "savings_covered": false,
+    "categorization_keywords_found": [
+      "hot",
+      "cold",
+      "temperature",
+      "access"
+    ],
+    "scheduling_keywords_found": [],
+    "savings_keywords_found": [
+      "save"
+    ]
+  },
+  "error": null,
+  "prompt_length": 3789,
+  "total_tokens": 2723
+}

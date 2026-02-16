@@ -1,0 +1,182 @@
+# New Feature Development Question 9: Atomic Rename with Backup
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Medium
+**Topics:** File System API, Atomic Operations, Safe Updates
+**Language:** C
+
+**Task:**
+Implement atomic file rename with automatic backup creation, ensuring safe
+file updates without data loss.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_PATH 256
+#define MAX_FILES 100
+
+typedef struct {
+    char path[MAX_PATH];
+    char backup_path[MAX_PATH];
+    uint8_t data[4096];
+    size_t size;
+    bool exists;
+    bool has_backup;
+} file_entry_t;
+
+typedef struct {
+    file_entry_t files[MAX_FILES];
+    int file_count;
+    char backup_suffix[32];
+} atomic_fs_t;
+
+/* Initialize atomic FS */
+void atomic_init(atomic_fs_t *fs, const char *backup_suffix);
+
+/* Create or update file */
+int atomic_write(atomic_fs_t *fs, const char *path, const void *data, size_t size);
+
+/* Rename file atomically. Creates backup of target if exists.
+ * Returns 0 on success, -1 on error.
+ */
+int atomic_rename(atomic_fs_t *fs, const char *oldpath, const char *newpath);
+
+/* Restore file from backup.
+ * Returns 0 on success, -1 if no backup exists.
+ */
+int atomic_restore(atomic_fs_t *fs, const char *path);
+
+/* Check if backup exists for path */
+bool atomic_has_backup(atomic_fs_t *fs, const char *path);
+
+/* Delete backup for path */
+int atomic_delete_backup(atomic_fs_t *fs, const char *path);
+
+/* Read file data */
+ssize_t atomic_read(atomic_fs_t *fs, const char *path, void *data, size_t size);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+#define MAX_PATH 256
+#define MAX_FILES 100
+
+typedef struct {
+    char path[MAX_PATH];
+    char backup_path[MAX_PATH];
+    uint8_t data[4096];
+    size_t size;
+    bool exists;
+    bool has_backup;
+} file_entry_t;
+
+typedef struct {
+    file_entry_t files[MAX_FILES];
+    int file_count;
+    char backup_suffix[32];
+} atomic_fs_t;
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    atomic_fs_t fs;
+    char buf[256];
+
+    /* Test 1: Create file */
+    atomic_init(&fs, ".bak");
+    int ret = atomic_write(&fs, "/data/config.txt", "initial", 7);
+    ssize_t len = atomic_read(&fs, "/data/config.txt", buf, sizeof(buf));
+    if (ret == 0 && len == 7) {
+        printf("Test 1 (create file): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (create file): FAIL\n");
+    }
+
+    /* Test 2: Rename creates backup of target */
+    atomic_write(&fs, "/data/new.txt", "newdata", 7);
+    ret = atomic_rename(&fs, "/data/new.txt", "/data/config.txt");
+    if (ret == 0 && atomic_has_backup(&fs, "/data/config.txt")) {
+        printf("Test 2 (rename with backup): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (rename with backup): FAIL\n");
+    }
+
+    /* Test 3: Target has new content */
+    len = atomic_read(&fs, "/data/config.txt", buf, sizeof(buf));
+    buf[len] = '\0';
+    if (strcmp(buf, "newdata") == 0) {
+        printf("Test 3 (new content): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (new content): FAIL\n");
+    }
+
+    /* Test 4: Restore from backup */
+    ret = atomic_restore(&fs, "/data/config.txt");
+    len = atomic_read(&fs, "/data/config.txt", buf, sizeof(buf));
+    buf[len] = '\0';
+    if (ret == 0 && strcmp(buf, "initial") == 0) {
+        printf("Test 4 (restore): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (restore): FAIL\n");
+    }
+
+    /* Test 5: Rename non-existent target (no backup needed) */
+    atomic_write(&fs, "/data/source.txt", "source", 6);
+    ret = atomic_rename(&fs, "/data/source.txt", "/data/target.txt");
+    if (ret == 0 && !atomic_has_backup(&fs, "/data/target.txt")) {
+        printf("Test 5 (rename no backup): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (rename no backup): FAIL\n");
+    }
+
+    /* Test 6: Delete backup */
+    atomic_write(&fs, "/data/a.txt", "a", 1);
+    atomic_rename(&fs, "/data/a.txt", "/data/config.txt");
+    ret = atomic_delete_backup(&fs, "/data/config.txt");
+    if (ret == 0 && !atomic_has_backup(&fs, "/data/config.txt")) {
+        printf("Test 6 (delete backup): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (delete backup): FAIL\n");
+    }
+
+    /* Test 7: Restore without backup fails */
+    ret = atomic_restore(&fs, "/data/config.txt");
+    if (ret == -1) {
+        printf("Test 7 (no backup): PASS\n");
+        passed++;
+    } else {
+        printf("Test 7 (no backup): FAIL\n");
+    }
+
+    printf("Score: %d/7\n", passed);
+    return passed == 7 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 7, "passed": result.passed, "total": 7}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 7 points
+- Pass threshold: 7/7 (100%)

@@ -1,0 +1,191 @@
+# New Feature Development Question 7: Simple File Versioning
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Medium
+**Topics:** File System API, Versioning, History
+**Language:** C
+
+**Task:**
+Implement a simple file versioning system that maintains a history of file
+modifications.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+
+#define MAX_VERSIONS 32
+#define MAX_FILES 64
+#define MAX_DATA_SIZE 4096
+
+typedef struct {
+    int version_num;
+    time_t timestamp;
+    size_t size;
+    uint8_t data[MAX_DATA_SIZE];
+} file_version_t;
+
+typedef struct {
+    int inode;
+    file_version_t versions[MAX_VERSIONS];
+    int version_count;
+    int current_version;
+    bool in_use;
+} versioned_file_t;
+
+typedef struct {
+    versioned_file_t files[MAX_FILES];
+    int file_count;
+    int max_versions;
+} version_system_t;
+
+/* Initialize versioning system */
+void version_init(version_system_t *vs, int max_versions);
+
+/* Create new version of file. Returns version number or -1 on error */
+int version_create(version_system_t *vs, int inode, const void *data, size_t size);
+
+/* Get specific version. Returns data size or -1 if not found */
+ssize_t version_get(version_system_t *vs, int inode, int version_num,
+                    void *data, size_t max_size);
+
+/* Revert to specific version. Returns 0 on success */
+int version_revert(version_system_t *vs, int inode, int version_num);
+
+/* Delete old versions before given version. Returns count deleted */
+int version_prune(version_system_t *vs, int inode, int keep_version);
+
+/* Get current version number */
+int version_current(version_system_t *vs, int inode);
+
+/* Get version count for file */
+int version_count(version_system_t *vs, int inode);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <time.h>
+#include <sys/types.h>
+
+#define MAX_VERSIONS 32
+#define MAX_FILES 64
+#define MAX_DATA_SIZE 4096
+
+typedef struct {
+    int version_num;
+    time_t timestamp;
+    size_t size;
+    uint8_t data[MAX_DATA_SIZE];
+} file_version_t;
+
+typedef struct {
+    int inode;
+    file_version_t versions[MAX_VERSIONS];
+    int version_count;
+    int current_version;
+    bool in_use;
+} versioned_file_t;
+
+typedef struct {
+    versioned_file_t files[MAX_FILES];
+    int file_count;
+    int max_versions;
+} version_system_t;
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    version_system_t vs;
+    char buf[256];
+
+    /* Test 1: Create first version */
+    version_init(&vs, 10);
+    int v1 = version_create(&vs, 100, "Version 1 content", 17);
+    if (v1 == 1 && version_count(&vs, 100) == 1) {
+        printf("Test 1 (create version): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (create version): FAIL\n");
+    }
+
+    /* Test 2: Create multiple versions */
+    int v2 = version_create(&vs, 100, "Version 2", 9);
+    int v3 = version_create(&vs, 100, "Version 3 is longer", 19);
+    if (v2 == 2 && v3 == 3 && version_count(&vs, 100) == 3) {
+        printf("Test 2 (multiple versions): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (multiple versions): FAIL\n");
+    }
+
+    /* Test 3: Get specific version */
+    ssize_t len = version_get(&vs, 100, 1, buf, sizeof(buf));
+    buf[len] = '\0';
+    if (len == 17 && strcmp(buf, "Version 1 content") == 0) {
+        printf("Test 3 (get version): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (get version): FAIL\n");
+    }
+
+    /* Test 4: Current version */
+    if (version_current(&vs, 100) == 3) {
+        printf("Test 4 (current version): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (current version): FAIL\n");
+    }
+
+    /* Test 5: Revert to old version */
+    int ret = version_revert(&vs, 100, 1);
+    len = version_get(&vs, 100, version_current(&vs, 100), buf, sizeof(buf));
+    buf[len] = '\0';
+    if (ret == 0 && strcmp(buf, "Version 1 content") == 0) {
+        printf("Test 5 (revert): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (revert): FAIL\n");
+    }
+
+    /* Test 6: Prune old versions */
+    version_create(&vs, 100, "V4", 2);
+    version_create(&vs, 100, "V5", 2);
+    int pruned = version_prune(&vs, 100, 4);
+    if (pruned >= 2 && version_count(&vs, 100) <= 3) {
+        printf("Test 6 (prune): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (prune): FAIL (pruned=%d, count=%d)\n", pruned, version_count(&vs, 100));
+    }
+
+    /* Test 7: Different files independent */
+    version_create(&vs, 200, "File 2 data", 11);
+    if (version_count(&vs, 200) == 1 && version_count(&vs, 100) > 1) {
+        printf("Test 7 (independent files): PASS\n");
+        passed++;
+    } else {
+        printf("Test 7 (independent files): FAIL\n");
+    }
+
+    printf("Score: %d/7\n", passed);
+    return passed == 7 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 7, "passed": result.passed, "total": 7}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 7 points
+- Pass threshold: 7/7 (100%)

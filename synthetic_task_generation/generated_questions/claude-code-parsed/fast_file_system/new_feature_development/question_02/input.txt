@@ -1,0 +1,135 @@
+# New Feature Development Question 2: Dynamic Large-File Threshold (ext4)
+
+## Background
+The ext4 filesystem uses configurable thresholds to determine when files should be spread across multiple block groups. Large files that exceed these thresholds are allocated across groups to prevent any single group from being monopolized. The multiblock allocator (mballoc) handles this through stripe_size and other parameters.
+
+## Linux Source Files to Reference
+- `fs/ext4/mballoc.c` - ext4_mb_new_blocks(), large file handling
+- `fs/ext4/inode.c` - Block allocation and file growth
+- `fs/ext4/ext4.h` - s_stripe, allocation thresholds
+- `fs/ext2/balloc.c` - ext2_new_block(), basic large file handling
+
+## Problem Statement
+
+Design a mechanism for ext2/ext4 that dynamically adjusts the large-file spreading threshold based on filesystem usage patterns and available space.
+
+## Requirements
+
+1. Threshold adapts based on average file size in the filesystem
+2. Consider free space distribution when adjusting threshold
+3. Support per-directory threshold overrides for specialized workloads
+4. Minimize metadata overhead for threshold tracking
+5. Provide hysteresis to avoid threshold oscillation
+
+## Expected Design
+
+Provide a design and implementation in C using kernel types:
+
+```c
+#include <linux/types.h>
+
+#define EXT4_DEFAULT_LARGEFILE_THRESHOLD (48 * 1024)  /* 48KiB in blocks */
+#define EXT4_MIN_THRESHOLD (16 * 1024)
+#define EXT4_MAX_THRESHOLD (256 * 1024)
+#define EXT4_THRESHOLD_HYSTERESIS 20  /* 20% change required */
+
+/* Per-superblock dynamic threshold state */
+struct ext4_dynamic_threshold {
+    u32 current_threshold;      /* Current large-file threshold in blocks */
+    u32 file_size_sum;          /* Running sum for average calculation */
+    u32 file_count;             /* Count of files sampled */
+    u32 last_adjustment_time;   /* jiffies of last threshold change */
+};
+
+/* Per-directory override (stored in xattr or reserved field) */
+struct ext4_dir_threshold {
+    u32 d_ino;                  /* Directory inode */
+    u32 d_threshold;            /* Override threshold */
+    u8  d_flags;                /* THRESHOLD_INHERIT, THRESHOLD_FIXED */
+};
+
+/*
+ * Key functions to implement:
+ * - ext4_init_dynamic_threshold(): Initialize threshold tracking
+ * - ext4_sample_file_size(): Record file size for average calculation
+ * - ext4_calculate_threshold(): Compute optimal threshold
+ * - ext4_get_threshold_for_inode(): Get effective threshold for a file
+ * - ext4_should_spread_file(): Determine if file should span groups
+ */
+
+/**
+ * Initialize the dynamic threshold tracker with default values.
+ * @param dt Pointer to the dynamic threshold structure. Must not be NULL.
+ */
+void ext4_init_dynamic_threshold(struct ext4_dynamic_threshold *dt);
+
+/**
+ * Record a file size sample for threshold calculation.
+ * @param dt Pointer to the dynamic threshold structure. Must not be NULL.
+ * @param size File size in bytes to sample.
+ */
+void ext4_sample_file_size(struct ext4_dynamic_threshold *dt, u64 size);
+
+/**
+ * Calculate the current threshold value based on sampled file sizes.
+ * @param dt Pointer to the dynamic threshold structure. Must not be NULL.
+ * @return Current threshold value (clamped to MIN/MAX bounds), or default if no samples.
+ */
+u32 ext4_calculate_threshold(struct ext4_dynamic_threshold *dt);
+
+/**
+ * Get the effective threshold for a specific inode, considering directory overrides.
+ * @param dt Pointer to the dynamic threshold structure. Must not be NULL.
+ * @param parent_dir Inode number of the parent directory.
+ * @param dir_overrides Array of directory threshold overrides.
+ * @param num_overrides Number of overrides in the array.
+ * @return Effective threshold for the inode.
+ */
+u32 ext4_get_threshold_for_inode(struct ext4_dynamic_threshold *dt,
+                                  u32 parent_dir, struct ext4_dir_threshold *dir_overrides,
+                                  int num_overrides);
+
+/**
+ * Determine if a file should be spread across multiple block groups.
+ * @param dt Pointer to the dynamic threshold structure. Must not be NULL.
+ * @param file_size Size of the file in bytes.
+ * @param parent_dir Inode number of the parent directory.
+ * @param dir_overrides Array of directory threshold overrides.
+ * @param num_overrides Number of overrides in the array.
+ * @return 1 if file should be spread across block groups, 0 otherwise.
+ */
+int ext4_should_spread_file(struct ext4_dynamic_threshold *dt,
+                            u64 file_size, u32 parent_dir,
+                            struct ext4_dir_threshold *dir_overrides,
+                            int num_overrides);
+```
+
+## Submission Format
+
+Provide your design and implementation in C using kernel types and conventions. Your response should demonstrate understanding of:
+- The Linux ext4 large file allocation policies
+- Dynamic threshold calculation strategies
+- Integration with existing block allocation
+
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, layout is valid
+2. **Locality (30%)**: Data grouping, cylinder utilization
+3. **Performance (30%)**: Sequential and random access times
+
+Different allocation strategies may achieve different locality scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

@@ -1,0 +1,43 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-13T01:10:12.284025",
+  "model": "sglang-deepseek-v3.2",
+  "question_path": "data_integrity/new_feature_development/question_02",
+  "input_tokens": 1396,
+  "output_tokens": 1710,
+  "llm_response": {
+    "code": "/* Self-healing storage implementation for btrfs */\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define HEAL_LOG_SIZE 1024\n\ntypedef enum {\n    HEAL_SUCCESS,\n    HEAL_NO_REPLICA,\n    HEAL_ALL_CORRUPTED,\n    HEAL_WRITE_FAILED\n} heal_result;\n\ntypedef struct heal_log_entry {\n    struct heal_log_entry *next;\n    uint64_t block_id;\n    unsigned long timestamp_jiffies;\n    heal_result result;\n    int source_replica;\n} heal_log_entry;\n\ntypedef struct self_healing_ctx {\n    void *fs_info;\n    void *primary;\n    void **replicas;\n    int num_replicas;\n    heal_log_entry *heal_log;\n    int log_lock;\n    int heal_count;\n    int fail_count;\n    void *heal_wq;\n} self_healing_ctx;\n\n/* Helper function to compute checksum */\nstatic uint32_t crc32(uint32_t crc, const void *buf, size_t len) {\n    const uint8_t *p = buf;\n    crc = crc ^ ~0U;\n    while (len--) {\n        crc = (crc >> 8) ^ ((crc & 0xFF) ^ *p++);\n    }\n    return crc ^ ~0U;\n}\n\n/* Mock function to read block with checksum */\nstatic int read_block_with_checksum(void *device, uint64_t block_id, \n                                    void *buffer, size_t len, uint32_t *stored_cs) {\n    /* Simulate reading from device */\n    memset(buffer, 0, len);\n    *stored_cs = crc32(0, buffer, len);\n    return 0; /* Assume success */\n}\n\n/* Mock function to repair primary block */\nstatic int repair_primary(self_healing_ctx *ctx, uint64_t block_id, \n                          void *buffer, size_t len) {\n    /* Simulate writing to primary */\n    return 0; /* Assume success */\n}\n\n/* Function to log healing events */\nstatic void log_heal_event(self_healing_ctx *ctx, uint64_t block_id, \n                           heal_result result, int source_replica) {\n    heal_log_entry *entry = malloc(sizeof(heal_log_entry));\n    if (!entry) return;\n    \n    entry->block_id = block_id;\n    entry->timestamp_jiffies = 0; /* Simulated timestamp */\n    entry->result = result;\n    entry->source_replica = source_replica;\n    entry->next = NULL;\n    \n    /* Simple spinlock simulation */\n    while (__sync_lock_test_and_set(&ctx->log_lock, 1)) {}\n    \n    /* Add to log list */\n    if (!ctx->heal_log) {\n        ctx->heal_log = entry;\n    } else {\n        heal_log_entry *tail = ctx->heal_log;\n        while (tail->next) tail = tail->next;\n        tail->next = entry;\n    }\n    \n    /* Update counters */\n    if (result == HEAL_SUCCESS) {\n        ctx->heal_count++;\n    } else if (result == HEAL_ALL_CORRUPTED) {\n        ctx->fail_count++;\n    }\n    \n    __sync_lock_release(&ctx->log_lock);\n}\n\n/* Main healing read function */\nint healing_read(self_healing_ctx *ctx, uint64_t block_id, \n                 void *buffer, size_t len) {\n    uint32_t stored_cs, computed_cs;\n    int ret, i;\n    \n    if (!ctx || !buffer || len == 0) {\n        return -EINVAL;\n    }\n    \n    /* Try primary first */\n    ret = read_block_with_checksum(ctx->primary, block_id, buffer, len, &stored_cs);\n    if (ret == 0) {\n        computed_cs = crc32(0, buffer, len);\n        if (computed_cs == stored_cs) {\n            return 0; /* Primary is good */\n        }\n    }\n    \n    /* Primary corrupted - try replicas */\n    printf(\"btrfs: block %llu corrupted on primary, attempting heal\\n\", \n           (unsigned long long)block_id);\n    \n    for (i = 0; i < ctx->num_replicas; i++) {\n        if (!ctx->replicas[i]) continue;\n        \n        ret = read_block_with_checksum(ctx->replicas[i], block_id, \n                                       buffer, len, &stored_cs);\n        if (ret != 0) continue;\n        \n        computed_cs = crc32(0, buffer, len);\n        if (computed_cs == stored_cs) {\n            /* Found good copy - repair primary */\n            ret = repair_primary(ctx, block_id, buffer, len);\n            log_heal_event(ctx, block_id, \n                          ret == 0 ? HEAL_SUCCESS : HEAL_WRITE_FAILED, i);\n            return ret == 0 ? 0 : -EIO;\n        }\n    }\n    \n    /* All copies corrupted */\n    log_heal_event(ctx, block_id, HEAL_ALL_CORRUPTED, -1);\n    printf(\"btrfs: block %llu unrecoverable - all copies corrupted\\n\",\n           (unsigned long long)block_id);\n    \n    return -EIO;\n}\n\n/* Function to initialize self-healing context */\nself_healing_ctx *self_healing_init(void *fs_info, void *primary, \n                                     void **replicas, int num_replicas) {\n    if (!fs_info || !primary || num_replicas <= 0) {\n        return NULL;\n    }\n    \n    self_healing_ctx *ctx = malloc(sizeof(self_healing_ctx));\n    if (!ctx) return NULL;\n    \n    ctx->fs_info = fs_info;\n    ctx->primary = primary;\n    ctx->replicas = replicas;\n    ctx->num_replicas = num_replicas;\n    ctx->heal_log = NULL;\n    ctx->log_lock = 0;\n    ctx->heal_count = 0;\n    ctx->fail_count = 0;\n    ctx->heal_wq = NULL;\n    \n    return ctx;\n}\n\n/* Function to clean up self-healing context */\nvoid self_healing_cleanup(self_healing_ctx *ctx) {\n    if (!ctx) return;\n    \n    /* Free log entries */\n    heal_log_entry *entry = ctx->heal_log;\n    while (entry) {\n        heal_log_entry *next = entry->next;\n        free(entry);\n        entry = next;\n    }\n    \n    free(ctx);\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "healing_workflow_covered": true,
+    "replica_covered": true,
+    "error_escalation_covered": true,
+    "logging_covered": true,
+    "healing_keywords_found": [
+      "repair",
+      "heal",
+      "read",
+      "checksum"
+    ],
+    "replica_keywords_found": [
+      "replica",
+      "copy",
+      "primary"
+    ],
+    "error_keywords_found": [
+      "unrecoverable",
+      "fail"
+    ],
+    "logging_keywords_found": [
+      "log",
+      "event",
+      "timestamp"
+    ]
+  },
+  "error": null,
+  "prompt_length": 5007,
+  "total_tokens": 3106
+}

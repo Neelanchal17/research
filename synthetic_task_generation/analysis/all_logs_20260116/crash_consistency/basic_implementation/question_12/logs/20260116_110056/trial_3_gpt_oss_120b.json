@@ -1,0 +1,25 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-16T11:48:36.554625",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "crash_consistency/basic_implementation/question_12",
+  "input_tokens": 871,
+  "output_tokens": 2070,
+  "total_tokens": 2941,
+  "prompt_length": 3413,
+  "llm_response": {
+    "code": "\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\n#include <errno.h>\n\nbool crash_injector_get_persisted(CrashInjector *ci, int block_id, uint8_t *out)\n{\n    if (!ci || !ci->storage || block_id < 0 || block_id >= MAX_BLOCKS)\n        return false;\n\n    if (!ci->storage->valid[block_id])\n        return false;\n\n    memcpy(out, ci->storage->blocks[block_id], BLOCK_SIZE);\n    return true;\n}\n\nbool crash_injector_has_crashed(CrashInjector *ci)\n{\n    if (!ci)\n        return false;\n    return ci->crashed;\n}\n\nvoid crash_injector_init(CrashInjector *ci, MockStorage *storage)\n{\n    int i;\n    if (!ci)\n        return;\n\n    ci->storage = storage;\n    ci->crash_op = OP_WRITE;          // default \u2013 no crash until set\n    ci->crash_count = -1;             // -1 means \"no crash\"\n    ci->crashed = false;\n\n    for (i = 0; i < 3; ++i)\n        ci->op_counters[i] = 0;\n\n    for (i = 0; i < MAX_BLOCKS; ++i) {\n        ci->has_pending[i] = false;\n        /* No need to zero the pending buffer, but do it for safety */\n        memset(ci->pending[i], 0, BLOCK_SIZE);\n    }\n}\n\nvoid crash_injector_reset(CrashInjector *ci)\n{\n    int i;\n    if (!ci)\n        return;\n\n    ci->crashed = false;\n    for (i = 0; i < 3; ++i)\n        ci->op_counters[i] = 0;\n\n    for (i = 0; i < MAX_BLOCKS; ++i) {\n        ci->has_pending[i] = false;\n        memset(ci->pending[i], 0, BLOCK_SIZE);\n    }\n    /* crash_op and crash_count are left untouched \u2013 they define the crash point */\n}\n\nvoid crash_injector_set_crash_point(CrashInjector *ci, OpType op, int count)\n{\n    if (!ci)\n        return;\n    ci->crash_op = op;\n    ci->crash_count = count;\n    ci->crashed = false;\n    /* Reset counters so that the new point starts from zero */\n    ci->op_counters[OP_WRITE] = 0;\n    ci->op_counters[OP_SYNC] = 0;\n    ci->op_counters[OP_READ] = 0;\n}\n\nstatic void clear_all_pending(CrashInjector *ci)\n{\n    int i;\n    for (i = 0; i < MAX_BLOCKS; ++i) {\n        ci->has_pending[i] = false;\n        memset(ci->pending[i], 0, BLOCK_SIZE);\n    }\n}\n\nbool crash_injector_sync(CrashInjector *ci)\n{\n    if (!ci)\n        return false;\n\n    ci->op_counters[OP_SYNC]++;\n\n    /* Crash detection */\n    if (!ci->crashed && ci->crash_op == OP_SYNC &&\n        ci->op_counters[OP_SYNC] == ci->crash_count) {\n        ci->crashed = true;\n        clear_all_pending(ci);\n        return false; /* sync did not complete */\n    }\n\n    /* Apply pending writes to stable storage */\n    for (int i = 0; i < MAX_BLOCKS; ++i) {\n        if (ci->has_pending[i]) {\n            memcpy(ci->storage->blocks[i], ci->pending[i], BLOCK_SIZE);\n            ci->storage->valid[i] = true;\n            ci->has_pending[i] = false;\n        }\n    }\n    return true;\n}\n\nbool crash_injector_write(CrashInjector *ci, int block_id, const uint8_t *data)\n{\n    if (!ci || !data || block_id < 0 || block_id >= MAX_BLOCKS)\n        return false;\n\n    ci->op_counters[OP_WRITE]++;\n\n    /* Crash detection before the write becomes visible */\n    if (!ci->crashed && ci->crash_op == OP_WRITE &&\n        ci->op_counters[OP_WRITE] == ci->crash_count) {\n        ci->crashed = true;\n        clear_all_pending(ci);\n        return false; /* write lost due to crash */\n    }\n\n    /* Record the write in the pending buffer (volatile cache) */\n    memcpy(ci->pending[block_id], data, BLOCK_SIZE);\n    ci->has_pending[block_id] = true;\n    return true;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 4,
+    "total": 4,
+    "compiled": true,
+    "output": "Test 1: Crash after N writes... PASS\nTest 2: Check persisted... PASS\nTest 3: Reset... PASS\nTest 4: Crash on sync... PASS\n\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

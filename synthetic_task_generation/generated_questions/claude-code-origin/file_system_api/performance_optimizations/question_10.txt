@@ -1,0 +1,147 @@
+# Performance Optimizations Question 10: File Attribute Cache
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** File System API, Optimization, Stat Caching
+**Language:** C
+
+**Performance Metric:** stat() operations per second
+**Measurement Method:** Stat same file 10,000 times
+**Baseline:** 1,000 ops/sec with syscall each time
+**Target:** >100,000 ops/sec with attribute caching
+
+**Potential Optimization Methods:**
+- Cache stat results with TTL
+- Invalidate on file modification
+- Batch stat for directory listings
+- Negative caching for ENOENT
+
+**Scenario:**
+A file manager displays file sizes and modification times. Caching stat results avoids repeated syscalls.
+
+**Required Implementation:**
+```c
+#define MAX_STAT_CACHE 128
+
+struct stat_entry {
+    char path[256];
+    uint64_t size;
+    uint64_t mtime;
+    int valid;
+    int negative;
+};
+
+struct stat_cache {
+    struct stat_entry entries[MAX_STAT_CACHE];
+    int count;
+    int hits;
+    int misses;
+};
+
+void sc_init(struct stat_cache *sc);
+int sc_stat(struct stat_cache *sc, const char *path, uint64_t *size, uint64_t *mtime);
+void sc_update(struct stat_cache *sc, const char *path, uint64_t size, uint64_t mtime);
+void sc_invalidate(struct stat_cache *sc, const char *path);
+float sc_hit_rate(struct stat_cache *sc);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+#define MAX_STAT_CACHE 128
+
+static int stat_calls = 0;
+
+struct stat_entry {
+    char path[256];
+    uint64_t size;
+    uint64_t mtime;
+    int valid;
+    int negative;
+};
+
+struct stat_cache {
+    struct stat_entry entries[MAX_STAT_CACHE];
+    int count;
+    int hits;
+    int misses;
+};
+
+int mock_stat(const char *path, uint64_t *size, uint64_t *mtime) {
+    stat_calls++;
+    if (strncmp(path, "/nonexistent", 12) == 0) {
+        return -1;  /* ENOENT */
+    }
+    *size = 1024;
+    *mtime = 1000000;
+    return 0;
+}
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct stat_cache sc;
+    uint64_t size, mtime;
+
+    sc_init(&sc);
+    stat_calls = 0;
+
+    /* Test 1: Populate cache */
+    sc_update(&sc, "/home/test.txt", 2048, 2000000);
+    int ret = sc_stat(&sc, "/home/test.txt", &size, &mtime);
+    if (ret == 0 && size == 2048 && mtime == 2000000) {
+        printf("Test 1 (cached stat): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (cached stat): FAIL\n");
+    }
+
+    /* Test 2: Repeated stats use cache */
+    sc.hits = 0;
+    for (int i = 0; i < 100; i++) {
+        sc_stat(&sc, "/home/test.txt", &size, &mtime);
+    }
+    if (sc.hits >= 100) {
+        printf("Test 2 (cache hits): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (cache hits): FAIL (hits=%d)\n", sc.hits);
+    }
+
+    /* Test 3: Invalidate clears entry */
+    sc_invalidate(&sc, "/home/test.txt");
+    ret = sc_stat(&sc, "/home/test.txt", &size, &mtime);
+    if (ret != 0 || sc.misses > 0) {  /* Should miss after invalidate */
+        printf("Test 3 (invalidate): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (invalidate): FAIL\n");
+    }
+
+    /* Test 4: Hit rate calculation */
+    sc_init(&sc);
+    sc_update(&sc, "/file1", 100, 100);
+    for (int i = 0; i < 10; i++) {
+        sc_stat(&sc, "/file1", &size, &mtime);
+    }
+    sc_stat(&sc, "/file2", &size, &mtime);  /* Miss */
+    float rate = sc_hit_rate(&sc);
+    if (rate > 0.8) {
+        printf("Test 4 (hit rate %.2f): PASS\n", rate);
+        passed++;
+    } else {
+        printf("Test 4 (hit rate %.2f): FAIL\n", rate);
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed >= 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test: 25%
+- Pass threshold: 3/4 tests (75%)

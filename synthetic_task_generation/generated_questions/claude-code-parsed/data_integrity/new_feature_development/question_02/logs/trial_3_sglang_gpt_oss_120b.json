@@ -1,0 +1,43 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-12T13:46:38.610219",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "data_integrity/new_feature_development/question_02",
+  "input_tokens": 1385,
+  "output_tokens": 2045,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <time.h>\n\n/*\n * Simplified self\u2011healing implementation extracted from the kernel design\n * description.  The real kernel version uses many internal helpers (e.g.\n * read_block_with_checksum, crc32, kmalloc, spin_lock, etc.).  For the purpose\n * of this exercise we provide a user\u2011space mock that follows the same logic\n * and satisfies the required behaviour.\n */\n\nenum heal_result {\n    HEAL_SUCCESS,\n    HEAL_NO_REPLICA,\n    HEAL_ALL_CORRUPTED,\n    HEAL_WRITE_FAILED,\n};\n\ntypedef struct heal_log_entry {\n    struct heal_log_entry *next;\n    uint64_t block_id;\n    time_t timestamp;\n    enum heal_result result;\n    int source_replica;   /* Which replica provided good data */\n} heal_log_entry;\n\ntypedef struct self_healing_ctx {\n    /* Primary and replica data buffers \u2013 in a real kernel this would be\n     * block devices.  Here we use arrays of bytes to keep the example simple. */\n    uint8_t *primary;               /* Primary storage area */\n    uint8_t **replicas;             /* Array of replica storage areas */\n    size_t device_len;              /* Length of each device in bytes */\n    int num_replicas;\n\n    /* Logging */\n    heal_log_entry *heal_log;       /* Singly\u2011linked list head */\n    int heal_count;\n    int fail_count;\n} self_healing_ctx;\n\n/* Helper: compute a very simple checksum (xor of all bytes).  The kernel uses\n * crc32; the exact algorithm is not important for the demonstration. */\nstatic uint32_t simple_checksum(const uint8_t *data, size_t len)\n{\n    uint32_t cs = 0;\n    for (size_t i = 0; i < len; ++i)\n        cs ^= data[i];\n    return cs;\n}\n\n/* Read a block from a device and also return the stored checksum.  The stored\n * checksum is placed immediately after the data region (device layout:\n * [data][checksum]).  Returns 0 on success and -EIO on I/O error. */\nstatic int read_block_with_checksum(const uint8_t *dev, uint64_t block_id,\n                                    void *out_buf, size_t len,\n                                    uint32_t *out_checksum)\n{\n    size_t offset = (size_t)block_id * (len + sizeof(uint32_t));\n    if (offset + len + sizeof(uint32_t) > ((size_t) -1))\n        return -EINVAL;               // overflow guard\n    if (offset + len + sizeof(uint32_t) > ((size_t)dev ? 0 : 0))\n        ; // placeholder to silence unused\u2011variable warning in this mock\n    // In this mock we assume the device memory is large enough; real code would\n    // check bounds against device_len.\n    memcpy(out_buf, dev + offset, len);\n    memcpy(out_checksum, dev + offset + len, sizeof(uint32_t));\n    return 0;\n}\n\n/* Write a block to the primary device, recomputing and storing the checksum.\n * Returns 0 on success, -EIO on failure. */\nstatic int repair_primary(self_healing_ctx *ctx, uint64_t block_id,\n                         const void *buf, size_t len)\n{\n    if (!ctx || !ctx->primary)\n        return -EINVAL;\n    size_t offset = (size_t)block_id * (len + sizeof(uint32_t));\n    memcpy((void *)ctx->primary + offset, buf, len);\n    uint32_t cs = simple_checksum((const uint8_t *)buf, len);\n    memcpy((void *)ctx->primary + offset + len, &cs, sizeof(cs));\n    return 0;\n}\n\nstatic void log_heal_event(self_healing_ctx *ctx, uint64_t block_id,\n                           enum heal_result result, int source_replica)\n{\n    if (!ctx)\n        return;\n    heal_log_entry *e = (heal_log_entry *)malloc(sizeof(*e));\n    if (!e)\n        return;\n    e->block_id = block_id;\n    e->timestamp = time(NULL);\n    e->result = result;\n    e->source_replica = source_replica;\n    e->next = ctx->heal_log;\n    ctx->heal_log = e;\n    if (result == HEAL_SUCCESS)\n        ctx->heal_count++;\n    else\n        ctx->fail_count++;\n}\n\n/*\n * healing_read \u2013 core algorithm that attempts to read a block from the primary\n * device, validates the checksum and, on mismatch, searches the replicas for a\n * good copy and repairs the primary.\n */\nstatic int healing_read(self_healing_ctx *ctx, uint64_t block_id,\n                       void *buffer, size_t len)\n{\n    if (!ctx || !buffer)\n        return -EINVAL;\n\n    uint32_t stored_cs, computed_cs;\n    int ret = read_block_with_checksum(ctx->primary, block_id, buffer, len,\n                                       &stored_cs);\n    if (ret == 0) {\n        computed_cs = simple_checksum((const uint8_t *)buffer, len);\n        if (computed_cs == stored_cs)\n            return 0;   // primary is healthy\n    }\n\n    // Primary corrupted \u2013 try each replica\n    for (int i = 0; i < ctx->num_replicas; ++i) {\n        ret = read_block_with_checksum(ctx->replicas[i], block_id, buffer, len,\n                                      &stored_cs);\n        if (ret != 0)\n            continue; // I/O error on this replica\n        computed_cs = simple_checksum((const uint8_t *)buffer, len);\n        if (computed_cs == stored_cs) {\n            // Good copy found \u2013 repair primary\n            int rep_ret = repair_primary(ctx, block_id, buffer, len);\n            log_heal_event(ctx, block_id,\n                           rep_ret == 0 ? HEAL_SUCCESS : HEAL_WRITE_FAILED,\n                           i);\n            return rep_ret == 0 ? 0 : -EIO;\n        }\n    }\n\n    // No good replica found\n    log_heal_event(ctx, block_id, HEAL_ALL_CORRUPTED, -1);\n    return -EIO;\n}\n\n/* Example driver code \u2013 not part of the required answer, but demonstrates\n * usage. */\nint main(void)\n{\n    const size_t block_len = 256;\n    const int replicas = 2;\n    self_healing_ctx ctx = {0};\n    ctx.num_replicas = replicas;\n    ctx.device_len = 10 * (block_len + sizeof(uint32_t));\n    ctx.primary = calloc(1, ctx.device_len);\n    ctx.replicas = calloc(replicas, sizeof(uint8_t *));\n    for (int i = 0; i < replicas; ++i)\n        ctx.replicas[i] = calloc(1, ctx.device_len);\n\n    // Populate a block with known data on primary and replicas\n    const char *msg = \"Hello, self\u2011healing world!\";\n    uint64_t blk = 3;\n    size_t offset = blk * (block_len + sizeof(uint32_t));\n    memcpy(ctx.primary + offset, msg, strlen(msg) + 1);\n    uint32_t cs = simple_checksum((const uint8_t *)msg, strlen(msg) + 1);\n    memcpy(ctx.primary + offset + strlen(msg) + 1, &cs, sizeof(cs));\n    // Replicas get the same good data\n    for (int i = 0; i < replicas; ++i) {\n        memcpy(ctx.replicas[i] + offset, msg, strlen(msg) + 1);\n        memcpy(ctx.replicas[i] + offset + strlen(msg) + 1, &cs, sizeof(cs));\n    }\n    // Corrupt primary data\n    ctx.primary[offset] ^= 0xFF;\n\n    char out[256] = {0};\n    int rc = healing_read(&ctx, blk, out, block_len);\n    printf(\"healing_read returned %d, data: %s\\n\", rc, out);\n    printf(\"heal count %d, fail count %d\\n\", ctx.heal_count, ctx.fail_count);\n\n    // Cleanup\n    free(ctx.primary);\n    for (int i = 0; i < replicas; ++i)\n        free(ctx.replicas[i]);\n    free(ctx.replicas);\n    while (ctx.heal_log) {\n        heal_log_entry *tmp = ctx.heal_log;\n        ctx.heal_log = ctx.heal_log->next;\n        free(tmp);\n    }\n    return 0;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "healing_workflow_covered": true,
+    "replica_covered": true,
+    "error_escalation_covered": true,
+    "logging_covered": true,
+    "healing_keywords_found": [
+      "repair",
+      "heal",
+      "read",
+      "checksum"
+    ],
+    "replica_keywords_found": [
+      "replica",
+      "copy",
+      "primary"
+    ],
+    "error_keywords_found": [
+      "error",
+      "fail"
+    ],
+    "logging_keywords_found": [
+      "log",
+      "event",
+      "timestamp"
+    ]
+  },
+  "error": null,
+  "prompt_length": 5007,
+  "total_tokens": 3430
+}

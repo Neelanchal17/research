@@ -1,0 +1,130 @@
+# Debugging Question 2: Silent Corruption Not Detected
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** Misdirected Writes, Physical ID
+**Language:** C
+
+**Context:**
+The system fails to detect some corruptions. What type of corruption will NOT be detected?
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stddef.h>
+  3  #include <stdbool.h>
+  4
+  5  typedef struct {
+  6      uint32_t checksum;
+  7      char data[4096];
+  8  } Block;
+  9
+ 10  uint32_t crc32(const void *data, size_t len);
+ 11
+ 12  bool verify_block(Block *block, int expected_block_num) {
+ 13      /* Only verify checksum, not physical location */
+ 14      uint32_t computed = crc32(block->data, 4096);
+ 15      return computed == block->checksum;  /* BUG: Missing physical ID check */
+ 16  }
+ 17
+ 18  void read_and_verify(int block_num) {
+ 19      Block *block = disk_read(block_num);
+ 20      if (!verify_block(block, block_num)) {
+ 21          printf("Corruption detected!\n");
+ 22      }
+ 23  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 15 (missing physical block ID verification - allows misdirected writes)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+typedef struct {
+    uint32_t checksum;
+    uint32_t block_num;  /* Physical location ID */
+    char data[4088];     /* Adjusted size */
+} Block;
+
+bool verify_block(Block *block, int expected_block_num) {
+    /* Verify physical location first */
+    if (block->block_num != (uint32_t)expected_block_num) {
+        return false;  /* Misdirected write detected */
+    }
+    /* Then verify checksum */
+    uint32_t computed = crc32(block->data, 4088);
+    return computed == block->checksum;
+}
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include <string.h>
+
+typedef struct {
+    uint32_t checksum;
+    uint32_t block_num;
+    char data[4088];
+} Block;
+
+uint32_t crc32(const void *data, size_t len) {
+    uint32_t crc = 0xFFFFFFFF;
+    const uint8_t *p = data;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= p[i];
+        for (int j = 0; j < 8; j++) {
+            crc = (crc >> 1) ^ (0xEDB88320 & -(crc & 1));
+        }
+    }
+    return ~crc;
+}
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+
+    /* Test 1: Valid block at correct location */
+    Block block1;
+    memset(block1.data, 'A', 4088);
+    block1.block_num = 100;
+    block1.checksum = crc32(block1.data, 4088);
+    if (verify_block(&block1, 100)) {
+        printf("Test 1 (valid block): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (valid block): FAIL\n");
+    }
+
+    /* Test 2: Misdirected write detected */
+    if (!verify_block(&block1, 200)) {
+        printf("Test 2 (misdirected write): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (misdirected write): FAIL\n");
+    }
+
+    /* Test 3: Corrupted data detected */
+    block1.data[0] = 'B';
+    if (!verify_block(&block1, 100)) {
+        printf("Test 3 (corrupted data): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (corrupted data): FAIL\n");
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed == 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

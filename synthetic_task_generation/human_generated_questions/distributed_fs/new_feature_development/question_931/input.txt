@@ -1,0 +1,150 @@
+## NFS Negative Dentry Caching with TTL
+
+**Type:** FUNCTIONAL_TEST
+
+**Difficulty:** Medium
+
+**Topics:** Distributed File Systems, NFS, Cache Consistency, Time-To-Live
+
+**Language:** C (Linux kernel module)
+
+**Background:**
+In distributed file systems, clients often perform repeated lookups for files that do not exist. Without caching, every "File Not Found" result triggers a synchronous network RPC, adding significant latency and server load. The Linux VFS layer allows file systems to cache negative results, but distributed file systems must manage the lifespan of these entries. This behavior mirrors logic found in `fs/nfs/dir.c`, where negative dentries are assigned a timeout distinct from positive entries to balance performance with consistency.
+
+**Feature Request:**
+Implement Negative Dentry Caching with pure Time-to-Live model for a simplified NFS-compatible client module. You must modify the client's lookup operation to instantiate negative dentries with an expiration timestamp and implement a validation callback that prevents network traffic for repeated lookups of non-existent files until the cache expires.
+
+**Relevant Linux Source Files:**
+```
+fs/nfs/dir.c
+```
+
+**Required C Functions to Implement:**
+```c
+#ifndef _SIMPLE_NFS_DCACHE_H
+#define _SIMPLE_NFS_DCACHE_H
+
+#include <linux/dcache.h>
+#include <linux/fs.h>
+#include <linux/time.h>
+
+/* Configurable timeout for negative dentries in jiffies */
+#define NFS_NEG_TTL (3 * HZ)
+
+/* Provided function to perform the NFS lookup RPC */
+int nfs_run_lookup(struct inode *dir, struct dentry *dentry);
+
+/*
+ * simple_nfs_lookup
+ *
+ * Perform network lookup. 
+ * 
+ * If server says file doesn't exist, create a negative dentry, store the 
+ * expiration time (jiffies + NFS_NEG_TTL), and return success (NULL).
+ * 
+ * If file exists, proceed with normal d_splice_alias.
+ */
+struct dentry *simple_nfs_lookup(struct inode *dir, struct dentry *dentry, unsigned int flags);
+
+/*
+ * simple_nfs_d_revalidate
+ *
+ * If dentry->d_inode is a negative dentry and dentry->d_time is after 
+ * the current jiffies, return valid (1).
+ * 
+ * If dentry->d_inode is a negative dentry and dentry->d_time is before 
+ * the current jiffies, return invalid (0) to trigger fresh lookup.
+ * 
+ * If dentry->d_inode is a positive entry, return 1 assume always valid.
+ */
+int simple_nfs_d_revalidate(struct dentry *dentry, unsigned int flags);
+
+/* Table of dentry operations to be assigned to the superblock */
+extern const struct dentry_operations simple_nfs_dops;
+
+#endif
+```
+
+**Functional Tests:**
+```c
+/* Desired server outcome */
+static int global_mock_response = 0;
+
+/*
+ * set_mock_server_response
+ * Sets the return value for the next call to nfs_run_lookup.
+ */
+static void set_mock_server_response(int response_code) {
+    global_mock_response = response_code;
+}
+
+/*
+ * nfs_run_lookup (Mock)
+ * This replaces the actual RPC call during testing.
+ */
+int nfs_run_lookup(struct inode *dir, struct dentry *dentry) {
+    return global_mock_response;
+}
+
+/* Test 1: Lookup of missing file creates negative dentry with TTL */
+static int test_negative_dentry_creation(void) {
+    struct dentry *dentry = d_alloc_name(parent_dir, "missing_file.txt");
+    struct inode *dir = parent_dir->d_inode;
+
+    set_mock_server_response(-ENOENT);
+    struct dentry *result = simple_nfs_lookup(dir, dentry, 0);
+
+    /* Result should be NULL, d_inode should be NUL, d_time should 
+    be set to future (jiffies + NFS_NEG_TTL) */
+    if (result != NULL || dentry->d_inode != NULL) return 0;
+    return time_after(dentry->d_time, jiffies);
+}
+
+/* Test 2: Fresh negative dentry is valid (within TTL) */
+static int test_revalidate_fresh_negative(void) {
+    struct dentry *dentry = d_alloc_name(parent_dir, "cached_missing.txt");
+    
+    dentry->d_inode = NULL;
+    dentry->d_time = jiffies + HZ; 
+
+    /* Should return valid (1) because time_before(jiffies, d_time) is true */
+    return simple_nfs_d_revalidate(dentry, 0) == 1;
+}
+
+/* Test 3: Expired negative dentry is invalid (past TTL) */
+static int test_revalidate_expired_negative(void) {
+    struct dentry *dentry = d_alloc_name(parent_dir, "expired_missing.txt");
+
+    dentry->d_inode = NULL;
+    dentry->d_time = jiffies - HZ; 
+
+    /* Should return invalid (0) to force a new lookup */
+    return simple_nfs_d_revalidate(dentry, 0) == 0;
+}
+
+/* Test 4: Positive dentries are ignored by negative TTL logic */
+static int test_positive_dentry_always_valid(void) {
+    struct dentry *dentry = d_alloc_name(parent_dir, "existing_file.txt");
+    struct inode *inode = new_inode(parent_dir->d_sb);
+
+    d_instantiate(dentry, inode);
+    dentry->d_time = jiffies - HZ;
+
+    /* Should return valid (1) regardless of timestamp */
+    return simple_nfs_d_revalidate(dentry, 0) == 1;
+}
+
+/* Test 5: Lookup of existing file behaves normally */
+static int test_lookup_existing_file(void) {
+    struct dentry *dentry = d_alloc_name(parent_dir, "real_file.txt");
+    struct inode *dir = parent_dir->d_inode;
+
+    set_mock_server_response(0);
+    struct dentry *result = simple_nfs_lookup(dir, dentry, 0);
+
+   /*  Result should be NULL, d_inode should NOT be NULL */
+    return result == NULL && dentry->d_inode != NULL;
+}
+```
+
+--------------------------------------------------------------------------------

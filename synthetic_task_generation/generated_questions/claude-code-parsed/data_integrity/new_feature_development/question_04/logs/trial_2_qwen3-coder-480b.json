@@ -1,0 +1,52 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T01:18:54.889683",
+  "model": "qwen3-coder-480b",
+  "question_path": "data_integrity/new_feature_development/question_04",
+  "input_tokens": 1452,
+  "output_tokens": 1523,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n\nenum corruption_pattern {\n    PATTERN_UNKNOWN,\n    PATTERN_SINGLE_BIT_FLIP,\n    PATTERN_MULTI_BIT_FLIP,\n    PATTERN_ZEROED_BLOCK,\n    PATTERN_MISDIRECTED_WRITE,\n    PATTERN_TORN_WRITE,\n    PATTERN_RANDOM,\n};\n\nenum likely_cause {\n    CAUSE_UNKNOWN,\n    CAUSE_COSMIC_RAY,\n    CAUSE_MEMORY_ERROR,\n    CAUSE_LOST_WRITE,\n    CAUSE_CONTROLLER_BUG,\n    CAUSE_POWER_FAILURE,\n    CAUSE_FIRMWARE_BUG,\n};\n\ntypedef uint64_t sector_t;\n\nstruct corruption_event {\n    struct corruption_event *next;\n    sector_t sector;\n    unsigned long timestamp_jiffies;\n    enum corruption_pattern pattern;\n    enum likely_cause cause;\n    uint32_t bit_diff_count;\n    uint8_t expected_sample[64];\n    uint8_t actual_sample[64];\n};\n\nstruct corruption_forensics {\n    struct corruption_event *events;\n    int event_count;\n    int by_pattern[8];\n    char device_name[32];\n    uint64_t device_wwid;\n};\n\nstatic inline int hweight8(uint8_t w)\n{\n    w = (w & 0x55) + ((w >> 1) & 0x55);\n    w = (w & 0x33) + ((w >> 2) & 0x33);\n    w = (w & 0x0F) + ((w >> 4) & 0x0F);\n    return w;\n}\n\nstatic bool is_all_zeros(const uint8_t *data, size_t len)\n{\n    for (size_t i = 0; i < len; i++) {\n        if (data[i] != 0)\n            return false;\n    }\n    return true;\n}\n\nstatic bool is_valid_but_wrong_sector(const uint8_t *expected, const uint8_t *actual, size_t len)\n{\n    // Simplified check: if both have similar structure but different sector info\n    // This is a placeholder - real implementation would check data structure specifics\n    if (len < 8) return false;\n    \n    // Check if both have valid magic numbers but different sector info\n    // This is a simplified example\n    return (expected[0] == actual[0] && expected[1] == actual[1] && \n            (expected[4] != actual[4] || expected[5] != actual[5]));\n}\n\nstatic bool has_partial_write_signature(const uint8_t *expected, const uint8_t *actual, size_t len)\n{\n    // Check for pattern where first part is written but second part is old data\n    size_t i;\n    bool found_boundary = false;\n    \n    for (i = 0; i < len; i++) {\n        if (expected[i] != actual[i]) {\n            found_boundary = true;\n        } else if (found_boundary) {\n            // After finding a difference, if we find matching bytes again\n            // it might indicate a torn write\n            return true;\n        }\n    }\n    return false;\n}\n\nstatic void forensics_init(struct corruption_forensics *cf, const char *device_name)\n{\n    cf->events = NULL;\n    cf->event_count = 0;\n    for (int i = 0; i < 8; i++) {\n        cf->by_pattern[i] = 0;\n    }\n    strncpy(cf->device_name, device_name, sizeof(cf->device_name) - 1);\n    cf->device_name[sizeof(cf->device_name) - 1] = '\\0';\n}\n\nstatic struct corruption_event *forensics_analyze(\n    struct corruption_forensics *cf,\n    sector_t sector,\n    const uint8_t *expected, const uint8_t *actual, size_t len)\n{\n    struct corruption_event *event;\n    size_t i;\n    int bit_diff = 0;\n\n    event = malloc(sizeof(*event));\n    if (!event)\n        return NULL;\n\n    event->sector = sector;\n    event->timestamp_jiffies = 0; // Using 0 as placeholder for jiffies\n\n    /* Count bit differences */\n    for (i = 0; i < len; i++) {\n        uint8_t xor = expected[i] ^ actual[i];\n        bit_diff += hweight8(xor);\n    }\n    event->bit_diff_count = bit_diff;\n\n    /* Identify pattern */\n    if (bit_diff <= 3) {\n        event->pattern = PATTERN_SINGLE_BIT_FLIP;\n        event->cause = CAUSE_COSMIC_RAY;\n    } else if (is_all_zeros(actual, len)) {\n        event->pattern = PATTERN_ZEROED_BLOCK;\n        event->cause = CAUSE_LOST_WRITE;\n    } else if (is_valid_but_wrong_sector(expected, actual, len)) {\n        event->pattern = PATTERN_MISDIRECTED_WRITE;\n        event->cause = CAUSE_CONTROLLER_BUG;\n    } else if (has_partial_write_signature(expected, actual, len)) {\n        event->pattern = PATTERN_TORN_WRITE;\n        event->cause = CAUSE_POWER_FAILURE;\n    } else {\n        event->pattern = PATTERN_RANDOM;\n        event->cause = CAUSE_UNKNOWN;\n    }\n\n    /* Store samples for later analysis */\n    size_t copy_len = len < 64 ? len : 64;\n    memcpy(event->expected_sample, expected, copy_len);\n    memcpy(event->actual_sample, actual, copy_len);\n    \n    /* Zero out remaining bytes if less than 64 */\n    if (copy_len < 64) {\n        memset(event->expected_sample + copy_len, 0, 64 - copy_len);\n        memset(event->actual_sample + copy_len, 0, 64 - copy_len);\n    }\n\n    /* Add to event list */\n    event->next = cf->events;\n    cf->events = event;\n    cf->event_count++;\n    if (event->pattern < 8) {\n        cf->by_pattern[event->pattern]++;\n    }\n\n    printf(\"dm-integrity: corruption at sector %llu, pattern=%d, cause=%d\\n\",\n            (unsigned long long)sector, event->pattern, event->cause);\n\n    return event;\n}"
+  },
+  "score": 0.9,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.9,
+    "pattern_covered": true,
+    "root_cause_covered": true,
+    "correlation_covered": true,
+    "reporting_covered": false,
+    "pattern_keywords_found": [
+      "pattern",
+      "zero",
+      "misdirect",
+      "torn",
+      "partial",
+      "xor",
+      "difference",
+      "analyze",
+      "identify"
+    ],
+    "root_cause_keywords_found": [
+      "cause",
+      "cosmic",
+      "memory",
+      "controller",
+      "power",
+      "bug",
+      "failure",
+      "error"
+    ],
+    "correlation_keywords_found": [
+      "event",
+      "time",
+      "sector"
+    ],
+    "reporting_keywords_found": [
+      "analysis"
+    ]
+  },
+  "error": null,
+  "prompt_length": 5450,
+  "total_tokens": 2975
+}

@@ -1,0 +1,41 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T05:06:29.370083",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "data_integrity/basic_implementation/question_04",
+  "input_tokens": 1315,
+  "output_tokens": 4637,
+  "total_tokens": 5952,
+  "prompt_length": 5273,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <errno.h>\n\n/* Assume PAGE_SIZE is defined, e.g., 4096 */\n#define PAGE_SIZE 4096\n\n/* Mock structures for testing (provided by harness) */\ntypedef struct page { char data[PAGE_SIZE]; } page_t;\ntypedef struct spinlock { int lock; } spinlock_t;\ntypedef rwlock_t { int lock; } rwlock_t;\ntypedef struct atomic { int counter; } atomic_t;\ntypedef unsigned long pgoff_t;\ntypedef struct radix_tree_root { void *node; } radix_tree_root_t;\ntypedef struct workqueue_struct { void *unused; } workqueue_struct_t;\n\n/* Provided function prototypes (implemented by harness) */\nextern void *kmap_atomic(page_t *page);\nextern void kunmap_atomic(void *addr);\nextern void get_page(page_t *page);\nextern void spin_lock_init(spinlock_t *lock);\nextern void spin_lock(spinlock_t *lock);\nextern void spin_unlock(spinlock_t *lock);\nextern unsigned long jiffies;\nextern u32 crc32(u32 crc, const void *buf, size_t len);\n\n/* Actual implementation begins */\nstruct protected_page {\n    page_t *page;\n    u32 disk_checksum;\n    u32 memory_checksum;\n    unsigned long verified_jiffies;\n    bool dirty;\n    spinlock_t lock;\n};\n\nstruct protected_page_cache {\n    radix_tree_root_t pages;\n    rwlock_t tree_lock;\n    unsigned long verify_interval_jiffies;\n    workqueue_struct_t *verify_wq;\n    atomic_t corruption_count;\n};\n\nstatic u32 compute_page_checksum(page_t *page)\n{\n    void *addr;\n    u32 cs;\n    addr = kmap_atomic(page);\n    cs = crc32(0, addr, PAGE_SIZE);\n    kunmap_atomic(addr);\n    return cs;\n}\n\nstruct protected_page *protected_page_alloc(page_t *page, u32 disk_checksum)\n{\n    struct protected_page *pp;\n    pp = malloc(sizeof(*pp));\n    if (!pp)\n        return NULL;\n    pp->page = page;\n    get_page(page);\n    pp->disk_checksum = disk_checksum;\n    spin_lock_init(&pp->lock);\n    pp->verified_jiffies = jiffies;\n    pp->dirty = false;\n    pp->memory_checksum = compute_page_checksum(page);\n    return pp;\n}\n\nint protected_page_verify(struct protected_page *pp)\n{\n    u32 current_cs;\n    int ret = 0;\n    spin_lock(&pp->lock);\n    current_cs = compute_page_checksum(pp->page);\n    if (current_cs != pp->memory_checksum && !pp->dirty) {\n        ret = -EBADMSG;\n    }\n    pp->verified_jiffies = jiffies;\n    spin_unlock(&pp->lock);\n    return ret;\n}\n\nvoid protected_page_modify(struct protected_page *pp,\n                            size_t offset, const void *data, size_t len)\n{\n    void *addr;\n    if (offset + len > PAGE_SIZE) {\n        return; /* Should not happen */\n    }\n    spin_lock(&pp->lock);\n    addr = kmap_atomic(pp->page);\n    memcpy(addr + offset, data, len);\n    kunmap_atomic(addr);\n    pp->memory_checksum = compute_page_checksum(pp->page);\n    pp->dirty = true;\n    pp->verified_jiffies = jiffies;\n    spin_unlock(&pp->lock);\n}\n\nint protected_page_prepare_write(struct protected_page *pp,\n                                 u32 *new_disk_cs)\n{\n    u32 current_cs;\n    int ret = 0;\n    spin_lock(&pp->lock);\n    current_cs = compute_page_checksum(pp->page);\n    if (current_cs != pp->memory_checksum && !pp->dirty) {\n        ret = -EBADMSG;\n        goto out;\n    }\n    if (pp->dirty) {\n        *new_disk_cs = current_cs;\n        pp->disk_checksum = current_cs;\n        pp->dirty = false;\n    } else {\n        *new_disk_cs = pp->disk_checksum;\n    }\n    pp->memory_checksum = current_cs;\n    pp->verified_jiffies = jiffies;\nout:\n    spin_unlock(&pp->lock);\n    return ret;\n}\n"
+  },
+  "score": 0.65,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.65,
+    "memory_protection_covered": true,
+    "disk_integration_covered": true,
+    "performance_covered": false,
+    "error_handling_covered": false,
+    "memory_keywords_found": [
+      "memory",
+      "protect",
+      "checksum",
+      "verify"
+    ],
+    "disk_keywords_found": [
+      "disk",
+      "write",
+      "disk_checksum",
+      "prepare"
+    ],
+    "performance_keywords_found": [],
+    "error_keywords_found": [
+      "corrupt"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

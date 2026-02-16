@@ -1,0 +1,30 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-17T05:26:25.946331",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260117_043434",
+  "question_path": "hard_disk_drives/performance_optimizations/question_09",
+  "input_tokens": 1009,
+  "output_tokens": 1567,
+  "total_tokens": 2576,
+  "prompt_length": 4277,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\nvoid cache_init(struct disk_cache *cache, int max_blocks, int block_size) {\n    if (cache == NULL || max_blocks <= 0 || block_size <= 0) {\n        return;\n    }\n    \n    cache->max_blocks = max_blocks > MAX_CACHE_BLOCKS ? MAX_CACHE_BLOCKS : max_blocks;\n    cache->block_size = block_size;\n    cache->access_counter = 0;\n    cache->read_hits = 0;\n    cache->read_misses = 0;\n    cache->write_hits = 0;\n    cache->write_misses = 0;\n    \n    for (int i = 0; i < MAX_CACHE_BLOCKS; i++) {\n        cache->blocks[i].valid = false;\n        cache->blocks[i].dirty = false;\n        cache->blocks[i].lba = -1;\n        cache->blocks[i].last_access = 0;\n    }\n}\n\nbool cache_read(struct disk_cache *cache, int lba, char *out_data) {\n    if (cache == NULL || out_data == NULL || lba < 0) {\n        return false;\n    }\n    \n    cache->access_counter++;\n    \n    for (int i = 0; i < MAX_CACHE_BLOCKS; i++) {\n        if (cache->blocks[i].valid && cache->blocks[i].lba == lba) {\n            memcpy(out_data, cache->blocks[i].data, cache->block_size);\n            cache->blocks[i].last_access = cache->access_counter;\n            cache->read_hits++;\n            return true;\n        }\n    }\n    \n    cache->read_misses++;\n    return false;\n}\n\nbool cache_write(struct disk_cache *cache, int lba, const char *data) {\n    if (cache == NULL || data == NULL || lba < 0) {\n        return false;\n    }\n    \n    cache->access_counter++;\n    \n    for (int i = 0; i < MAX_CACHE_BLOCKS; i++) {\n        if (cache->blocks[i].valid && cache->blocks[i].lba == lba) {\n            memcpy(cache->blocks[i].data, data, cache->block_size);\n            cache->blocks[i].dirty = true;\n            cache->blocks[i].last_access = cache->access_counter;\n            cache->write_hits++;\n            return true;\n        }\n    }\n    \n    int lru_index = 0;\n    int min_access = cache->blocks[0].last_access;\n    bool found_invalid = false;\n    \n    for (int i = 0; i < MAX_CACHE_BLOCKS; i++) {\n        if (!cache->blocks[i].valid) {\n            lru_index = i;\n            found_invalid = true;\n            break;\n        }\n        \n        if (cache->blocks[i].last_access < min_access) {\n            min_access = cache->blocks[i].last_access;\n            lru_index = i;\n        }\n    }\n    \n    if (!found_invalid && cache->blocks[lru_index].dirty) {\n        // In a real implementation, we would need to handle this case properly\n        // For now, we just overwrite\n    }\n    \n    cache->blocks[lru_index].lba = lba;\n    memcpy(cache->blocks[lru_index].data, data, cache->block_size);\n    cache->blocks[lru_index].dirty = true;\n    cache->blocks[lru_index].valid = true;\n    cache->blocks[lru_index].last_access = cache->access_counter;\n    cache->write_misses++;\n    \n    return true;\n}\n\nint compare_lbas(const void *a, const void *b) {\n    int ia = *(const int*)a;\n    int ib = *(const int*)b;\n    return (ia > ib) - (ia < ib);\n}\n\nint cache_flush(struct disk_cache *cache, int *out_lbas, int max_lbas) {\n    if (cache == NULL || out_lbas == NULL || max_lbas <= 0) {\n        return 0;\n    }\n    \n    int dirty_lbas[MAX_CACHE_BLOCKS];\n    int dirty_count = 0;\n    \n    for (int i = 0; i < MAX_CACHE_BLOCKS; i++) {\n        if (cache->blocks[i].valid && cache->blocks[i].dirty) {\n            dirty_lbas[dirty_count++] = cache->blocks[i].lba;\n        }\n    }\n    \n    if (dirty_count == 0) {\n        return 0;\n    }\n    \n    qsort(dirty_lbas, dirty_count, sizeof(int), compare_lbas);\n    \n    int flush_count = dirty_count < max_lbas ? dirty_count : max_lbas;\n    \n    for (int i = 0; i < flush_count; i++) {\n        out_lbas[i] = dirty_lbas[i];\n    }\n    \n    for (int i = 0; i < MAX_CACHE_BLOCKS; i++) {\n        if (cache->blocks[i].valid && cache->blocks[i].dirty) {\n            for (int j = 0; j < flush_count; j++) {\n                if (cache->blocks[i].lba == out_lbas[j]) {\n                    cache->blocks[i].dirty = false;\n                    break;\n                }\n            }\n        }\n    }\n    \n    return flush_count;\n}\n\nint cache_get_read_hits(struct disk_cache *cache) {\n    if (cache == NULL) {\n        return 0;\n    }\n    return cache->read_hits;\n}\n\nint cache_get_dirty_count(struct disk_cache *cache) {\n    if (cache == NULL) {\n        return 0;\n    }\n    \n    int count = 0;\n    for (int i = 0; i < MAX_CACHE_BLOCKS; i++) {\n        if (cache->blocks[i].valid && cache->blocks[i].dirty) {\n            count++;\n        }\n    }\n    return count;\n}\n\ndouble cache_get_hit_rate(struct disk_cache *cache) {\n    if (cache == NULL) {\n        return 0.0;\n    }\n    \n    int total_accesses = cache->read_hits + cache->read_misses + cache->write_hits + cache->write_misses;\n    int total_hits = cache->read_hits + cache->write_hits;\n    \n    if (total_accesses == 0) {\n        return 0.0;\n    }\n    \n    return (double)total_hits / total_accesses;\n}\n"
+  },
+  "score": 0.7666666666666666,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7666666666666666,
+    "correctness_score": 0.6666666666666666,
+    "performance_score": 1.0,
+    "passed": 2,
+    "total": 3,
+    "compiled": true,
+    "output": "Test 1 (read hits 0): FAIL\nTest 2 (flush order): PASS\nTest 3 (dirty count 0): PASS\nScore: 2/3\nPERF_TIME: 0.023126\n",
+    "student_time": 0.023126,
+    "reference_time": 0.128414,
+    "time_ratio": 0.18008939835220458
+  },
+  "error": null,
+  "error_traceback": null
+}

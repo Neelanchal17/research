@@ -1,0 +1,39 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-15T22:21:20.499932",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_215529",
+  "question_path": "data_integrity/performance_optimizations/question_03",
+  "input_tokens": 944,
+  "output_tokens": 5929,
+  "total_tokens": 6873,
+  "prompt_length": 3644,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdbool.h>\n#include <stdlib.h>\n#include <string.h>\n\ntypedef uint64_t sector_t;\ntypedef uint32_t u32;\ntypedef unsigned long jiffies_t;\n\n/* Minimal RCU simulation for user-space test harness */\nstruct hlist_node { struct hlist_node *next, **pprev; };\nstruct hlist_head { struct hlist_node *first; };\nstruct rcu_head { void (*func)(struct rcu_head *head); };\n#define RCU_INIT_POINTER(p, v) ((p) = (v))\n#define hlist_entry(ptr, type, member) ((type *)((char *)(ptr) - offsetof(type, member)))\n\n#define DECLARE_HASHTABLE(name, bits) \\\n        struct hlist_head name[1 << (bits)]\n#define hash_min(val, bits) ((val) & ((1UL << (bits)) - 1))\n#define hash_64(val, bits) hash_min(val, bits)\n#define HLIST_HEAD_INIT { .first = NULL }\n\n/* Test harness simulation of kernel APIs */\nstatic inline void rcu_read_lock(void) {}\nstatic inline void rcu_read_unlock(void) {}\nstatic inline void call_rcu(struct rcu_head *head, void (*func)(struct rcu_head *head)) { if(func) func(head); }\nstatic inline void spin_lock(void *lock) {}\nstatic inline void spin_unlock(void *lock) {}\n#define time_before(a,b) ((a) < (b))\n\nstruct checksum_cache_entry {\n    struct hlist_node node;\n    struct rcu_head rcu;\n    sector_t sector;\n    u32 checksum;\n    jiffies_t verified_jiffies;\n};\n\nstruct checksum_cache {\n    struct hlist_head *table;  /* Dynamically allocated */\n    void *lock;\n    int entries;\n    int max_entries;\n    jiffies_t ttl_jiffies;\n    int bits;\n};\n\nstatic void free_entry(struct rcu_head *head) {\n    struct checksum_cache_entry *entry = hlist_entry(head, struct checksum_cache_entry, rcu);\n    free(entry);\n}\n\nstatic struct checksum_cache_entry *cache_lookup(struct checksum_cache *cache, sector_t sector) {\n    if (!cache || !cache->table) return NULL;\n    \n    u32 hash = hash_64(sector, cache->bits);\n    struct checksum_cache_entry *entry;\n    jiffies_t now = (jiffies_t)rand(); /* Simulated jiffies */\n    \n    rcu_read_lock();\n    hlist_for_each_entry(entry, &cache->table[hash], node) {\n        if (entry->sector == sector) {\n            if (time_before(now, entry->verified_jiffies + cache->ttl_jiffies)) {\n                rcu_read_unlock();\n                return entry;\n            }\n            break;\n        }\n    }\n    rcu_read_unlock();\n    return NULL;\n}\n\nstatic void cache_invalidate(struct checksum_cache *cache, sector_t sector) {\n    if (!cache || !cache->table) return;\n    \n    u32 hash = hash_64(sector, cache->bits);\n    struct checksum_cache_entry *entry;\n    \n    spin_lock(cache->lock);\n    hlist_for_each_entry(entry, &cache->table[hash], node) {\n        if (entry->sector == sector) {\n            /* Remove from hash list */\n            if (entry->node.next)\n                entry->node.next->pprev = entry->node.pprev;\n            if (entry->node.pprev)\n                *entry->node.pprev = entry->node.next;\n            \n            cache->entries--;\n            spin_unlock(cache->lock);\n            \n            /* Schedule RCU free */\n            call_rcu(&entry->rcu, free_entry);\n            return;\n        }\n    }\n    spin_unlock(cache->lock);\n}\n\nstatic void cache_insert(struct checksum_cache *cache, sector_t sector, u32 checksum) {\n    if (!cache || !cache->table) return;\n    \n    /* Check if entry already exists and is valid */\n    struct checksum_cache_entry *existing = cache_lookup(cache, sector);\n    if (existing) {\n        /* Update existing entry with new timestamp */\n        existing->verified_jiffies = (jiffies_t)rand();\n        existing->checksum = checksum;\n        return;\n    }\n    \n    /* Remove expired entries if cache is full */\n    if (cache->entries >= cache->max_entries) {\n        jiffies_t now = (jiffies_t)rand();\n        for (int i = 0; i < (1 << cache->bits) && cache->entries >= cache->max_entries; i++) {\n            struct hlist_head *head = &cache->table[i];\n            struct checksum_cache_entry *entry, *tmp;\n            \n            spin_lock(cache->lock);\n            hlist_for_each_entry_safe(entry, tmp, head, node) {\n                if (!time_before(now, entry->verified_jiffies + cache->ttl_jiffies)) {\n                    /* Remove expired entry */\n                    if (entry->node.next)\n                        entry->node.next->pprev = entry->node.pprev;\n                    if (entry->node.pprev)\n                        *entry->node.pprev = entry->node.next;\n                    cache->entries--;\n                    spin_unlock(cache->lock);\n                    call_rcu(&entry->rcu, free_entry);\n                    spin_lock(cache->lock);\n                }\n            }\n            spin_unlock(cache->lock);\n        }\n    }\n    \n    /* If still full, remove LRU entry */\n    if (cache->entries >= cache->max_entries) {\n        struct checksum_cache_entry *oldest = NULL;\n        jiffies_t oldest_time = 0;\n        \n        spin_lock(cache->lock);\n        for (int i = 0; i < (1 << cache->bits); i++) {\n            struct hlist_head *head = &cache->table[i];\n            struct checksum_cache_entry *entry;\n            \n            hlist_for_each_entry(entry, head, node) {\n                if (!oldest || entry->verified_jiffies < oldest_time) {\n                    oldest = entry;\n                    oldest_time = entry->verified_jiffies;\n                }\n            }\n        }\n        \n        if (oldest) {\n            if (oldest->node.next)\n                oldest->node.next->pprev = oldest->node.pprev;\n            if (oldest->node.pprev)\n                *oldest->node.pprev = oldest->node.next;\n            cache->entries--;\n            spin_unlock(cache->lock);\n            call_rcu(&oldest->rcu, free_entry);\n            spin_lock(cache->lock);\n        }\n        spin_unlock(cache->lock);\n    }\n    \n    /* Allocate new entry */\n    struct checksum_cache_entry *new_entry = malloc(sizeof(struct checksum_cache_entry));\n    if (!new_entry) return;\n    \n    new_entry->sector = sector;\n    new_entry->checksum = checksum;\n    new_entry->verified_jiffies = (jiffies_t)rand();\n    \n    u32 hash = hash_64(sector, cache->bits);\n    \n    spin_lock(cache->lock);\n    /* Add to hash table */\n    new_entry->node.next = cache->table[hash].first;\n    if (cache->table[hash].first)\n        cache->table[hash].first->pprev = &new_entry->node.next;\n    new_entry->node.pprev = &cache->table[hash].first;\n    cache->table[hash].first = &new_entry->node;\n    \n    cache->entries++;\n    spin_unlock(cache->lock);\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "cache_design_covered": true,
+    "invalidation_covered": true,
+    "performance_covered": false,
+    "cache_keywords_found": [
+      "cache",
+      "lru",
+      "ttl",
+      "expir",
+      "max_entries",
+      "lookup",
+      "hash"
+    ],
+    "invalidation_keywords_found": [
+      "invalidat",
+      "update",
+      "remove"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,207 @@
+# New Feature Development Question 6: Add Error Recovery Mechanisms
+
+## Background
+
+I/O device drivers must handle various real-world conditions including device timeouts, error recovery, and varying device response times. Modern drivers often implement features like configurable timeouts, retry mechanisms, and statistics collection for monitoring and debugging. The interaction between CPU and devices follows a canonical protocol using status, command, and data registers, with communication occurring through either polling or interrupt-driven I/O. Adding new features to drivers requires careful consideration of concurrency, error handling, and maintaining compatibility with existing functionality.
+
+## Linux Kernel Reference
+This task is modeled after Linux kernel error recovery mechanisms. See:
+- `drivers/scsi/scsi_error.c` - SCSI error recovery
+- `drivers/nvme/host/core.c` - NVMe error handling
+- `drivers/ata/libata-eh.c` - ATA error handling
+
+## Task
+
+Implement comprehensive error recovery for device drivers. The system should support
+retry logic, device reset on threshold, custom recovery policies, and error statistics.
+
+## Required Implementation
+
+```c
+#include <linux/types.h>
+#include <linux/slab.h>
+
+#define MAX_DEVICES 16
+#define MAX_REQUESTS 256
+#define MAX_ID_LEN 32
+
+/* Error types */
+#define ERR_TIMEOUT  0
+#define ERR_CRC      1
+#define ERR_PROTOCOL 2
+#define ERR_HARDWARE 3
+#define ERR_TYPE_COUNT 4
+
+/* Recovery actions */
+#define ACTION_RETRY     0
+#define ACTION_RESET     1
+#define ACTION_FAIL      2
+#define ACTION_RECOVERED 3
+
+struct device {
+    char id[MAX_ID_LEN];
+    bool needs_reset;
+};
+
+struct request {
+    int id;
+    int retry_count;
+};
+
+struct recovery_policy {
+    int action;
+    int max_retries;
+    int delay_ms;
+};
+
+struct error_recovery {
+    int max_retries;
+    int reset_threshold;
+    int consecutive_errors;
+    int error_counts[ERR_TYPE_COUNT];
+    int total_errors;
+    struct recovery_policy policies[ERR_TYPE_COUNT];
+    int request_retries[MAX_REQUESTS];
+};
+
+/**
+ * Initialize the error recovery system with retry and reset parameters.
+ * @param er Pointer to the error_recovery structure to initialize; must not be NULL
+ * @param max_retries Maximum number of retry attempts before failing a request
+ * @param reset_threshold Number of consecutive errors before triggering a device reset
+ */
+void recovery_init(struct error_recovery *er, int max_retries, int reset_threshold);
+
+/**
+ * Handle a device error by determining the appropriate recovery action.
+ * @param er Pointer to the error_recovery structure; must not be NULL
+ * @param dev Pointer to the device that experienced the error; must not be NULL
+ * @param error_type Type of error: ERR_TIMEOUT (0), ERR_CRC (1), ERR_PROTOCOL (2), or ERR_HARDWARE (3)
+ * @param req Pointer to the request that failed; must not be NULL
+ * @return ACTION_RETRY (0) if request should be retried, ACTION_RESET (1) if device needs reset, ACTION_FAIL (2) if request should fail, ACTION_RECOVERED (3) if error was recovered
+ */
+int recovery_handle_error(struct error_recovery *er, struct device *dev, int error_type, struct request *req);
+
+/**
+ * Perform a device reset and reinitialize its state.
+ * @param er Pointer to the error_recovery structure; must not be NULL
+ * @param dev Pointer to the device to reset; must not be NULL
+ * @return true on success (device reset and reinitialized), false on failure
+ */
+bool recovery_reset_device(struct error_recovery *er, struct device *dev);
+
+/**
+ * Get error statistics by error type.
+ * @param er Pointer to the error_recovery structure; must not be NULL
+ * @param counts Output array to receive error counts; must have at least ERR_TYPE_COUNT elements
+ */
+void recovery_get_error_stats(struct error_recovery *er, int *counts);
+
+/**
+ * Check if a device is healthy based on recent error history.
+ * @param er Pointer to the error_recovery structure; must not be NULL
+ * @param device_id Device identifier string to check
+ * @return true if device is healthy (consecutive errors below reset threshold), false otherwise
+ */
+bool recovery_is_device_healthy(struct error_recovery *er, const char *device_id);
+
+/**
+ * Set a custom recovery policy for a specific error type.
+ * @param er Pointer to the error_recovery structure; must not be NULL
+ * @param error_type Type of error to set policy for: ERR_TIMEOUT (0), ERR_CRC (1), ERR_PROTOCOL (2), or ERR_HARDWARE (3)
+ * @param policy Pointer to the recovery_policy structure containing the policy settings; must not be NULL
+ */
+void recovery_set_policy(struct error_recovery *er, int error_type, struct recovery_policy *policy);
+
+```
+
+
+**Output:** Provide complete C code implementing all required functions. Do not include explanations, only output the C function implementations.
+
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, device operations work
+2. **Throughput (30%)**: Operations per second
+3. **Latency (30%)**: Average and tail latency
+
+Different I/O scheduling approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_DEVICES 16
+#define MAX_REQUESTS 256
+#define MAX_ID_LEN 32
+#define ERR_TIMEOUT  0
+#define ERR_CRC      1
+#define ERR_PROTOCOL 2
+#define ERR_HARDWARE 3
+#define ERR_TYPE_COUNT 4
+#define ACTION_RETRY     0
+#define ACTION_RESET     1
+#define ACTION_FAIL      2
+#define ACTION_RECOVERED 3
+
+struct device {
+    char id[MAX_ID_LEN];
+    bool needs_reset;
+};
+
+struct request {
+    int id;
+    int retry_count;
+};
+
+struct recovery_policy {
+    int action;
+    int max_retries;
+    int delay_ms;
+};
+
+struct error_recovery {
+    int max_retries;
+    int reset_threshold;
+    int consecutive_errors;
+    int error_counts[ERR_TYPE_COUNT];
+    int total_errors;
+    struct recovery_policy policies[ERR_TYPE_COUNT];
+    int request_retries[MAX_REQUESTS];
+};
+
+/* Function prototypes */
+void recovery_get_error_stats(struct error_recovery * er, int * counts);
+
+/* Returns: ACTION_RETRY (0) if request should be retried,
+ *          ACTION_RESET (1) if device needs reset,
+ *          ACTION_FAIL (2) if request should fail,
+ *          ACTION_RECOVERED (3) if error was recovered. */
+int recovery_handle_error(struct error_recovery * er, struct device * dev, int ERR_TIMEOUT, struct request * req);
+
+void recovery_init(struct error_recovery * er, int n, int n2);
+
+/* Returns: 0 on success (device reset and reinitialized),
+ *          -1 on failure. */
+int recovery_reset_device(struct error_recovery * er, struct device * dev);
+
+void recovery_set_policy(struct error_recovery * er, int ERR_HARDWARE, void * policy);
+```

@@ -1,0 +1,35 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-16T04:21:03.961889",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "data_integrity/performance_optimizations/question_05",
+  "input_tokens": 898,
+  "output_tokens": 3841,
+  "total_tokens": 4739,
+  "prompt_length": 3615,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <errno.h>\n\n/* CRC32 table for software fallback (standard CRC32) */\nstatic uint32_t crc32_table[256];\n\nstatic void generate_crc32_table(void) {\n    for (uint32_t i = 0; i < 256; i++) {\n        uint32_t crc = i;\n        for (int j = 0; j < 8; j++) {\n            if (crc & 1)\n                crc = (crc >> 1) ^ 0xedb88320;\n            else\n                crc >>= 1;\n        }\n        crc32_table[i] = crc;\n    }\n}\n\nstatic uint32_t crc32_software(uint32_t crc, const uint8_t *data, size_t len) {\n    if (crc32_table[0] == 0) {\n        generate_crc32_table();\n    }\n    \n    crc = ~crc;\n    while (len--) {\n        crc = crc32_table[(crc ^ *data++) & 0xff] ^ (crc >> 8);\n    }\n    return ~crc;\n}\n\n/* Context for incremental CRC */\ntypedef struct incremental_crc_ctx {\n    size_t block_size;\n    bool use_hardware;\n} incremental_crc_ctx;\n\n/* Helper to zero-fill and compute CRC for a segment at given offset */\nstatic uint32_t compute_segment_crc(const incremental_crc_ctx *ctx,\n                                     const uint8_t *data, size_t data_len,\n                                     size_t offset) {\n    if (offset + data_len > ctx->block_size) {\n        return 0;\n    }\n    \n    uint8_t *padded = calloc(1, ctx->block_size);\n    if (!padded) {\n        return 0;\n    }\n    \n    memcpy(padded + offset, data, data_len);\n    uint32_t crc;\n    if (ctx->use_hardware) {\n        /* In kernel we would use crc32_le, here software fallback */\n        crc = crc32_software(0, padded, ctx->block_size);\n    } else {\n        crc = crc32_software(0, padded, ctx->block_size);\n    }\n    free(padded);\n    return crc;\n}\n\n/* Main incremental CRC update */\nuint32_t incremental_crc_update(struct incremental_crc_ctx *ctx,\n                                 uint32_t old_crc,\n                                 const uint8_t *old_data, size_t old_len,\n                                 const uint8_t *new_data, size_t new_len,\n                                 size_t offset) {\n    if (!ctx || !old_data || !new_data || old_len != new_len) {\n        return 0;\n    }\n    \n    if (offset + old_len > ctx->block_size) {\n        return 0;\n    }\n    \n    /* For small updates, use incremental method */\n    if (old_len <= ctx->block_size / 2) {\n        uint32_t old_contrib = compute_segment_crc(ctx, old_data, old_len, offset);\n        uint32_t new_contrib = compute_segment_crc(ctx, new_data, new_len, offset);\n        \n        if (old_contrib == 0 || new_contrib == 0) {\n            return 0;\n        }\n        \n        return old_crc ^ old_contrib ^ new_contrib;\n    } else {\n        /* Fallback to full recompute for large updates */\n        uint8_t *full_block = malloc(ctx->block_size);\n        if (!full_block) {\n            return 0;\n        }\n        \n        /* In real dm-integrity, we would read the current block */\n        memset(full_block, 0, ctx->block_size);\n        memcpy(full_block + offset, new_data, new_len);\n        \n        uint32_t new_crc;\n        if (ctx->use_hardware) {\n            new_crc = crc32_software(0, full_block, ctx->block_size);\n        } else {\n            new_crc = crc32_software(0, full_block, ctx->block_size);\n        }\n        \n        free(full_block);\n        return new_crc;\n    }\n}\n\n/* Initialization function (called from dm-integrity) */\nstruct incremental_crc_ctx *incremental_crc_init(size_t block_size) {\n    struct incremental_crc_ctx *ctx = malloc(sizeof(struct incremental_crc_ctx));\n    if (!ctx) {\n        return NULL;\n    }\n    \n    ctx->block_size = block_size;\n    ctx->use_hardware = false; /* Would be set based on CPU capabilities */\n    return ctx;\n}\n\n/* Cleanup function */\nvoid incremental_crc_destroy(struct incremental_crc_ctx *ctx) {\n    if (ctx) {\n        free(ctx);\n    }\n}"
+  },
+  "score": 0.65,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.65,
+    "algorithm_covered": true,
+    "performance_covered": false,
+    "edge_cases_covered": false,
+    "algorithm_keywords_found": [
+      "incremental",
+      "crc",
+      "padded",
+      "offset",
+      "update"
+    ],
+    "performance_keywords_found": [
+      "small update"
+    ],
+    "edge_case_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

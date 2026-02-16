@@ -1,0 +1,308 @@
+# Basic Implementation Question 11: RAID Degraded Mode Operations
+**Type:** UNIT_TEST
+**Difficulty:** Medium
+**Topics:** RAID, Degraded Mode, Fault Tolerance, Online Recovery
+**Language:** C
+
+**Problem Statement:**
+Implement RAID operations in degraded mode - when one disk has failed but the array is still operational. In degraded mode, reads from the failed disk must be reconstructed using XOR, and writes must update parity without the failed disk.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#define BLOCK_SIZE 64
+#define NUM_DISKS 5
+#define BLOCKS_PER_DISK 100
+
+typedef struct {
+    uint8_t disks[NUM_DISKS][BLOCKS_PER_DISK][BLOCK_SIZE];
+    bool disk_failed[NUM_DISKS];
+    int failed_disk_id;
+    bool degraded;
+} RAID5Degraded;
+
+typedef struct {
+    bool success;
+    int reads_performed;
+    int writes_performed;
+    bool reconstructed;
+} DegradedIOResult;
+
+/* Initialize array */
+void raid5d_init(RAID5Degraded *array);
+
+/* Fail a disk and enter degraded mode */
+int raid5d_fail_disk(RAID5Degraded *array, int disk_id);
+
+/* Read a block - reconstruct if from failed disk */
+DegradedIOResult raid5d_read_block(RAID5Degraded *array, int stripe,
+                                    int disk, uint8_t *data);
+
+/* Write a block in degraded mode */
+DegradedIOResult raid5d_write_block(RAID5Degraded *array, int stripe,
+                                     int disk, uint8_t *data);
+
+/* Check if array is in degraded mode */
+bool raid5d_is_degraded(RAID5Degraded *array);
+
+/* Get the failed disk ID (-1 if healthy) */
+int raid5d_get_failed_disk(RAID5Degraded *array);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+
+#define BLOCK_SIZE 64
+#define NUM_DISKS 5
+#define BLOCKS_PER_DISK 100
+
+typedef struct {
+    uint8_t disks[NUM_DISKS][BLOCKS_PER_DISK][BLOCK_SIZE];
+    bool disk_failed[NUM_DISKS];
+    int failed_disk_id;
+    bool degraded;
+} RAID5Degraded;
+
+typedef struct {
+    bool success;
+    int reads_performed;
+    int writes_performed;
+    bool reconstructed;
+} DegradedIOResult;
+
+/* Student implementation */
+__STUDENT_CODE__
+
+/* Helper to initialize with known data and parity */
+void setup_test_stripe(RAID5Degraded *array, int stripe) {
+    for (int d = 0; d < NUM_DISKS - 1; d++) {
+        for (int i = 0; i < BLOCK_SIZE; i++) {
+            array->disks[d][stripe][i] = (uint8_t)(d * 10 + i);
+        }
+    }
+    /* Compute parity in last disk */
+    memset(array->disks[NUM_DISKS-1][stripe], 0, BLOCK_SIZE);
+    for (int d = 0; d < NUM_DISKS - 1; d++) {
+        for (int i = 0; i < BLOCK_SIZE; i++) {
+            array->disks[NUM_DISKS-1][stripe][i] ^= array->disks[d][stripe][i];
+        }
+    }
+}
+
+int main() {
+    RAID5Degraded array;
+    DegradedIOResult result;
+    int passed = 0;
+    uint8_t data[BLOCK_SIZE];
+
+    /* Test 1: Normal read (no degradation) */
+    raid5d_init(&array);
+    setup_test_stripe(&array, 0);
+    result = raid5d_read_block(&array, 0, 1, data);
+    if (result.success && !result.reconstructed && result.reads_performed == 1) {
+        printf("Test 1 (normal read): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (normal read): FAIL\n");
+    }
+
+    /* Test 2: Enter degraded mode */
+    raid5d_fail_disk(&array, 2);
+    if (raid5d_is_degraded(&array) && raid5d_get_failed_disk(&array) == 2) {
+        printf("Test 2 (enter degraded): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (enter degraded): FAIL\n");
+    }
+
+    /* Test 3: Read from healthy disk in degraded mode */
+    result = raid5d_read_block(&array, 0, 1, data);
+    if (result.success && !result.reconstructed && result.reads_performed == 1) {
+        printf("Test 3 (degraded read healthy): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (degraded read healthy): FAIL\n");
+    }
+
+    /* Test 4: Reconstruct read from failed disk */
+    /* Save original data for comparison */
+    uint8_t original[BLOCK_SIZE];
+    memcpy(original, array.disks[2][0], BLOCK_SIZE);
+    /* Clear the failed disk data to simulate loss */
+    memset(array.disks[2][0], 0xFF, BLOCK_SIZE);
+
+    result = raid5d_read_block(&array, 0, 2, data);
+    if (result.success && result.reconstructed &&
+        result.reads_performed == NUM_DISKS - 1 &&
+        memcmp(data, original, BLOCK_SIZE) == 0) {
+        printf("Test 4 (reconstruct read): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (reconstruct read): FAIL\n");
+    }
+
+    /* Test 5: Write to healthy disk in degraded mode */
+    raid5d_init(&array);
+    setup_test_stripe(&array, 1);
+    raid5d_fail_disk(&array, 2);
+
+    uint8_t new_data[BLOCK_SIZE];
+    memset(new_data, 0xBB, BLOCK_SIZE);
+    result = raid5d_write_block(&array, 1, 0, new_data);
+    if (result.success && memcmp(array.disks[0][1], new_data, BLOCK_SIZE) == 0) {
+        printf("Test 5 (degraded write): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (degraded write): FAIL\n");
+    }
+
+    /* Test 6: Cannot fail second disk */
+    int ret = raid5d_fail_disk(&array, 3);
+    if (ret == -1) {
+        printf("Test 6 (prevent double failure): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (prevent double failure): FAIL\n");
+    }
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void raid5d_init(RAID5Degraded *array) {
+    memset(array, 0, sizeof(RAID5Degraded));
+    array->failed_disk_id = -1;
+    array->degraded = false;
+}
+
+int raid5d_fail_disk(RAID5Degraded *array, int disk_id) {
+    if (array->degraded) {
+        return -1;  /* Cannot fail another disk */
+    }
+    if (disk_id < 0 || disk_id >= NUM_DISKS) {
+        return -1;
+    }
+
+    array->disk_failed[disk_id] = true;
+    array->failed_disk_id = disk_id;
+    array->degraded = true;
+    return 0;
+}
+
+DegradedIOResult raid5d_read_block(RAID5Degraded *array, int stripe,
+                                    int disk, uint8_t *data) {
+    DegradedIOResult result = {false, 0, 0, false};
+
+    if (stripe < 0 || stripe >= BLOCKS_PER_DISK ||
+        disk < 0 || disk >= NUM_DISKS) {
+        return result;
+    }
+
+    if (!array->disk_failed[disk]) {
+        /* Normal read */
+        memcpy(data, array->disks[disk][stripe], BLOCK_SIZE);
+        result.reads_performed = 1;
+        result.success = true;
+        return result;
+    }
+
+    /* Reconstruct by XORing all other disks */
+    memset(data, 0, BLOCK_SIZE);
+    for (int d = 0; d < NUM_DISKS; d++) {
+        if (d != disk) {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                data[i] ^= array->disks[d][stripe][i];
+            }
+            result.reads_performed++;
+        }
+    }
+
+    result.reconstructed = true;
+    result.success = true;
+    return result;
+}
+
+DegradedIOResult raid5d_write_block(RAID5Degraded *array, int stripe,
+                                     int disk, uint8_t *data) {
+    DegradedIOResult result = {false, 0, 0, false};
+
+    if (stripe < 0 || stripe >= BLOCKS_PER_DISK ||
+        disk < 0 || disk >= NUM_DISKS) {
+        return result;
+    }
+
+    /* Cannot write to failed disk */
+    if (array->disk_failed[disk]) {
+        return result;
+    }
+
+    /* Read old data for parity update */
+    uint8_t old_data[BLOCK_SIZE];
+    memcpy(old_data, array->disks[disk][stripe], BLOCK_SIZE);
+    result.reads_performed++;
+
+    /* Read old parity (assuming parity on last disk, skip if failed) */
+    int parity_disk = NUM_DISKS - 1;  /* Simplified: fixed parity disk */
+    uint8_t old_parity[BLOCK_SIZE];
+
+    if (!array->disk_failed[parity_disk]) {
+        memcpy(old_parity, array->disks[parity_disk][stripe], BLOCK_SIZE);
+        result.reads_performed++;
+
+        /* Compute new parity */
+        uint8_t new_parity[BLOCK_SIZE];
+        for (int i = 0; i < BLOCK_SIZE; i++) {
+            new_parity[i] = old_parity[i] ^ old_data[i] ^ data[i];
+        }
+
+        /* Write new parity */
+        memcpy(array->disks[parity_disk][stripe], new_parity, BLOCK_SIZE);
+        result.writes_performed++;
+    }
+
+    /* Write new data */
+    memcpy(array->disks[disk][stripe], data, BLOCK_SIZE);
+    result.writes_performed++;
+
+    result.success = true;
+    return result;
+}
+
+bool raid5d_is_degraded(RAID5Degraded *array) {
+    return array->degraded;
+}
+
+int raid5d_get_failed_disk(RAID5Degraded *array) {
+    return array->failed_disk_id;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 5/6 (83%)
+
+**Answer Derivation:**
+Degraded mode operations:
+- Reads from healthy disks: normal operation
+- Reads from failed disk: reconstruct via XOR of all other disks
+- Writes to healthy disks: use subtractive parity with available disks
+- Cannot tolerate a second disk failure - must reject

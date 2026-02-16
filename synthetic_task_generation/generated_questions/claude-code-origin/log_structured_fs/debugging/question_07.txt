@@ -1,0 +1,165 @@
+# Debugging Question 7: Segment Flush Loses Last Block
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** LFS, Segment Flush, Off-by-One Error
+**Language:** C
+
+**Context:**
+When flushing the segment to disk, all blocks must be written. This code has an off-by-one error that loses the last block.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3  #include <string.h>
+  4
+  5  #define BLOCK_SIZE 512
+  6  #define BLOCKS_PER_SEG 8
+  7
+  8  typedef struct {
+  9      uint8_t blocks[BLOCKS_PER_SEG][BLOCK_SIZE];
+ 10      int used_blocks;
+ 11  } Segment;
+ 12
+ 13  void seg_init(Segment *seg) {
+ 14      seg->used_blocks = 0;
+ 15  }
+ 16
+ 17  int seg_add_block(Segment *seg, const uint8_t *data) {
+ 18      if (seg->used_blocks >= BLOCKS_PER_SEG) return -1;
+ 19      memcpy(seg->blocks[seg->used_blocks], data, BLOCK_SIZE);
+ 20      return seg->used_blocks++;
+ 21  }
+ 22
+ 23  int seg_flush(Segment *seg, uint8_t *disk, int disk_offset) {
+ 24      int blocks_written = 0;
+ 25      /* BUG: Loop uses < instead of <= used_blocks-1, or should use < used_blocks */
+ 26      for (int i = 0; i < seg->used_blocks - 1; i++) {
+ 27          memcpy(disk + disk_offset + i * BLOCK_SIZE, seg->blocks[i], BLOCK_SIZE);
+ 28          blocks_written++;
+ 29      }
+ 30      seg->used_blocks = 0;
+ 31      return blocks_written;
+ 32  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 26 (should be < used_blocks, not < used_blocks - 1)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 23  int seg_flush(Segment *seg, uint8_t *disk, int disk_offset) {
+ 24      int blocks_written = 0;
+ 25      /* FIX: Use < used_blocks to include all blocks */
+ 26      for (int i = 0; i < seg->used_blocks; i++) {
+ 27          memcpy(disk + disk_offset + i * BLOCK_SIZE, seg->blocks[i], BLOCK_SIZE);
+ 28          blocks_written++;
+ 29      }
+ 30      seg->used_blocks = 0;
+ 31      return blocks_written;
+ 32  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define BLOCK_SIZE 512
+#define BLOCKS_PER_SEG 8
+
+typedef struct {
+    uint8_t blocks[BLOCKS_PER_SEG][BLOCK_SIZE];
+    int used_blocks;
+} Segment;
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    Segment seg;
+    uint8_t disk[BLOCKS_PER_SEG * BLOCK_SIZE];
+    uint8_t block[BLOCK_SIZE];
+
+    /* Test 1: Single block flush */
+    seg_init(&seg);
+    memset(block, 'A', BLOCK_SIZE);
+    seg_add_block(&seg, block);
+    memset(disk, 0, sizeof(disk));
+    int written = seg_flush(&seg, disk, 0);
+    if (written == 1 && disk[0] == 'A') {
+        printf("Test 1 (single block): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (single block): FAIL (written=%d)\n", written);
+    }
+
+    /* Test 2: Multiple blocks all flushed */
+    seg_init(&seg);
+    memset(block, 'A', BLOCK_SIZE);
+    seg_add_block(&seg, block);
+    memset(block, 'B', BLOCK_SIZE);
+    seg_add_block(&seg, block);
+    memset(block, 'C', BLOCK_SIZE);
+    seg_add_block(&seg, block);
+    memset(disk, 0, sizeof(disk));
+    written = seg_flush(&seg, disk, 0);
+    if (written == 3 && disk[0] == 'A' && disk[BLOCK_SIZE] == 'B' &&
+        disk[2*BLOCK_SIZE] == 'C') {
+        printf("Test 2 (all blocks): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (all blocks): FAIL (written=%d)\n", written);
+    }
+
+    /* Test 3: Last block not lost */
+    seg_init(&seg);
+    memset(block, 'X', BLOCK_SIZE);
+    seg_add_block(&seg, block);
+    memset(block, 'Y', BLOCK_SIZE);
+    seg_add_block(&seg, block);
+    memset(disk, 0, sizeof(disk));
+    written = seg_flush(&seg, disk, 0);
+    if (disk[BLOCK_SIZE] == 'Y') {
+        printf("Test 3 (last block): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (last block): FAIL\n");
+    }
+
+    /* Test 4: Flush clears segment */
+    if (seg.used_blocks == 0) {
+        printf("Test 4 (clear after flush): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (clear after flush): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+    if "26" in line_answer:
+        score += 0.3
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+    return {"score": score}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

@@ -1,0 +1,72 @@
+or where ".." traversal incorrectly crosses mount points.
+Path resolution involves walking directory tree, handling symlinks (with loop
+detection), and crossing mount points. Bugs: unlimited symlink following causes
+infinite loop; ".." at mount root should stay at mount root, not go to parent
+of mount point; case sensitivity issues.
+Reference: Hitz et al., "File System Design for NFS Appliance", USENIX 1994
+CODE PIECES (Buggy):
+--------------------
+```c
+ 1: int resolve_path(vfs_t *vfs, const char *path, inode_t **result) {
+ 2:     inode_t *current = vfs->root;
+ 3:     char *component;
+ 4:     while ((component = next_path_component(&path)) != NULL) {
+ 5:         inode_t *next = lookup_dir(current, component);
+ 6:         if (next->i_mode & S_IFLNK) {
+ 7:             char target[PATH_MAX];
+ 8:             read_symlink(next, target);
+ 9:             return resolve_path(vfs, target, result);
+10:         }
+11:         current = next;
+12:     }
+13:     *result = current;
+14:     return 0;
+15: }
+```
+
+## Part 1 - LINE_IDENTIFICATION
+
+Which bug could cause a system hang (infinite loop) rather than just incorrect behavior?
+
+A) Line 4 - Missing symlink_count for loop detection
+B) Line 5 - No NULL check after lookup_dir
+C) Lines 6-9 - Recursive call without loop counter
+D) Line 11 - ".." at mount root not handled
+
+**Expected Answer:** C
+
+## Part 2 - FIX_IMPLEMENTATION
+
+Provide a corrected implementation of `resolve_path` that:
+1. Limits symlink recursion to SYMLOOP_MAX
+2. Checks for NULL returns from lookup_dir
+3. Properly handles ".." at mount points
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared.
+2. **Provide COMPLETE implementation** - No placeholders.
+3. **Use standard C libraries only**.
+
+## Required API
+
+**Pre-defined (DO NOT REDEFINE):**
+```c
+#define SYMLOOP_MAX 40
+#define PATH_MAX 4096
+#define S_IFLNK 0120000
+
+typedef struct inode {
+    int i_mode;
+    void *i_data;
+} inode_t;
+
+typedef struct vfs {
+    inode_t *root;
+} vfs_t;
+
+char *next_path_component(const char **path);
+inode_t *lookup_dir(inode_t *dir, const char *name);
+void read_symlink(inode_t *inode, char *buf);
+int resolve_path(vfs_t *vfs, const char *path, inode_t **result);
+```

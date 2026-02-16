@@ -1,0 +1,20 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-14T04:24:07.404147",
+  "model": "sglang-deepseek-v3.2",
+  "run_timestamp": "20260114_005633",
+  "question_path": "file_system_api/performance_optimizations/question_07",
+  "input_tokens": 735,
+  "output_tokens": 1099,
+  "llm_response": {
+    "code": "#include <string.h>\n#include <stdlib.h>\n#include <stdbool.h>\n#include <unistd.h>\n#include <fcntl.h>\n#include <sys/time.h>\n\nstatic u64 get_timestamp(void) {\n    struct timeval tv;\n    gettimeofday(&tv, NULL);\n    return (u64)tv.tv_sec * 1000000ULL + (u64)tv.tv_usec;\n}\n\nvoid fdp_init(struct fd_pool *pool) {\n    memset(pool, 0, sizeof(*pool));\n    pool->count = 0;\n    pool->opens = 0;\n    pool->closes = 0;\n    pool->hits = 0;\n    for (u32 i = 0; i < MAX_POOL_SIZE; ++i) {\n        pool->entries[i].valid = false;\n        pool->entries[i].ref_count = 0;\n        pool->entries[i].fd = -1;\n        pool->entries[i].path[0] = '\\0';\n        pool->entries[i].last_use = 0;\n    }\n}\n\nint fdp_open(struct fd_pool *pool, const char *path, int flags) {\n    if (!pool || !path || path[0] == '\\0') {\n        errno = EINVAL;\n        return -1;\n    }\n    \n    u32 oldest_idx = 0;\n    bool found = false;\n    bool full = (pool->count >= MAX_POOL_SIZE);\n    u64 oldest_time = UINT64_MAX;\n    \n    for (u32 i = 0; i < MAX_POOL_SIZE; ++i) {\n        struct fd_entry *entry = &pool->entries[i];\n        if (!entry->valid) continue;\n        if (strcmp(entry->path, path) == 0) {\n            entry->ref_count++;\n            entry->last_use = get_timestamp();\n            pool->hits++;\n            return entry->fd;\n        }\n        if (full && entry->ref_count == 0 && entry->last_use < oldest_time) {\n            oldest_time = entry->last_use;\n            oldest_idx = i;\n            found = true;\n        }\n    }\n    \n    int fd = open(path, flags);\n    if (fd < 0) return -1;\n    \n    pool->opens++;\n    struct fd_entry *target = NULL;\n    if (pool->count < MAX_POOL_SIZE) {\n        for (u32 i = 0; i < MAX_POOL_SIZE; ++i) {\n            if (!pool->entries[i].valid) {\n                target = &pool->entries[i];\n                pool->count++;\n                break;\n            }\n        }\n    } else if (found) {\n        target = &pool->entries[oldest_idx];\n        close(target->fd);\n        pool->closes++;\n    } else {\n        close(fd);\n        errno = EAGAIN;\n        return -1;\n    }\n    \n    strncpy(target->path, path, sizeof(target->path)-1);\n    target->path[sizeof(target->path)-1] = '\\0';\n    target->fd = fd;\n    target->ref_count = 1;\n    target->valid = true;\n    target->last_use = get_timestamp();\n    return fd;\n}\n\nvoid fdp_close(struct fd_pool *pool, int fd) {\n    if (!pool) return;\n    for (u32 i = 0; i < MAX_POOL_SIZE; ++i) {\n        struct fd_entry *entry = &pool->entries[i];\n        if (entry->valid && entry->fd == fd) {\n            if (entry->ref_count > 0) {\n                entry->ref_count--;\n            }\n            return;\n        }\n    }\n    close(fd);\n    pool->closes++;\n}\n\nu32 fdp_get_open_count(struct fd_pool *pool) {\n    if (!pool) return 0;\n    u32 count = 0;\n    for (u32 i = 0; i < MAX_POOL_SIZE; ++i) {\n        if (pool->entries[i].valid && pool->entries[i].ref_count > 0) {\n            count++;\n        }\n    }\n    return count;\n}\n\nfloat fdp_hit_rate(struct fd_pool *pool) {\n    if (!pool || pool->opens == 0) return 0.0f;\n    return (float)pool->hits / (float)pool->opens;\n}\n"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0
+  },
+  "error": null,
+  "prompt_length": 2900,
+  "total_tokens": 1834
+}

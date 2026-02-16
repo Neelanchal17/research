@@ -1,0 +1,173 @@
+# Debugging Question 8: Directory Entry Management Issue
+
+## Background
+The ext2 filesystem organizes directory entries as linked lists within directory blocks. Each directory entry contains an inode number, record length, name length, file type, and the entry name. Proper traversal and management of these entries is critical for file lookup and directory operations.
+
+## Linux Source Files to Reference
+- `fs/ext2/inode.c` - ext2_get_inode(), inode lookup
+- `fs/ext2/ialloc.c` - ext2_new_inode(), inode allocation
+- `include/linux/ext2_fs.h` - struct ext2_inode, EXT2_INODES_PER_GROUP
+- `fs/ext4/inode.c` - ext4_get_inode_loc()
+
+## Context
+Deleting a large file takes an extremely long time. CPU usage is high and the filesystem appears unresponsive during deletion.
+
+
+## Buggy Code
+
+The following code contains a bug:
+
+```c
+ 1  #include <stdio.h>
+ 2  #include <stdint.h>
+ 3  #include <string.h>
+ 4
+ 5  struct dirent {
+ 6      uint32_t inode;
+ 7      uint16_t rec_len;
+ 8      uint8_t name_len;
+ 9      uint8_t file_type;
+10      char name[256];
+11  };
+12
+13  struct directory {
+14      char *data;
+15      size_t size;
+16  };
+17
+18  uint32_t dir_find_entry(struct directory *dir, const char *name) {
+19      size_t offset = 0;
+20      while (offset < dir->size) {
+21          struct dirent *de = (struct dirent *)(dir->data + offset);
+22          if (de->inode != 0 && de->name_len == strlen(name) &&
+23              strncmp(de->name, name, de->name_len) == 0) {
+24              return de->inode;
+25          }
+26          offset += de->rec_len;
+27          if (de->rec_len == 0) break;
+28      }
+29      return 0;
+30  }
+31
+32  int dir_add_entry(struct directory *dir, const char *name, uint32_t inode, uint8_t file_type) {
+33      size_t offset = 0;
+34      while (offset < dir->size) {
+35          struct dirent *de = (struct dirent *)(dir->data + offset);
+36          if (de->inode == 0 || de->rec_len == 0) {
+37              de->inode = inode;
+38              de->name_len = strlen(name);
+39              de->file_type = file_type;
+40              de->rec_len = sizeof(struct dirent);
+41              strncpy(de->name, name, 255);
+42              return 0;
+43          }
+44          offset += de->rec_len;
+45      }
+46      return -1;
+47  }
+48
+49  int dir_remove_entry(struct directory *dir, const char *name) {
+50      size_t offset = 0;
+51      while (offset < dir->size) {
+52          struct dirent *de = (struct dirent *)(dir->data + offset);
+53          if (de->inode != 0 && de->name_len == strlen(name) &&
+54              strncmp(de->name, name, de->name_len) == 0) {
+55              de->inode = 0;
+56              return 0;
+57          }
+58          offset += de->rec_len;
+59          if (de->rec_len == 0) break;
+60      }
+61      return -1;
+62  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Lock held too long at line 18
+B) Linear search through all entries at lines 18-29 - O(n) lookup instead of using indexed structure
+C) Buffer cache thrashing at line 21
+D) Block bitmap not cached at line 26
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+## Required API
+
+The following types and structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined types and structs (DO NOT REDEFINE):**
+
+```c
+/* Standard includes already provided */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+/* Kernel-style type aliases */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+/* Structs */
+struct dirent {
+    uint32_t inode;
+    uint16_t rec_len;
+    uint8_t name_len;
+    uint8_t file_type;
+    char name[256];
+};
+
+struct directory {
+    char *data;
+    size_t size;
+};
+
+/**
+ * Remove a directory entry by name, marking it as deleted.
+ * @param dir Pointer to the directory structure. Must not be NULL.
+ * @param name Name of the entry to remove. Must not be NULL.
+ * @return 0 on success, -1 if entry not found.
+ */
+int dir_remove_entry(struct directory *dir, const char *name);
+
+/**
+ * Find a directory entry by name and return its inode number.
+ * @param dir Pointer to the directory structure. Must not be NULL.
+ * @param name Name of the entry to find. Must not be NULL.
+ * @return Inode number of the found entry, 0 if entry not found.
+ */
+uint32_t dir_find_entry(struct directory *dir, const char *name);
+
+/**
+ * Add a new entry to the directory.
+ * @param dir Pointer to the directory structure. Must not be NULL.
+ * @param name Name of the new entry. Must not be NULL.
+ * @param inode Inode number for the new entry.
+ * @param file_type Type of the file (directory, regular file, etc.).
+ * @return 0 on success, -1 if no space available in directory.
+ */
+int dir_add_entry(struct directory *dir, const char *name, uint32_t inode, uint8_t file_type);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

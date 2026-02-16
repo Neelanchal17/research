@@ -1,0 +1,23 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-12T14:03:13.161805",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "io_devices/performance_optimizations/question_11",
+  "input_tokens": 936,
+  "output_tokens": 1286,
+  "llm_response": {
+    "code": "#include <stdlib.h>\n#include <string.h>\n#include <stdint.h>\n#include <limits.h>\n\n#define CLAMP(val, lo, hi) ((val) < (lo) ? (lo) : ((val) > (hi) ? (hi) : (val)))\n\n/* Initialize tuner with min/max queue depth and target latency */\nvoid tuner_init(struct qd_tuner *t, int min_qd, int max_qd, int target_latency_us) {\n    if (!t) return;\n    if (min_qd < 1) min_qd = 1;\n    if (max_qd < min_qd) max_qd = min_qd;\n    t->min_qd = min_qd;\n    t->max_qd = max_qd;\n    t->target_latency_us = target_latency_us;\n    t->current_qd = min_qd;\n    t->recommended_qd = min_qd;\n    t->sample_count = 0;\n    t->sample_index = 0;\n    t->total_latency_us = 0;\n    t->completion_count = 0;\n    memset(t->latency_samples, 0, sizeof(t->latency_samples));\n}\n\n/* Record a completion with its latency */\nvoid tuner_record_completion(struct qd_tuner *t, int latency_us) {\n    if (!t) return;\n    if (latency_us < 0) latency_us = 0;\n    // Store latency in circular buffer\n    if (t->sample_count < MAX_LATENCY_SAMPLES) {\n        t->latency_samples[t->sample_index] = latency_us;\n        t->sample_count++;\n    } else {\n        // replace oldest sample\n        t->latency_samples[t->sample_index] = latency_us;\n    }\n    t->sample_index = (t->sample_index + 1) % MAX_LATENCY_SAMPLES;\n\n    t->total_latency_us += (uint64_t)latency_us;\n    t->completion_count++;\n}\n\n/* Helper: quickselect to find kth order statistic */\nstatic int partition(int *arr, int left, int right, int pivot_index) {\n    int pivot = arr[pivot_index];\n    int tmp = arr[pivot_index];\n    arr[pivot_index] = arr[right];\n    arr[right] = tmp; // move pivot to end\n    int store_index = left;\n    for (int i = left; i < right; i++) {\n        if (arr[i] < pivot) {\n            tmp = arr[store_index];\n            arr[store_index] = arr[i];\n            arr[i] = tmp;\n            store_index++;\n        }\n    }\n    tmp = arr[right];\n    arr[right] = arr[store_index];\n    arr[store_index] = tmp; // move pivot to its final place\n    return store_index;\n}\n\nstatic int select_kth(int *arr, int left, int right, int k) {\n    if (left == right) return arr[left];\n    int pivot_index = left + (right - left) / 2;\n    pivot_index = partition(arr, left, right, pivot_index);\n    if (k == pivot_index) return arr[k];\n    else if (k < pivot_index) return select_kth(arr, left, pivot_index - 1, k);\n    else return select_kth(arr, pivot_index + 1, right, k);\n}\n\n/* Get P99 latency from samples */\nint tuner_get_p99_latency(struct qd_tuner *t) {\n    if (!t || t->sample_count == 0) return 0;\n    // copy samples to temporary array for selection\n    int *tmp = (int *)malloc(t->sample_count * sizeof(int));\n    if (!tmp) return 0;\n    memcpy(tmp, t->latency_samples, t->sample_count * sizeof(int));\n    // 99th percentile index (ceil(0.99 * n) - 1)\n    int idx = (int)((0.99 * t->sample_count));\n    if (idx >= t->sample_count) idx = t->sample_count - 1;\n    int p99 = select_kth(tmp, 0, t->sample_count - 1, idx);\n    free(tmp);\n    return p99;\n}\n\n/* Get current average latency */\nstatic double tuner_get_avg_latency(struct qd_tuner *t) {\n    if (!t || t->completion_count == 0) return 0.0;\n    return (double)t->total_latency_us / (double)t->completion_count;\n}\n\n/* Get recommended queue depth based on observed latency */\nint tuner_get_recommended_qd(struct qd_tuner *t) {\n    if (!t) return 0;\n    double avg = tuner_get_avg_latency(t);\n    int p99 = tuner_get_p99_latency(t);\n    int new_qd = t->current_qd;\n    if (p99 > t->target_latency_us) {\n        // latency too high, reduce depth\n        new_qd = t->current_qd - 1;\n    } else if (avg < t->target_latency_us / 2 && t->current_qd < t->max_qd) {\n        // plenty of headroom, increase depth\n        new_qd = t->current_qd + 1;\n    }\n    // clamp to allowed range\n    new_qd = CLAMP(new_qd, t->min_qd, t->max_qd);\n    t->recommended_qd = new_qd;\n    return new_qd;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1 (increase QD from underutilized, rec=2): PASS\nTest 2 (decrease QD from overloaded, rec=1): PASS\nTest 3 (stability, delta=0): PASS\nTest 4 (P99 tracking 500 us): PASS\nTest 5 (bounds respected, rec=4): PASS\nScore: 5/5\n"
+  },
+  "error": null,
+  "prompt_length": 3270,
+  "total_tokens": 2222
+}

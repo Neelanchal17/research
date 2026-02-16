@@ -1,0 +1,36 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-16T04:19:55.019562",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "data_integrity/performance_optimizations/question_03",
+  "input_tokens": 944,
+  "output_tokens": 6276,
+  "total_tokens": 7220,
+  "prompt_length": 3644,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdbool.h>\n#include <stdlib.h>\n#include <string.h>\n\ntypedef uint64_t sector_t;\ntypedef uint32_t u32;\ntypedef unsigned long jiffies_t;\n\ntypedef struct checksum_cache_entry {\n    struct checksum_cache_entry *next;\n    sector_t sector;\n    u32 checksum;\n    jiffies_t verified_jiffies;\n} checksum_cache_entry_t;\n\ntypedef struct checksum_cache {\n    checksum_cache_entry_t **table;\n    size_t table_size;\n    size_t max_entries;\n    jiffies_t ttl_jiffies;\n    size_t entries_count;\n} checksum_cache_t;\n\nstatic size_t hash_sector(sector_t sector, size_t table_size) {\n    return sector % table_size;\n}\n\nstatic checksum_cache_entry_t *cache_entry_alloc(sector_t sector, u32 checksum, jiffies_t jiffies) {\n    checksum_cache_entry_t *entry = malloc(sizeof(checksum_cache_entry_t));\n    if (!entry) return NULL;\n    entry->sector = sector;\n    entry->checksum = checksum;\n    entry->verified_jiffies = jiffies;\n    entry->next = NULL;\n    return entry;\n}\n\nstatic void cache_entry_free(checksum_cache_entry_t *entry) {\n    free(entry);\n}\n\nchecksum_cache_t *cache_create(size_t max_entries, jiffies_t ttl_jiffies) {\n    checksum_cache_t *cache = malloc(sizeof(checksum_cache_t));\n    if (!cache) return NULL;\n    \n    cache->table_size = 16384;\n    cache->table = calloc(cache->table_size, sizeof(checksum_cache_entry_t *));\n    if (!cache->table) {\n        free(cache);\n        return NULL;\n    }\n    \n    cache->max_entries = max_entries;\n    cache->ttl_jiffies = ttl_jiffies;\n    cache->entries_count = 0;\n    return cache;\n}\n\nvoid cache_destroy(checksum_cache_t *cache) {\n    if (!cache) return;\n    \n    for (size_t i = 0; i < cache->table_size; i++) {\n        checksum_cache_entry_t *entry = cache->table[i];\n        while (entry) {\n            checksum_cache_entry_t *next = entry->next;\n            cache_entry_free(entry);\n            entry = next;\n        }\n    }\n    free(cache->table);\n    free(cache);\n}\n\nstatic void cache_remove_entry(checksum_cache_t *cache, size_t bucket, checksum_cache_entry_t *prev, checksum_cache_entry_t *entry) {\n    if (prev) {\n        prev->next = entry->next;\n    } else {\n        cache->table[bucket] = entry->next;\n    }\n    cache_entry_free(entry);\n    cache->entries_count--;\n}\n\nbool cache_insert(checksum_cache_t *cache, sector_t sector, u32 checksum, jiffies_t jiffies) {\n    size_t bucket = hash_sector(sector, cache->table_size);\n    checksum_cache_entry_t *entry = cache->table[bucket];\n    checksum_cache_entry_t *prev = NULL;\n    \n    while (entry) {\n        if (entry->sector == sector) {\n            entry->checksum = checksum;\n            entry->verified_jiffies = jiffies;\n            return true;\n        }\n        prev = entry;\n        entry = entry->next;\n    }\n    \n    if (cache->entries_count >= cache->max_entries) {\n        return false;\n    }\n    \n    checksum_cache_entry_t *new_entry = cache_entry_alloc(sector, checksum, jiffies);\n    if (!new_entry) return false;\n    \n    new_entry->next = cache->table[bucket];\n    cache->table[bucket] = new_entry;\n    cache->entries_count++;\n    return true;\n}\n\nbool cache_lookup(checksum_cache_t *cache, sector_t sector, u32 *checksum, jiffies_t jiffies) {\n    size_t bucket = hash_sector(sector, cache->table_size);\n    checksum_cache_entry_t *entry = cache->table[bucket];\n    checksum_cache_entry_t *prev = NULL;\n    \n    while (entry) {\n        if (entry->sector == sector) {\n            if (jiffies - entry->verified_jiffies > cache->ttl_jiffies) {\n                cache_remove_entry(cache, bucket, prev, entry);\n                return false;\n            }\n            *checksum = entry->checksum;\n            return true;\n        }\n        prev = entry;\n        entry = entry->next;\n    }\n    \n    return false;\n}\n\nvoid cache_invalidate(checksum_cache_t *cache, sector_t sector) {\n    size_t bucket = hash_sector(sector, cache->table_size);\n    checksum_cache_entry_t *entry = cache->table[bucket];\n    checksum_cache_entry_t *prev = NULL;\n    \n    while (entry) {\n        if (entry->sector == sector) {\n            cache_remove_entry(cache, bucket, prev, entry);\n            return;\n        }\n        prev = entry;\n        entry = entry->next;\n    }\n}\n\nvoid cache_invalidate_range(checksum_cache_t *cache, sector_t start, sector_t count) {\n    for (sector_t i = 0; i < count; i++) {\n        cache_invalidate(cache, start + i);\n    }\n}"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "cache_design_covered": true,
+    "invalidation_covered": true,
+    "performance_covered": false,
+    "cache_keywords_found": [
+      "cache",
+      "ttl",
+      "max_entries",
+      "lookup",
+      "hash"
+    ],
+    "invalidation_keywords_found": [
+      "invalidat",
+      "remove"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

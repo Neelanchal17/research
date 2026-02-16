@@ -1,0 +1,103 @@
+# Performance Optimization Question 8: Inode Preallocation
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** Fast File System, Inode, Preallocation
+**Language:** C
+
+**Performance Metric:** Disk reads for inode allocation
+**Measurement Method:** Track bitmap reads per inode allocation
+**Baseline:** 1 read per allocation (scan bitmap each time)
+**Target:** <0.2 reads per allocation with preallocation
+
+**Potential Optimization Methods:**
+- Preallocate batch of inodes
+- Cache inode bitmap in memory
+- Track next-free hint per CG
+
+**Required Implementation:**
+```c
+#define INODES_PER_CG 256
+#define PREALLOC_BATCH 16
+
+struct inode_allocator {
+    int preallocated[PREALLOC_BATCH];
+    int prealloc_count;
+    int disk_reads;
+    int total_allocs;
+};
+
+void ia_init(struct inode_allocator *ia);
+int ia_alloc_inode(struct inode_allocator *ia, uint8_t *bitmap);
+void ia_free_inode(struct inode_allocator *ia, int inum, uint8_t *bitmap);
+double ia_reads_per_alloc(struct inode_allocator *ia);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define INODES_PER_CG 256
+#define PREALLOC_BATCH 16
+
+struct inode_allocator {
+    int preallocated[PREALLOC_BATCH];
+    int prealloc_count;
+    int disk_reads;
+    int total_allocs;
+};
+
+static uint8_t inode_bitmap[INODES_PER_CG / 8];
+
+__STUDENT_CODE__
+
+int main() {
+    struct inode_allocator ia;
+    int passed = 0;
+
+    memset(inode_bitmap, 0, sizeof(inode_bitmap));
+    ia_init(&ia);
+
+    /* Test 1: Batch allocation reduces reads */
+    for (int i = 0; i < 32; i++) {
+        ia_alloc_inode(&ia, inode_bitmap);
+    }
+    double reads = ia_reads_per_alloc(&ia);
+    if (reads < 0.3) {
+        printf("Test 1 (reads/alloc %.2f): PASS\n", reads);
+        passed++;
+    } else {
+        printf("Test 1 (reads/alloc %.2f): FAIL\n", reads);
+    }
+
+    /* Test 2: Preallocation pool used */
+    if (ia.disk_reads <= 4) {  /* Should batch reads */
+        printf("Test 2 (disk reads %d): PASS\n", ia.disk_reads);
+        passed++;
+    } else {
+        printf("Test 2 (disk reads %d): FAIL\n", ia.disk_reads);
+    }
+
+    /* Test 3: All inodes valid */
+    int valid = 1;
+    for (int i = 0; i < 32; i++) {
+        int byte = i / 8;
+        int bit = i % 8;
+        if (!(inode_bitmap[byte] & (1 << bit))) valid = 0;
+    }
+    if (valid) {
+        printf("Test 3 (validity): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (validity): FAIL\n");
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed >= 2 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test: 33%
+- Pass threshold: 2/3 tests

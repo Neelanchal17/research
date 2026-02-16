@@ -1,0 +1,28 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T15:40:40.619886",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "io_devices/performance_optimizations/question_12",
+  "input_tokens": 1304,
+  "output_tokens": 1750,
+  "total_tokens": 3054,
+  "prompt_length": 5355,
+  "llm_response": {
+    "code": "#include <stdatomic.h>\n#include <stdint.h>\n#include <stddef.h>\n\n/* Initialize the lock\u2011free queue */\nvoid lfq_init(struct lockfree_queue *q, int n, struct completion_entry *buffer)\n{\n    q->size = n;\n    q->mask = n - 1;\n    q->buffer = buffer;\n    atomic_init(&q->head, 0);\n    atomic_init(&q->tail, 0);\n    atomic_init(&q->contention_count, 0);\n    atomic_init(&q->push_count, 0);\n    atomic_init(&q->pop_count, 0);\n}\n\n/* Push an entry \u2013 multi\u2011producer lock\u2011free */\nint lfq_push(struct lockfree_queue *q, struct completion_entry *entry)\n{\n    int cur_head;\n    int cur_tail;\n    int new_head;\n    while (1) {\n        cur_head = atomic_load_explicit(&q->head, memory_order_relaxed);\n        cur_tail = atomic_load_explicit(&q->tail, memory_order_acquire);\n        if ((cur_head - cur_tail) == q->size) {\n            /* queue full */\n            return 0;\n        }\n        new_head = cur_head + 1;\n        if (atomic_compare_exchange_weak_explicit(&q->head,\n                                                   &cur_head,\n                                                   new_head,\n                                                   memory_order_acquire,\n                                                   memory_order_relaxed)) {\n            /* successfully reserved a slot */\n            q->buffer[cur_head & q->mask] = *entry;\n            atomic_fetch_add_explicit(&q->push_count, 1, memory_order_relaxed);\n            return 1;\n        }\n        /* CAS failed \u2013 count contention and retry */\n        atomic_fetch_add_explicit(&q->contention_count, 1, memory_order_relaxed);\n    }\n}\n\n/* Pop a single entry \u2013 single consumer */\nint lfq_pop(struct lockfree_queue *q, struct completion_entry *e)\n{\n    int cur_tail = atomic_load_explicit(&q->tail, memory_order_relaxed);\n    int cur_head = atomic_load_explicit(&q->head, memory_order_acquire);\n    if (cur_tail == cur_head) {\n        /* empty */\n        return 0;\n    }\n    *e = q->buffer[cur_tail & q->mask];\n    atomic_fetch_add_explicit(&q->tail, 1, memory_order_release);\n    atomic_fetch_add_explicit(&q->pop_count, 1, memory_order_relaxed);\n    return 1;\n}\n\n/* Batch pop \u2013 discards entries, returns count up to n2 */\nint lfq_batch_pop(struct lockfree_queue *q, int batch, int n2)\n{\n    (void)batch; /* unused \u2013 function signature required by harness */\n    int popped = 0;\n    while (popped < n2) {\n        int cur_tail = atomic_load_explicit(&q->tail, memory_order_relaxed);\n        int cur_head = atomic_load_explicit(&q->head, memory_order_acquire);\n        if (cur_tail == cur_head)\n            break; /* empty */\n        /* advance tail */\n        atomic_fetch_add_explicit(&q->tail, 1, memory_order_release);\n        atomic_fetch_add_explicit(&q->pop_count, 1, memory_order_relaxed);\n        popped++;\n    }\n    return popped;\n}\n\n/* Check if queue is empty */\nint lfq_is_empty(struct lockfree_queue *q)\n{\n    int cur_head = atomic_load_explicit(&q->head, memory_order_acquire);\n    int cur_tail = atomic_load_explicit(&q->tail, memory_order_acquire);\n    return (cur_head == cur_tail);\n}\n\n/* Get contention count */\nint lfq_get_contention_count(struct lockfree_queue *q)\n{\n    return (int)atomic_load_explicit(&q->contention_count, memory_order_relaxed);\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "student_time": 0.04912,
+    "reference_time": 0.062439,
+    "time_ratio": 0.7866878072999247,
+    "compiled": true,
+    "output": "Test 1 (FIFO order): PASS\nTest 2 (full queue, pushed=16, popped=16): PASS\nTest 3 (batch pop 30): PASS\nTest 4 (is_empty): PASS\nTest 5 (contention tracking, count=0): PASS\nScore: 5/5\nPERF_TIME: 0.049120\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

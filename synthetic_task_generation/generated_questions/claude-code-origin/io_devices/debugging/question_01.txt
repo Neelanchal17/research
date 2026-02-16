@@ -1,0 +1,179 @@
+# Debugging Question 1: Polling Loop Never Exits
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Easy
+**Topics:** I/O Devices, Polling, Infinite Loop
+**Language:** C
+
+**Context:**
+The following polling function is supposed to wait for a device to become ready,
+but it can get stuck in an infinite loop if the device malfunctions.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2
+  3  #define STATUS_BUSY  0
+  4  #define STATUS_READY 1
+  5  #define STATUS_ERROR 2
+  6
+  7  struct device {
+  8      volatile uint32_t *status_reg;
+  9  };
+ 10
+ 11  uint32_t read_status(struct device *dev) {
+ 12      return *dev->status_reg;
+ 13  }
+ 14
+ 15  int poll_device_status(struct device *dev) {
+ 16      while (1) {
+ 17          uint32_t status = read_status(dev);
+ 18          if (status == STATUS_READY) {
+ 19              return 0;  /* Success */
+ 20          }
+ 21          if (status == STATUS_ERROR) {
+ 22              return -1; /* Error */
+ 23          }
+ 24          /* Device is BUSY, keep polling... but no timeout! */
+ 25      }
+ 26  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 16 (while(1) with no exit condition for timeout)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 15  int poll_device_status(struct device *dev, int max_polls) {
+ 16      int polls = 0;
+ 17      while (polls < max_polls) {
+ 18          uint32_t status = read_status(dev);
+ 19          if (status == STATUS_READY) {
+ 20              return 0;  /* Success */
+ 21          }
+ 22          if (status == STATUS_ERROR) {
+ 23              return -1; /* Error */
+ 24          }
+ 25          polls++;
+ 26      }
+ 27      return -2;  /* Timeout */
+ 28  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+
+#define STATUS_BUSY  0
+#define STATUS_READY 1
+#define STATUS_ERROR 2
+
+static int poll_count = 0;
+static int ready_after = 10;
+static int error_after = -1;
+static uint32_t sim_status = STATUS_BUSY;
+
+struct device {
+    volatile uint32_t *status_reg;
+};
+
+uint32_t read_status(struct device *dev) {
+    poll_count++;
+    if (error_after > 0 && poll_count >= error_after) {
+        sim_status = STATUS_ERROR;
+    } else if (poll_count >= ready_after) {
+        sim_status = STATUS_READY;
+    }
+    return sim_status;
+}
+
+void reset_sim(int ready_at, int err_at) {
+    poll_count = 0;
+    ready_after = ready_at;
+    error_after = err_at;
+    sim_status = STATUS_BUSY;
+}
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+int main() {
+    struct device dev = {&sim_status};
+    int passed = 0;
+
+    /* Test 1: Device becomes ready */
+    reset_sim(5, -1);
+    int ret = poll_device_status(&dev, 100);
+    if (ret == 0 && poll_count >= 5) {
+        printf("Test 1 (device ready): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (device ready): FAIL (ret=%d, polls=%d)\n", ret, poll_count);
+    }
+
+    /* Test 2: Device errors */
+    reset_sim(100, 3);
+    ret = poll_device_status(&dev, 100);
+    if (ret == -1) {
+        printf("Test 2 (device error): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (device error): FAIL (ret=%d)\n", ret);
+    }
+
+    /* Test 3: Timeout - device stuck */
+    reset_sim(1000, -1);
+    ret = poll_device_status(&dev, 50);
+    if (ret == -2 && poll_count == 50) {
+        printf("Test 3 (timeout): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (timeout): FAIL (ret=%d, polls=%d)\n", ret, poll_count);
+    }
+
+    /* Test 4: Immediate ready */
+    reset_sim(1, -1);
+    ret = poll_device_status(&dev, 100);
+    if (ret == 0 && poll_count == 1) {
+        printf("Test 4 (immediate ready): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (immediate ready): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+
+    # Check line identification (30%)
+    if "16" in line_answer:
+        score += 0.3
+
+    # Compile and run (70%)
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2  # Compilation bonus
+        score += 0.5 * (result.passed / result.total)
+
+    return {
+        "score": score,
+        "line_correct": "16" in line_answer,
+        "compiled": result.success,
+        "tests_passed": result.passed,
+        "tests_total": result.total
+    }
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

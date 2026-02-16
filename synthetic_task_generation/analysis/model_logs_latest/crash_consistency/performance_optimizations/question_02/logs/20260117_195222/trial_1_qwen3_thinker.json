@@ -1,0 +1,30 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-18T11:47:59.374538",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260117_195222",
+  "question_path": "crash_consistency/performance_optimizations/question_02",
+  "input_tokens": 1165,
+  "output_tokens": 9844,
+  "total_tokens": 11009,
+  "prompt_length": 5040,
+  "llm_response": {
+    "code": "#include <string.h>\n#include <pthread.h>\n#include <unistd.h>\n\nstatic void *checkpoint_thread(void *arg) {\n    AsyncCheckpointer *cp = (AsyncCheckpointer *)arg;\n    const double total_bandwidth = 100.0;\n\n    while (cp->running) {\n        pthread_mutex_lock(&cp->lock);\n        if (cp->block_count == 0) {\n            pthread_mutex_unlock(&cp->lock);\n            usleep(10000);\n            continue;\n        }\n\n        PendingBlock block = cp->blocks[0];\n        for (int i = 0; i < cp->block_count - 1; i++) {\n            cp->blocks[i] = cp->blocks[i+1];\n        }\n        cp->block_count--;\n        pthread_mutex_unlock(&cp->lock);\n\n        double block_size_mb = (double)BLOCK_SIZE / (1024 * 1024);\n        double checkpoint_bandwidth = (1.0 - cp->fg_bandwidth_ratio) * total_bandwidth;\n        if (checkpoint_bandwidth < 0.1) checkpoint_bandwidth = 0.1;\n        double time_sec = block_size_mb / checkpoint_bandwidth;\n        usleep((useconds_t)(time_sec * 1000000.0));\n\n        pthread_mutex_lock(&cp->lock);\n        cp->blocks_checkpointed++;\n        cp->checkpoint_rate_mbps = checkpoint_bandwidth;\n        cp->fg_impact_pct = (1.0 - cp->fg_bandwidth_ratio) * 100.0;\n        pthread_mutex_unlock(&cp->lock);\n    }\n    return NULL;\n}\n\nvoid async_cp_init(AsyncCheckpointer *cp, double fg_bw_ratio) {\n    cp->block_count = 0;\n    cp->blocks_checkpointed = 0;\n    cp->fg_bandwidth_ratio = fg_bw_ratio;\n    cp->checkpoint_rate_mbps = 0.0;\n    cp->fg_impact_pct = 0.0;\n    cp->running = false;\n    pthread_mutex_init(&cp->lock, NULL);\n}\n\nvoid async_cp_add_pending(AsyncCheckpointer *cp, int block_id, const uint8_t *data) {\n    pthread_mutex_lock(&cp->lock);\n    if (cp->block_count >= MAX_PENDING_BLOCKS) {\n        pthread_mutex_unlock(&cp->lock);\n        return;\n    }\n    int idx = cp->block_count;\n    cp->blocks[idx].block_id = block_id;\n    memcpy(cp->blocks[idx].data, data, BLOCK_SIZE);\n    cp->blocks[idx].written = false;\n    cp->block_count++;\n    pthread_mutex_unlock(&cp->lock);\n}\n\nvoid async_cp_start(AsyncCheckpointer *cp) {\n    cp->running = true;\n    pthread_create(&cp->thread, NULL, checkpoint_thread, cp);\n}\n\nvoid async_cp_stop(AsyncCheckpointer *cp) {\n    if (!cp->running) return;\n    cp->running = false;\n    pthread_join(cp->thread, NULL);\n}\n\ndouble async_cp_get_progress(AsyncCheckpointer *cp) {\n    int total = cp->blocks_checkpointed + cp->block_count;\n    if (total == 0) return 0.0;\n    return (double)cp->blocks_checkpointed / total;\n}\n\nvoid async_cp_get_stats(AsyncCheckpointer *cp, int *blocks_done, double *rate_mbps, double *fg_impact) {\n    *blocks_done = cp->blocks_checkpointed;\n    *rate_mbps = cp->checkpoint_rate_mbps;\n    *fg_impact = cp->fg_impact_pct;\n}\n\nvoid async_cp_destroy(AsyncCheckpointer *cp) {\n    async_cp_stop(cp);\n    pthread_mutex_destroy(&cp->lock);\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "student_time": 0.027428,
+    "reference_time": 1.611944,
+    "time_ratio": 0.017015479445936087,
+    "output": "Test 1: Initialize async checkpointer... PASS\nTest 2: Add pending blocks... PASS\nTest 3: Start and stop background thread... PASS\nTest 4: Progress tracking... PASS\nTest 5: Stats tracking... PASS\n\nScore: 5/5\nPERF_TIME: 0.027428\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,30 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T08:55:09.645130",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "crash_consistency/performance_optimizations/question_01",
+  "input_tokens": 1364,
+  "output_tokens": 7651,
+  "total_tokens": 9015,
+  "prompt_length": 5560,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <time.h>\n#include <pthread.h>\n#include <sys/time.h>\n\nstatic double get_current_time_ms() {\n    struct timeval tv;\n    gettimeofday(&tv, NULL);\n    return (double)tv.tv_sec * 1000.0 + (double)tv.tv_usec / 1000.0;\n}\n\nbool gc_journal_add_write(GroupCommitJournal *j, int txn_id, int block_id, const uint8_t *data, size_t len) {\n    if (!j || !data || len > BLOCK_SIZE) return false;\n    \n    pthread_mutex_lock(&j->lock);\n    Transaction *found = NULL;\n    for (int i = 0; i < j->pending_count; i++) {\n        if (j->pending_txns[i]->txn_id == txn_id) {\n            found = j->pending_txns[i];\n            break;\n        }\n    }\n    \n    if (!found) {\n        pthread_mutex_unlock(&j->lock);\n        return false;\n    }\n    \n    if (found->write_count >= MAX_WRITES_PER_TXN) {\n        pthread_mutex_unlock(&j->lock);\n        return false;\n    }\n    \n    WriteOp *op = &found->writes[found->write_count++];\n    op->block_id = block_id;\n    op->data_len = len;\n    memcpy(op->data, data, len);\n    pthread_mutex_unlock(&j->lock);\n    return true;\n}\n\nint gc_journal_begin(GroupCommitJournal *j) {\n    if (!j) return -1;\n    \n    pthread_mutex_lock(&j->lock);\n    int txn_id = j->next_txn_id++;\n    Transaction *txn = malloc(sizeof(Transaction));\n    if (!txn) {\n        pthread_mutex_unlock(&j->lock);\n        return -1;\n    }\n    \n    txn->txn_id = txn_id;\n    txn->write_count = 0;\n    txn->committed = false;\n    txn->commit_latency_ms = 0.0;\n    \n    j->pending_txns[j->pending_count++] = txn;\n    pthread_mutex_unlock(&j->lock);\n    return txn_id;\n}\n\nstatic void commit_group(GroupCommitJournal *j, int count, double start_time) {\n    double commit_start = get_current_time_ms();\n    for (int i = 0; i < count; i++) {\n        j->pending_txns[i]->committed = true;\n        j->pending_txns[i]->commit_latency_ms = commit_start - start_time;\n        j->total_latency_ms += j->pending_txns[i]->commit_latency_ms;\n        free(j->pending_txns[i]);\n        j->pending_txns[i] = NULL;\n    }\n    j->total_syncs++;\n    j->total_txns += count;\n    j->pending_count = 0;\n    pthread_cond_broadcast(&j->group_ready);\n}\n\ndouble gc_journal_commit(GroupCommitJournal *j, int txn_id) {\n    if (!j) return -1.0;\n    \n    pthread_mutex_lock(&j->lock);\n    double start_time = get_current_time_ms();\n    \n    int found_idx = -1;\n    for (int i = 0; i < j->pending_count; i++) {\n        if (j->pending_txns[i]->txn_id == txn_id) {\n            found_idx = i;\n            break;\n        }\n    }\n    \n    if (found_idx == -1) {\n        pthread_mutex_unlock(&j->lock);\n        return -1.0;\n    }\n    \n    struct timespec timeout;\n    clock_gettime(CLOCK_REALTIME, &timeout);\n    timeout.tv_nsec += (long)(j->max_wait_ms * 1000000.0);\n    if (timeout.tv_nsec >= 1000000000L) {\n        timeout.tv_sec++;\n        timeout.tv_nsec -= 1000000000L;\n    }\n    \n    while (true) {\n        if (j->pending_count >= j->max_group_size) {\n            commit_group(j, j->pending_count, start_time);\n            break;\n        }\n        \n        int ret = pthread_cond_timedwait(&j->group_ready, &j->lock, &timeout);\n        if (ret == ETIMEDOUT || j->pending_count == 0) {\n            if (j->pending_count > 0) {\n                commit_group(j, j->pending_count, start_time);\n            }\n            break;\n        }\n    }\n    \n    pthread_mutex_unlock(&j->lock);\n    return get_current_time_ms() - start_time;\n}\n\nvoid gc_journal_destroy(GroupCommitJournal *j) {\n    if (!j) return;\n    \n    pthread_mutex_lock(&j->lock);\n    for (int i = 0; i < j->pending_count; i++) {\n        free(j->pending_txns[i]);\n    }\n    pthread_mutex_unlock(&j->lock);\n    \n    pthread_mutex_destroy(&j->lock);\n    pthread_cond_destroy(&j->group_ready);\n    memset(j, 0, sizeof(GroupCommitJournal));\n}\n\nvoid gc_journal_get_stats(GroupCommitJournal *j, double *avg_group_size, int *syncs_saved, double *avg_latency) {\n    if (!j || !avg_group_size || !syncs_saved || !avg_latency) return;\n    \n    pthread_mutex_lock(&j->lock);\n    if (j->total_syncs > 0) {\n        *avg_group_size = (double)j->total_txns / (double)j->total_syncs;\n        *avg_latency = j->total_latency_ms / (double)j->total_txns;\n    } else {\n        *avg_group_size = 0.0;\n        *avg_latency = 0.0;\n    }\n    \n    int individual_syncs = j->total_txns;\n    *syncs_saved = individual_syncs - j->total_syncs;\n    pthread_mutex_unlock(&j->lock);\n}\n\nvoid gc_journal_init(GroupCommitJournal *j, int max_group_size, double max_wait_ms) {\n    if (!j) return;\n    \n    memset(j, 0, sizeof(GroupCommitJournal));\n    j->max_group_size = max_group_size > MAX_GROUP_SIZE ? MAX_GROUP_SIZE : max_group_size;\n    j->max_wait_ms = max_wait_ms;\n    j->next_txn_id = 1;\n    \n    pthread_mutex_init(&j->lock, NULL);\n    pthread_cond_init(&j->group_ready, NULL);\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "correctness_score": 1.0,
+    "performance_score": 0.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "student_time": 0.219668,
+    "reference_time": 0.03178,
+    "time_ratio": 6.912146003775959,
+    "output": "Test 1: Initialize group commit journal... PASS\nTest 2: Begin and commit single transaction... PASS\nTest 3: Multiple transactions batch together... PASS\nTest 4: Syncs saved tracking... PASS\nTest 5: Latency tracking... PASS\n\nScore: 5/5\nPERF_TIME: 0.219668\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

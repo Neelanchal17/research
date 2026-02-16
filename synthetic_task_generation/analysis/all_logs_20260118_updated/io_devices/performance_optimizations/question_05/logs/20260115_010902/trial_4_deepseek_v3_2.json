@@ -1,0 +1,25 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-15T13:17:19.123759",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "io_devices/performance_optimizations/question_05",
+  "input_tokens": 933,
+  "output_tokens": 7637,
+  "total_tokens": 8570,
+  "prompt_length": 3867,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdbool.h>\n#include <stdio.h>\n\nvoid hybrid_init(struct hybrid_strategy *s, int n, int n2) {\n    s->poll_threshold_us = n;\n    s->switch_threshold = n2;\n    s->total_completions = 0;\n    s->poll_completions = 0;\n    s->fast_completions = 0;\n    s->total_latency_us = 0;\n    s->total_poll_time_us = 0;\n    s->total_wait_time_us = 0;\n    s->prefer_polling = false;\n}\n\nvoid hybrid_start_io(struct hybrid_strategy *s) {\n    (void)s;\n}\n\nuint64_t hybrid_wait_completion(struct hybrid_strategy *s, struct device *dev) {\n    uint64_t time_waited = 0;\n    bool completed = false;\n    \n    if (s->prefer_polling || dev->completion_time_us <= s->poll_threshold_us) {\n        uint64_t poll_start = 0;\n        while (time_waited < (uint64_t)dev->completion_time_us) {\n            if (*(dev->status_reg) != 0) {\n                completed = true;\n                s->poll_completions++;\n                if (time_waited < (uint64_t)s->poll_threshold_us) {\n                    s->fast_completions++;\n                }\n                break;\n            }\n            time_waited++;\n            if (poll_start == 0) {\n                poll_start = time_waited;\n            }\n        }\n        if (completed) {\n            s->total_poll_time_us += time_waited;\n        } else {\n            s->total_poll_time_us += dev->completion_time_us;\n            time_waited = dev->completion_time_us;\n        }\n    } else {\n        time_waited = dev->completion_time_us;\n        while (time_waited > 0) {\n            if (*(dev->status_reg) != 0) {\n                completed = true;\n                if (time_waited < (uint64_t)s->poll_threshold_us) {\n                    s->fast_completions++;\n                }\n                break;\n            }\n            time_waited--;\n        }\n    }\n    \n    s->total_completions++;\n    s->total_latency_us += time_waited;\n    s->total_wait_time_us += time_waited;\n    \n    if (s->fast_completions > s->switch_threshold) {\n        s->prefer_polling = true;\n    } else if (s->poll_completions > 0 && \n               (s->fast_completions * 100 / s->poll_completions) < 50) {\n        s->prefer_polling = false;\n    }\n    \n    return time_waited;\n}\n\nint hybrid_get_poll_ratio(struct hybrid_strategy *s) {\n    if (s->total_completions == 0) return 0;\n    return (int)((s->poll_completions * 100) / s->total_completions);\n}\n\nint hybrid_get_avg_latency(struct hybrid_strategy *s) {\n    if (s->total_completions == 0) return 0;\n    return (int)(s->total_latency_us / s->total_completions);\n}\n\nint hybrid_get_cpu_efficiency(struct hybrid_strategy *s) {\n    if (s->total_wait_time_us == 0) return 100;\n    uint64_t overhead = s->total_poll_time_us;\n    if (overhead > s->total_wait_time_us) overhead = s->total_wait_time_us;\n    return (int)(100 - (overhead * 100 / s->total_wait_time_us));\n}\n"
+  },
+  "score": 0.6,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6,
+    "passed": 3,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1 (fast device poll ratio 0.00): FAIL (target: >=0.8)\nTest 2 (slow device poll ratio 0.00): PASS\nTest 3 (slow device latency 0.00 us): PASS\nTest 4 (slow device CPU efficiency 100.00): PASS\nTest 5 (mixed device poll ratio 0.00): FAIL (target: 0.3-0.7)\nScore: 3/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

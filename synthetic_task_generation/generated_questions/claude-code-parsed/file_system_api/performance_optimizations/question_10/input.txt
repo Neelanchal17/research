@@ -1,0 +1,139 @@
+# Performance Optimizations Question 10: File Attribute Cache (Linux VFS Compatible)
+
+## Background
+The Linux kernel caches file attributes in the inode cache, reducing disk I/O for repeated stat() calls. The `struct inode` contains cached metadata including size (`i_size`), timestamps (`i_atime`, `i_mtime`, `i_ctime`), and permissions (`i_mode`). Network file systems like NFS use attribute caching with configurable timeouts (`acdirmin`, `acdirmax`) to balance freshness with performance. The kernel's `generic_fillattr()` in `fs/stat.c` populates stat buffers from cached inodes. User-space caching can similarly reduce syscall overhead for frequently-accessed file metadata.
+
+## Linux Source Files Reference
+- `fs/stat.c` - stat implementation (vfs_getattr, generic_fillattr)
+- `fs/inode.c` - Inode cache management (inode_init_always, iget_locked)
+- `include/linux/fs.h` - struct inode fields (i_size, i_mtime, i_ctime)
+- `fs/nfs/inode.c` - NFS attribute caching example
+
+## Task
+Implement a file attribute cache with hit/miss tracking and invalidation support.
+
+## Required Implementation
+
+You must implement the following functions using Linux kernel-compatible types:
+
+```c
+#include <linux/types.h>
+
+#define MAX_STAT_CACHE 128
+
+/* Cached stat entry - similar to cached inode attributes */
+struct stat_entry {
+    char path[256];
+    u64 size;
+    u64 mtime;
+    bool valid;
+    bool negative;          /* True if file known not to exist */
+};
+
+/* Stat cache - similar to inode cache subset */
+struct stat_cache {
+    struct stat_entry entries[MAX_STAT_CACHE];
+    u32 count;
+    u32 hits;
+    u32 misses;
+};
+
+/**
+ * Initializes the stat cache to an empty state.
+ * @param sc Pointer to the stat_cache structure to initialize (must not be NULL)
+ */
+void sc_init(struct stat_cache *sc);
+
+/**
+ * Retrieves file attributes from the cache.
+ * @param sc Pointer to the stat_cache (must not be NULL)
+ * @param path Path to the file (must not be NULL)
+ * @param size Pointer to store the file size (must not be NULL on hit)
+ * @param mtime Pointer to store the modification time (must not be NULL on hit)
+ * @return 0 on cache hit, -1 if negative cached (file does not exist), -1 on cache miss
+ */
+int sc_stat(struct stat_cache *sc, const char *path, u64 *size, u64 *mtime);
+
+/**
+ * Updates or inserts a cache entry with file attributes.
+ * @param sc Pointer to the stat_cache (must not be NULL)
+ * @param path Path to the file (must not be NULL)
+ * @param size File size in bytes
+ * @param mtime File modification time
+ */
+void sc_update(struct stat_cache *sc, const char *path, u64 size, u64 mtime);
+
+/**
+ * Invalidates the cache entry for the specified path.
+ * @param sc Pointer to the stat_cache (must not be NULL)
+ * @param path Path whose cache entry should be invalidated (must not be NULL)
+ */
+void sc_invalidate(struct stat_cache *sc, const char *path);
+
+/**
+ * Calculates the cache hit rate (hits / (hits + misses)).
+ * @param sc Pointer to the stat_cache (must not be NULL)
+ * @return Hit rate as a value between 0.0 and 1.0
+ */
+float sc_hit_rate(struct stat_cache *sc);
+```
+
+
+## Provided Code (do not redefine)
+
+The test harness pre-defines the following types, constants, and structures. Do not redefine them in your solution:
+
+```c
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define MAX_STAT_CACHE 128
+
+struct stat_entry {
+    char path[256];
+    uint64_t size;
+    uint64_t mtime;
+    int valid;
+    int negative;
+};
+
+struct stat_cache {
+    struct stat_entry entries[MAX_STAT_CACHE];
+    int count;
+    int hits;
+    int misses;
+};
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+
+## Performance Requirements
+
+Your implementation will be tested for both correctness and performance:
+- **Correctness tests (4 tests, ~67% of score)**: Cached stat, cache hits tracking, invalidation, hit rate calculation
+- **Performance tests (2 tests, ~33% of score)**:
+  - Cache lookup throughput: 500,000 lookups on a full cache (128 entries)
+  - Cache update/invalidation throughput: 100,000 iterations of bulk updates and invalidations
+
+**Performance Scoring (Relative to Reference Implementation):**
+Performance is measured relative to a reference implementation, not against fixed time thresholds. This ensures consistent scoring across different machines.
+- Your time <= 1.5x reference time: Full credit (100%)
+- Your time <= 2.0x reference time: Good credit (75%)
+- Your time <= 3.0x reference time: Partial credit (50%)
+- Your time > 3.0x reference time: No credit (0%)
+

@@ -1,0 +1,36 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-15T22:28:05.907247",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_215529",
+  "question_path": "data_integrity/performance_optimizations/question_11",
+  "input_tokens": 1022,
+  "output_tokens": 8005,
+  "total_tokens": 9027,
+  "prompt_length": 4216,
+  "llm_response": {
+    "code": "#include <stdatomic.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n\n#ifndef BURST_VERIFY_COUNT\n#define BURST_VERIFY_COUNT 100\n#endif\n\ntypedef uint64_t sector_t;\ntypedef _Atomic(int) atomic_t;\ntypedef struct { int lock; } spinlock_t;\n\ntypedef struct probabilistic_verifier {\n    atomic_t sample_rate;\n    atomic_t consecutive_failures;\n    sector_t *critical_sectors;\n    size_t critical_count;\n    spinlock_t lock;\n} probabilistic_verifier;\n\nstatic inline int atomic_read(const atomic_t *v) {\n    return __atomic_load_n(v, __ATOMIC_SEQ_CST);\n}\n\nstatic inline void atomic_set(atomic_t *v, int i) {\n    __atomic_store_n(v, i, __ATOMIC_SEQ_CST);\n}\n\nstatic inline void atomic_dec(atomic_t *v) {\n    __atomic_sub_fetch(v, 1, __ATOMIC_SEQ_CST);\n}\n\nstatic inline void spin_lock_init(spinlock_t *lock) {\n    lock->lock = 0;\n}\n\nstatic inline void spin_lock(spinlock_t *lock) {\n    while (__atomic_test_and_set(&lock->lock, __ATOMIC_ACQUIRE)) {}\n}\n\nstatic inline void spin_unlock(spinlock_t *lock) {\n    __atomic_clear(&lock->lock, __ATOMIC_RELEASE);\n}\n\nstatic uint32_t simple_random(void) {\n    static uint32_t seed = 123456789;\n    seed = (seed * 1103515245 + 12345) & 0x7fffffff;\n    return seed;\n}\n\nstatic void prob_verifier_init(struct probabilistic_verifier *pv, int sample_rate) {\n    if (sample_rate < 0) sample_rate = 0;\n    if (sample_rate > 100) sample_rate = 100;\n    atomic_set(&pv->sample_rate, sample_rate);\n    atomic_set(&pv->consecutive_failures, 0);\n    pv->critical_sectors = NULL;\n    pv->critical_count = 0;\n    spin_lock_init(&pv->lock);\n}\n\nstatic bool prob_should_verify(struct probabilistic_verifier *pv, sector_t sector) {\n    int failures = atomic_read(&pv->consecutive_failures);\n    if (failures > 0) {\n        atomic_dec(&pv->consecutive_failures);\n        return true;\n    }\n\n    spin_lock(&pv->lock);\n    if (pv->critical_sectors) {\n        for (size_t i = 0; i < pv->critical_count; i++) {\n            if (pv->critical_sectors[i] == sector) {\n                spin_unlock(&pv->lock);\n                return true;\n            }\n        }\n    }\n    spin_unlock(&pv->lock);\n\n    int sample_rate = atomic_read(&pv->sample_rate);\n    if (sample_rate == 0) return false;\n    if (sample_rate >= 100) return true;\n    \n    uint32_t random_value = simple_random() % 100;\n    return random_value < (uint32_t)sample_rate;\n}\n\nstatic void prob_record_failure(struct probabilistic_verifier *pv) {\n    atomic_set(&pv->consecutive_failures, BURST_VERIFY_COUNT);\n}\n\nstatic void prob_set_critical_sectors(struct probabilistic_verifier *pv,\n                                      const sector_t *sectors, size_t count) {\n    spin_lock(&pv->lock);\n    free(pv->critical_sectors);\n    if (sectors && count > 0) {\n        pv->critical_sectors = malloc(count * sizeof(sector_t));\n        if (pv->critical_sectors) {\n            memcpy(pv->critical_sectors, sectors, count * sizeof(sector_t));\n            pv->critical_count = count;\n        } else {\n            pv->critical_count = 0;\n        }\n    } else {\n        pv->critical_sectors = NULL;\n        pv->critical_count = 0;\n    }\n    spin_unlock(&pv->lock);\n}\n\nstatic void prob_verifier_cleanup(struct probabilistic_verifier *pv) {\n    spin_lock(&pv->lock);\n    free(pv->critical_sectors);\n    pv->critical_sectors = NULL;\n    pv->critical_count = 0;\n    spin_unlock(&pv->lock);\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "sampling_covered": true,
+    "adaptive_covered": true,
+    "risk_covered": false,
+    "sampling_keywords_found": [
+      "sample",
+      "probabilistic",
+      "random",
+      "rate"
+    ],
+    "adaptive_keywords_found": [
+      "failure",
+      "consecutive",
+      "critical"
+    ],
+    "risk_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

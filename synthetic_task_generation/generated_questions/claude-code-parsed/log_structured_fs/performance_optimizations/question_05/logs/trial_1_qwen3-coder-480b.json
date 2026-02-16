@@ -1,0 +1,19 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T04:47:45.949100",
+  "model": "qwen3-coder-480b",
+  "question_path": "log_structured_fs/performance_optimizations/question_05",
+  "input_tokens": 783,
+  "output_tokens": 1095,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n\n#define PREFETCH_SIZE 4\n#define CACHE_SIZE 16\n\ntypedef struct {\n    int32_t inode;\n    int32_t block_num;\n    bool valid;\n} CacheEntry;\n\ntypedef struct {\n    CacheEntry cache[CACHE_SIZE];\n    int32_t last_inode;\n    int32_t last_block;\n    uint32_t sequential_count;\n    uint32_t prefetch_hits;\n    uint32_t total_reads;\n} ReadAhead;\n\n/* Function prototypes */\nvoid ra_add_to_cache(ReadAhead * ra, int n, int n2);\nint ra_get_hit_rate(ReadAhead * ra);\nvoid ra_init(ReadAhead * ra);\nint ra_is_cached(ReadAhead *, int, int);\nvoid ra_prefetch(ReadAhead * ra, int n, int n2);\nint ra_read(ReadAhead * ra, int n, int n2);\n\nvoid ra_init(ReadAhead * ra) {\n    memset(ra, 0, sizeof(ReadAhead));\n    for (int i = 0; i < CACHE_SIZE; i++) {\n        ra->cache[i].valid = false;\n    }\n    ra->last_inode = -1;\n    ra->last_block = -1;\n    ra->sequential_count = 0;\n    ra->prefetch_hits = 0;\n    ra->total_reads = 0;\n}\n\nint ra_is_cached(ReadAhead * ra, int inode, int block_num) {\n    for (int i = 0; i < CACHE_SIZE; i++) {\n        if (ra->cache[i].valid &&\n            ra->cache[i].inode == inode &&\n            ra->cache[i].block_num == block_num) {\n            return 1;\n        }\n    }\n    return 0;\n}\n\nvoid ra_add_to_cache(ReadAhead * ra, int inode, int block_num) {\n    // Find an empty slot or reuse the oldest entry (simple FIFO)\n    int oldest_index = 0;\n    for (int i = 0; i < CACHE_SIZE; i++) {\n        if (!ra->cache[i].valid) {\n            ra->cache[i].inode = inode;\n            ra->cache[i].block_num = block_num;\n            ra->cache[i].valid = true;\n            return;\n        }\n        // For simplicity, we just use the first slot as oldest\n        // In a real implementation, you might track LRU\n    }\n    \n    // If cache is full, replace the first entry (FIFO)\n    ra->cache[oldest_index].inode = inode;\n    ra->cache[oldest_index].block_num = block_num;\n    ra->cache[oldest_index].valid = true;\n}\n\nvoid ra_prefetch(ReadAhead * ra, int inode, int block_num) {\n    for (int i = 1; i <= PREFETCH_SIZE; i++) {\n        ra_add_to_cache(ra, inode, block_num + i);\n    }\n}\n\nint ra_read(ReadAhead * ra, int inode, int block_num) {\n    ra->total_reads++;\n    \n    // Check if this is a sequential access\n    bool is_sequential = (ra->last_inode == inode) && (ra->last_block + 1 == block_num);\n    \n    // Update sequential access pattern tracking\n    if (is_sequential) {\n        ra->sequential_count++;\n    } else {\n        ra->sequential_count = 0;\n    }\n    \n    // Update last accessed block\n    ra->last_inode = inode;\n    ra->last_block = block_num;\n    \n    // Check if block is in cache\n    if (ra_is_cached(ra, inode, block_num)) {\n        // Check if this was a prefetched block\n        if (ra->sequential_count > 0) {\n            ra->prefetch_hits++;\n        }\n        return 1; // Cache hit\n    }\n    \n    // Add the requested block to cache\n    ra_add_to_cache(ra, inode, block_num);\n    \n    // If we have detected sequential access, prefetch more blocks\n    if (ra->sequential_count >= 2) { // Start prefetching after 2 sequential accesses\n        ra_prefetch(ra, inode, block_num);\n    }\n    \n    return 0; // Cache miss\n}\n\nint ra_get_hit_rate(ReadAhead * ra) {\n    if (ra->total_reads == 0) {\n        return 0;\n    }\n    return (ra->prefetch_hits * 100) / ra->total_reads;\n}"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0
+  },
+  "error": null,
+  "prompt_length": 2943,
+  "total_tokens": 1878
+}

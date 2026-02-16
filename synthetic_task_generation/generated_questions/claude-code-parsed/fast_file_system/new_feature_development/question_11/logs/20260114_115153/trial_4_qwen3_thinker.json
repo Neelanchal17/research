@@ -1,0 +1,43 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-14T16:08:26.477719",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "fast_file_system/new_feature_development/question_11",
+  "input_tokens": 845,
+  "output_tokens": 1824,
+  "total_tokens": 2669,
+  "prompt_length": 3419,
+  "llm_response": {
+    "design": "/*\n * Hot/Cold Data Separation Design for ext4\n *\n * This implementation tracks access patterns at both block and file levels,\n * calculates temperature based on access frequency, and allocates/migrates data\n * to appropriate storage tiers (hot, warm, cold).\n *\n * Key components:\n * 1. Temperature tracking: Uses access count and time decay to determine temperature\n * 2. Tiered allocation: Allocates new blocks in appropriate block groups\n * 3. Background migration: Moves data between tiers based on temperature\n *\n * Temperature calculation:\n * - Accesses within decay interval reset the timer and increase count\n * - After decay interval, access count is halved (decay effect)\n * - Temperature levels determined by access count thresholds\n *\n * Implementation follows ext4 conventions and uses jiffies for time tracking\n */\n\n#define EXT4_TEMP_THRESHOLD_HOT    10\n#define EXT4_TEMP_THRESHOLD_WARM   3\n#define EXT4_TEMP_DECAY_FACTOR     2\n\nu8 ext4_calculate_temperature(struct ext4_temp_info *ti)\n{\n    unsigned long current_time = jiffies;\n    unsigned long time_diff = (current_time - ti->last_access) / HZ;\n\n    /* Apply decay if last access was beyond decay interval */\n    if (time_diff > EXT4_TEMP_DECAY_INTERVAL) {\n        ti->access_count = ti->access_count / EXT4_TEMP_DECAY_FACTOR;\n        ti->last_access = current_time;\n    }\n\n    /* Determine temperature based on access count */\n    if (ti->access_count >= EXT4_TEMP_THRESHOLD_HOT)\n        return EXT4_TEMP_HOT;\n    else if (ti->access_count >= EXT4_TEMP_THRESHOLD_WARM)\n        return EXT4_TEMP_WARM;\n    else if (ti->access_count > 0)\n        return EXT4_TEMP_COLD;\n    else\n        return EXT4_TEMP_FROZEN;\n}\n\nvoid ext4_record_access(struct ext4_tiered_alloc *ta, u32 inode,\n                        u32 block, u8 is_write)\n{\n    struct ext4_temp_info *block_temp, *file_temp;\n    unsigned long current_time = jiffies;\n\n    /* Skip writes for read-based temperature tracking */\n    if (is_write)\n        return;\n\n    /* Update block temperature */\n    if (block < ta->tracker.block_count) {\n        block_temp = &ta->tracker.block_temps[block];\n        \n        /* Apply decay if needed before updating */\n        if ((current_time - block_temp->last_access) / HZ > EXT4_TEMP_DECAY_INTERVAL) {\n            block_temp->access_count = block_temp->access_count / EXT4_TEMP_DECAY_FACTOR;\n        }\n        \n        block_temp->access_count++;\n        block_temp->last_access = current_time;\n        block_temp->temperature = ext4_calculate_temperature(block_temp);\n    }\n\n    /* Update file temperature */\n    if (inode < ta->tracker.file_count) {\n        file_temp = &ta->tracker.file_temps[inode];\n        \n        if ((current_time - file_temp->last_access) / HZ > EXT4_TEMP_DECAY_INTERVAL) {\n            file_temp->access_count = file_temp->access_count / EXT4_TEMP_DECAY_FACTOR;\n        }\n        \n        file_temp->access_count++;\n        file_temp->last_access = current_time;\n        file_temp->temperature = ext4_calculate_temperature(file_temp);\n    }\n}\n\nint ext4_allocate_tiered(struct ext4_tiered_alloc *ta, u32 inode,\n                         u32 num_blocks)\n{\n    u8 file_temp = EXT4_TEMP_COLD;\n    u32 *target_groups = NULL;\n    u32 group_count = 0;\n    u32 selected_group = 0;\n\n    /* Get file temperature for allocation decision */\n    if (inode < ta->tracker.file_count) {\n        file_temp = ta->tracker.file_temps[inode].temperature;\n    }\n\n    /* Select appropriate block group tier */\n    switch (file_temp) {\n    case EXT4_TEMP_HOT:\n        target_groups = ta->hot_groups;\n        group_count = ta->hot_group_count;\n        break;\n    case EXT4_TEMP_WARM:\n        target_groups = ta->warm_groups;\n        group_count = ta->warm_group_count;\n        break;\n    default:\n        target_groups = ta->cold_groups;\n        group_count = ta->cold_group_count;\n        break;\n    }\n\n    /* No suitable groups available */\n    if (group_count == 0)\n        return -ENOSPC;\n\n    /* Simple round-robin selection within the tier */\n    selected_group = target_groups[inode % group_count];\n\n    /* In real implementation, would call mballoc to allocate from selected group */\n    /* This is a simplified representation */\n    return selected_group;\n}\n\nint ext4_migrate_data(struct ext4_tiered_alloc *ta, u32 inode, u8 target_tier)\n{\n    struct ext4_temp_info *file_temp;\n    u8 current_tier;\n    int ret = 0;\n\n    /* Check if inode is within valid range */\n    if (inode >= ta->tracker.file_count)\n        return -EINVAL;\n\n    file_temp = &ta->tracker.file_temps[inode];\n    current_tier = file_temp->temperature;\n\n    /* No migration needed if already at target tier */\n    if (current_tier == target_tier)\n        return 0;\n\n    /* In actual implementation, would:\n     * 1. Find appropriate destination block groups\n     * 2. Allocate new blocks in target tier\n     * 3. Copy data from old blocks to new blocks\n     * 4. Update inode pointers to new blocks\n     * 5. Free old blocks\n     */\n\n    /* Simplified implementation showing tier transition logic */\n    if (target_tier > current_tier) {\n        /* Migrating to hotter tier - prioritize performance */\n        /* Would use synchronous migration for hot data */\n        ret = ext4_allocate_tiered(ta, inode, 1);\n        if (ret < 0)\n            return ret;\n        /* Data copy and pointer update would happen here */\n    } else {\n        /* Migrating to colder tier - can be done in background */\n        /* Would schedule asynchronous migration for cold data */\n        ret = ext4_allocate_tiered(ta, inode, 1);\n        if (ret < 0)\n            return ret;\n        /* Data copy and pointer update would happen here */\n    }\n\n    /* Update file temperature to match target (after successful migration) */\n    file_temp->temperature = target_tier;\n\n    return 0;\n}\n\n/*\n * Background migration worker would periodically:\n * 1. Scan file temperatures\n * 2. Identify files that should be migrated based on policy\n * 3. Call ext4_migrate_data for eligible files\n *\n * Example pseudocode for background worker:\n *\n * void ext4_temperature_worker(struct work_struct *work)\n * {\n *     struct ext4_sb_info *sbi = container_of(work, struct ext4_sb_info, migration_work);\n *     int i;\n *\n *     for (i = 0; i < sbi->tracker.file_count; i++) {\n *         u8 current_temp = sbi->tracker.file_temps[i].temperature;\n *         u8 new_temp = ext4_calculate_temperature(&sbi->tracker.file_temps[i]);\n *\n *         if (new_temp != current_temp) {\n *             ext4_migrate_data(&sbi->tiered_alloc, i, new_temp);\n *         }\n *     }\n *\n *     // Schedule next run\n *     mod_timer(&sbi->migration_timer, jiffies + msecs_to_jiffies(60000));\n * }\n */"
+  },
+  "score": 0.8888888888888888,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8888888888888888,
+    "concepts_found": [
+      "hot",
+      "cold",
+      "temperature",
+      "tier",
+      "access pattern",
+      "migration",
+      "frequency",
+      "decay"
+    ],
+    "concepts_expected": [
+      "hot",
+      "cold",
+      "temperature",
+      "tier",
+      "access pattern",
+      "migration",
+      "frequency",
+      "recency",
+      "decay"
+    ],
+    "coverage": "8/9"
+  },
+  "error": null,
+  "error_traceback": null
+}

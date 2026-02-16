@@ -1,0 +1,131 @@
+# Debugging Question 11: Zone Bit Recording Capacity Bug
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** Hard Disk Drive, Zone Bit Recording
+**Language:** C
+
+**Context:**
+This ZBR disk has off-by-one errors in track counting (should include both endpoints).
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #define MAX_ZONES 16
+  3
+  4  typedef struct {
+  5      int start_track;
+  6      int end_track;
+  7      int sectors_per_track;
+  8  } zone_t;
+  9
+ 10  typedef struct {
+ 11      zone_t zones[MAX_ZONES];
+ 12      int num_zones;
+ 13  } zbr_disk_t;
+ 14
+ 15  uint64_t get_total_sectors(zbr_disk_t *disk) {
+ 16      uint64_t total = 0;
+ 17      for (int i = 0; i < disk->num_zones; i++) {
+ 18          int num_tracks = disk->zones[i].end_track - disk->zones[i].start_track;  /* BUG */
+ 19          total += num_tracks * disk->zones[i].sectors_per_track;
+ 20      }
+ 21      return total;
+ 22  }
+ 23
+ 24  uint64_t get_sector_offset(zbr_disk_t *disk, int track) {
+ 25      uint64_t offset = 0;
+ 26      for (int i = 0; i < disk->num_zones; i++) {
+ 27          if (track < disk->zones[i].start_track) break;
+ 28          if (track <= disk->zones[i].end_track) {
+ 29              offset += (track - disk->zones[i].start_track) * disk->zones[i].sectors_per_track;
+ 30              break;
+ 31          }
+ 32          int num_tracks = disk->zones[i].end_track - disk->zones[i].start_track;  /* BUG */
+ 33          offset += num_tracks * disk->zones[i].sectors_per_track;
+ 34      }
+ 35      return offset;
+ 36  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 18 and 32 (should be end_track - start_track + 1)
+
+**Question 2:** Provide the corrected code.
+
+**Expected Fix:**
+```c
+uint64_t get_total_sectors(zbr_disk_t *disk) {
+    uint64_t total = 0;
+    for (int i = 0; i < disk->num_zones; i++) {
+        int num_tracks = disk->zones[i].end_track - disk->zones[i].start_track + 1;
+        total += num_tracks * disk->zones[i].sectors_per_track;
+    }
+    return total;
+}
+
+uint64_t get_sector_offset(zbr_disk_t *disk, int track) {
+    uint64_t offset = 0;
+    for (int i = 0; i < disk->num_zones; i++) {
+        if (track < disk->zones[i].start_track) break;
+        if (track <= disk->zones[i].end_track) {
+            offset += (track - disk->zones[i].start_track) * disk->zones[i].sectors_per_track;
+            break;
+        }
+        int num_tracks = disk->zones[i].end_track - disk->zones[i].start_track + 1;
+        offset += num_tracks * disk->zones[i].sectors_per_track;
+    }
+    return offset;
+}
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#define MAX_ZONES 16
+typedef struct { int start_track; int end_track; int sectors_per_track; } zone_t;
+typedef struct { zone_t zones[MAX_ZONES]; int num_zones; } zbr_disk_t;
+__STUDENT_CODE__
+int main() {
+    zbr_disk_t disk; int passed = 0;
+    disk.num_zones = 3;
+    disk.zones[0] = (zone_t){0, 99, 600};
+    disk.zones[1] = (zone_t){100, 199, 500};
+    disk.zones[2] = (zone_t){200, 299, 400};
+    uint64_t total = get_total_sectors(&disk);
+    if (total == 150000) { printf("Test 1 PASS
+"); passed++; } else { printf("Test 1 FAIL total=%lu expected=150000
+", total); }
+    uint64_t offset = get_sector_offset(&disk, 0);
+    if (offset == 0) { printf("Test 2 PASS
+"); passed++; } else { printf("Test 2 FAIL
+"); }
+    offset = get_sector_offset(&disk, 100);
+    if (offset == 60000) { printf("Test 3 PASS
+"); passed++; } else { printf("Test 3 FAIL offset=%lu expected=60000
+", offset); }
+    offset = get_sector_offset(&disk, 200);
+    if (offset == 110000) { printf("Test 4 PASS
+"); passed++; } else { printf("Test 4 FAIL offset=%lu expected=110000
+", offset); }
+    printf("Score: %d/4
+", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+    if "18" in line_answer or "32" in line_answer: score += 0.3
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success: score += 0.2; score += 0.5 * (result.passed / result.total)
+    return {"score": score}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

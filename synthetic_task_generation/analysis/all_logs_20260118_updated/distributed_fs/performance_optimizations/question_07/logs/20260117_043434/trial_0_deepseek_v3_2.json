@@ -1,0 +1,30 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-17T09:44:04.270641",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "distributed_fs/performance_optimizations/question_07",
+  "input_tokens": 1270,
+  "output_tokens": 3250,
+  "total_tokens": 4520,
+  "prompt_length": 5269,
+  "llm_response": {
+    "code": "#include <errno.h>\n\nvoid lookup_manager_init(lookup_manager_t *mgr, double server_latency_ms,\n                         double positive_cache_timeout, double negative_cache_timeout) {\n    if (!mgr) return;\n    \n    mgr->server_latency_ms = server_latency_ms;\n    mgr->positive_cache_timeout = positive_cache_timeout;\n    mgr->negative_cache_timeout = negative_cache_timeout;\n    mgr->lookup_count = 0;\n    mgr->next_fh = 1;\n    \n    for (int i = 0; i < MAX_FILES; i++) {\n        mgr->server_files[i].in_use = false;\n    }\n    \n    for (int i = 0; i < MAX_CACHE_ENTRIES; i++) {\n        mgr->cache[i].in_use = false;\n    }\n}\n\nint create_file(lookup_manager_t *mgr, const char *path) {\n    if (!mgr || !path) return -1;\n    \n    for (int i = 0; i < MAX_FILES; i++) {\n        if (mgr->server_files[i].in_use && \n            strcmp(mgr->server_files[i].path, path) == 0) {\n            return -1;\n        }\n    }\n    \n    for (int i = 0; i < MAX_FILES; i++) {\n        if (!mgr->server_files[i].in_use) {\n            strncpy(mgr->server_files[i].path, path, MAX_PATH_LEN - 1);\n            mgr->server_files[i].path[MAX_PATH_LEN - 1] = '\\0';\n            mgr->server_files[i].file_handle = mgr->next_fh++;\n            mgr->server_files[i].in_use = true;\n            \n            invalidate(mgr, path);\n            \n            return mgr->server_files[i].file_handle;\n        }\n    }\n    return -1;\n}\n\nvoid delete_file(lookup_manager_t *mgr, const char *path) {\n    if (!mgr || !path) return;\n    \n    for (int i = 0; i < MAX_FILES; i++) {\n        if (mgr->server_files[i].in_use && \n            strcmp(mgr->server_files[i].path, path) == 0) {\n            mgr->server_files[i].in_use = false;\n            invalidate(mgr, path);\n            return;\n        }\n    }\n}\n\nint lookup(lookup_manager_t *mgr, const char *path) {\n    if (!mgr || !path) return -1;\n    \n    double now = get_current_time();\n    \n    for (int i = 0; i < MAX_CACHE_ENTRIES; i++) {\n        if (mgr->cache[i].in_use && \n            strcmp(mgr->cache[i].path, path) == 0) {\n            if (mgr->cache[i].expires_at > now) {\n                return mgr->cache[i].file_handle;\n            } else {\n                mgr->cache[i].in_use = false;\n                break;\n            }\n        }\n    }\n    \n    mgr->lookup_count++;\n    simulate_latency(mgr->server_latency_ms);\n    \n    for (int i = 0; i < MAX_FILES; i++) {\n        if (mgr->server_files[i].in_use && \n            strcmp(mgr->server_files[i].path, path) == 0) {\n            for (int j = 0; j < MAX_CACHE_ENTRIES; j++) {\n                if (!mgr->cache[j].in_use) {\n                    strncpy(mgr->cache[j].path, path, MAX_PATH_LEN - 1);\n                    mgr->cache[j].path[MAX_PATH_LEN - 1] = '\\0';\n                    mgr->cache[j].file_handle = mgr->server_files[i].file_handle;\n                    mgr->cache[j].expires_at = now + mgr->positive_cache_timeout;\n                    mgr->cache[j].is_negative = false;\n                    mgr->cache[j].in_use = true;\n                    break;\n                }\n            }\n            return mgr->server_files[i].file_handle;\n        }\n    }\n    \n    for (int j = 0; j < MAX_CACHE_ENTRIES; j++) {\n        if (!mgr->cache[j].in_use) {\n            strncpy(mgr->cache[j].path, path, MAX_PATH_LEN - 1);\n            mgr->cache[j].path[MAX_PATH_LEN - 1] = '\\0';\n            mgr->cache[j].file_handle = -1;\n            mgr->cache[j].expires_at = now + mgr->negative_cache_timeout;\n            mgr->cache[j].is_negative = true;\n            mgr->cache[j].in_use = true;\n            break;\n        }\n    }\n    \n    return -1;\n}\n\nint exists(lookup_manager_t *mgr, const char *path) {\n    int result = lookup(mgr, path);\n    return result != -1 ? 1 : 0;\n}\n\nvoid invalidate(lookup_manager_t *mgr, const char *path) {\n    if (!mgr || !path) return;\n    \n    for (int i = 0; i < MAX_CACHE_ENTRIES; i++) {\n        if (mgr->cache[i].in_use && \n            strcmp(mgr->cache[i].path, path) == 0) {\n            mgr->cache[i].in_use = false;\n            return;\n        }\n    }\n}\n\nint get_lookup_count(lookup_manager_t *mgr) {\n    return mgr ? mgr->lookup_count : 0;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "code_compiled": true,
+    "output": "Test 1 (Basic lookup): PASS\nTest 2 (Negative cache): PASS - No new lookups for cached negative\nTest 3 (Invalidate on create): PASS\nTest 4 (Expiration): PASS - Negative cache expired\nTest 5 (Performance): PASS - 90.9% reduction\nScore: 5/5\nPERF_TIME: 0.015914\n",
+    "tests_passed": 5,
+    "tests_total": 5,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "student_time": 0.015914,
+    "reference_time": 0.015296,
+    "performance_ratio": 1.040402719665272
+  },
+  "error": null,
+  "error_traceback": null
+}

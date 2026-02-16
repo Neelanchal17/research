@@ -1,0 +1,23 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T06:54:35.836409",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "file_system_api/performance_optimizations/question_07",
+  "input_tokens": 1278,
+  "output_tokens": 4257,
+  "total_tokens": 5535,
+  "prompt_length": 5054,
+  "llm_response": {
+    "code": "#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n#include <fcntl.h>\n#include <time.h>\n#include <errno.h>\n\nstatic u64 get_timestamp(void) {\n    struct timespec ts;\n    clock_gettime(CLOCK_MONOTONIC, &ts);\n    return (u64)ts.tv_sec * 1000000000 + ts.tv_nsec;\n}\n\nvoid fdp_init(struct fd_pool *pool) {\n    memset(pool, 0, sizeof(*pool));\n    for (int i = 0; i < MAX_POOL_SIZE; i++) {\n        pool->entries[i].fd = -1;\n        pool->entries[i].valid = 0;\n    }\n}\n\nint fdp_open(struct fd_pool *pool, const char *path, int flags) {\n    if (!pool || !path) {\n        errno = EINVAL;\n        return -1;\n    }\n    \n    /* Search for existing entry with matching path and flags */\n    for (int i = 0; i < pool->count; i++) {\n        struct fd_entry *entry = &pool->entries[i];\n        if (entry->valid && strcmp(entry->path, path) == 0) {\n            entry->ref_count++;\n            entry->last_use = get_timestamp();\n            pool->hits++;\n            return entry->fd;\n        }\n    }\n    \n    /* No existing entry found - need to open new file */\n    int fd = open(path, flags);\n    if (fd < 0) {\n        return -1;\n    }\n    pool->opens++;\n    \n    /* Try to find empty slot */\n    int slot = -1;\n    for (int i = 0; i < MAX_POOL_SIZE; i++) {\n        if (!pool->entries[i].valid) {\n            slot = i;\n            break;\n        }\n    }\n    \n    /* If pool full, evict LRU entry with ref_count == 0 */\n    if (slot == -1) {\n        u64 oldest = ~(u64)0;\n        int lru_idx = -1;\n        for (int i = 0; i < MAX_POOL_SIZE; i++) {\n            struct fd_entry *entry = &pool->entries[i];\n            if (entry->valid && entry->ref_count == 0 && entry->last_use < oldest) {\n                oldest = entry->last_use;\n                lru_idx = i;\n            }\n        }\n        if (lru_idx == -1) {\n            /* No entry available for eviction - close new fd and fail */\n            close(fd);\n            pool->closes++;\n            errno = ENFILE;\n            return -1;\n        }\n        slot = lru_idx;\n        close(pool->entries[slot].fd);\n        pool->closes++;\n        pool->entries[slot].valid = 0;\n    }\n    \n    /* Add new entry */\n    struct fd_entry *entry = &pool->entries[slot];\n    strncpy(entry->path, path, sizeof(entry->path) - 1);\n    entry->path[sizeof(entry->path) - 1] = '\\0';\n    entry->fd = fd;\n    entry->ref_count = 1;\n    entry->valid = 1;\n    entry->last_use = get_timestamp();\n    \n    if (slot >= pool->count) {\n        pool->count = slot + 1;\n    }\n    \n    return fd;\n}\n\nvoid fdp_close(struct fd_pool *pool, int fd) {\n    if (!pool || fd < 0) {\n        return;\n    }\n    \n    for (int i = 0; i < pool->count; i++) {\n        struct fd_entry *entry = &pool->entries[i];\n        if (entry->valid && entry->fd == fd) {\n            entry->ref_count--;\n            entry->last_use = get_timestamp();\n            if (entry->ref_count < 0) {\n                entry->ref_count = 0;\n            }\n            return;\n        }\n    }\n    \n    /* Not found in pool - close immediately */\n    close(fd);\n    pool->closes++;\n}\n\nu32 fdp_get_open_count(struct fd_pool *pool) {\n    if (!pool) {\n        return 0;\n    }\n    u32 count = 0;\n    for (int i = 0; i < pool->count; i++) {\n        if (pool->entries[i].valid && pool->entries[i].fd >= 0) {\n            count++;\n        }\n    }\n    return count;\n}\n\nfloat fdp_hit_rate(struct fd_pool *pool) {\n    if (!pool || pool->opens == 0) {\n        return 0.0f;\n    }\n    return (float)pool->hits / (float)pool->opens;\n}\n"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0,
+    "compiled": false,
+    "error": "/tmp/tmp24_5nggi/student.c:50:14: error: conflicting types for \u2018mock_open\u2019\n   50 | #define open mock_open\n      |              ^~~~~~~~~\n/tmp/tmp24_5nggi/student.c:40:5: note: previous definition of \u2018mock_open\u2019 was here\n   40 | int mock_open(const char *path, int flags) {\n      |     ^~~~~~~~~\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

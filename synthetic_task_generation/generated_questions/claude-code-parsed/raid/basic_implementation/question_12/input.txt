@@ -1,0 +1,137 @@
+Linux md RAID Hot Spare Management
+
+## Background
+A hot spare is a standby disk that remains powered and ready but does not participate in normal RAID operations. When a disk fails, the hot spare is automatically activated and the rebuild process begins immediately, minimizing the vulnerability window during which the array has reduced fault tolerance. This is critical because the rebuild process can take many hours for large arrays, and a second failure during this time would cause data loss. Hot spares are particularly important in enterprise environments where high availability is required. Some systems support global hot spares shared across multiple RAID arrays.
+
+In the Linux kernel md subsystem, spare disks are tracked in the `mddev->disks` list with the `spare` role. The `remove_and_add_spares()` function in `drivers/md/md.c` handles automatic spare activation. The `recovery_offset` field tracks rebuild progress, and the bitmap (if enabled) can speed up resync by tracking only modified regions.
+
+**Language:** C (Linux Kernel Module Style)
+**Difficulty:** Medium
+**Topics:** RAID, Hot Spare, Automatic Rebuild, Fault Management, Linux md
+
+**Linux Source Files to Reference:**
+- `drivers/md/md.c` - Spare disk management and remove_and_add_spares()
+- `drivers/md/md.h` - md_rdev structure and disk roles
+- `drivers/md/raid5.c` - RAID-5 spare integration
+- `drivers/md/raid1.c` - RAID-1 spare handling
+
+Implement RAID hot spare management. A hot spare is a standby disk that automatically takes over when a disk fails. The system should detect failure, activate the spare, and initiate rebuild to restore fault tolerance quickly.
+
+## Your Task
+
+Implement the functions declared in the provided code structure. Your implementation should follow Linux kernel coding conventions and use kernel-compatible types.
+
+
+**Output:** Provide complete C code implementing all required functions. Do not include explanations, only output the C function implementations.
+
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_DISKS 8
+#define MAX_SPARES 2
+#define BLOCK_SIZE 64
+#define BLOCKS_PER_DISK 100
+
+typedef struct {
+    int disk_id;
+    DiskState state;
+    int rebuild_progress;
+} DiskStatus;
+
+typedef struct {
+    uint8_t data[MAX_DISKS][BLOCKS_PER_DISK][BLOCK_SIZE];
+    DiskState disk_states[MAX_DISKS];
+    int num_data_disks;
+    int spare_disks[MAX_SPARES];
+    int num_spares;
+    int active_spare;
+} RAIDWithSpares;
+
+typedef struct {
+    bool array_healthy;
+    bool degraded;
+    bool rebuilding;
+    int failed_disk;
+    int spare_in_use;
+    int rebuild_percent;
+} ArrayHealth;
+
+typedef enum {
+    DISK_HEALTHY,
+    DISK_FAILED,
+    DISK_REBUILDING,
+    DISK_SPARE_STANDBY,
+    DISK_SPARE_ACTIVE
+} DiskState;
+
+/* Function prototypes */
+
+/**
+ * raid_add_spare - Add a hot spare disk to the RAID array.
+ * @param array: Pointer to an initialized RAIDWithSpares structure; must not be NULL
+ * @param disk_id: Index of the disk to add as a spare; valid range is 0 to (MAX_DISKS - 1)
+ * Returns: 0 on success, -1 if spare limit reached or invalid disk ID
+ */
+int raid_add_spare(RAIDWithSpares *array, int disk_id);
+
+/**
+ * raid_complete_rebuild - Mark the rebuild process as complete and transition spare to active.
+ * @param array: Pointer to an initialized RAIDWithSpares structure with an active rebuild; must not be NULL
+ */
+void raid_complete_rebuild(RAIDWithSpares *array);
+
+/**
+ * raid_get_disk_status - Get the current status of a specific disk.
+ * @param array: Pointer to an initialized RAIDWithSpares structure; must not be NULL
+ * @param disk_id: Index of the disk to query; valid range is 0 to (MAX_DISKS - 1)
+ * Returns: DiskStatus struct with disk_id, state, and rebuild_progress (0-100)
+ */
+DiskStatus raid_get_disk_status(RAIDWithSpares *array, int disk_id);
+
+/**
+ * raid_get_health - Get the overall health status of the RAID array.
+ * @param array: Pointer to an initialized RAIDWithSpares structure; must not be NULL
+ * Returns: ArrayHealth struct with array_healthy, degraded, rebuilding flags and rebuild_percent
+ */
+ArrayHealth raid_get_health(RAIDWithSpares *array);
+
+/**
+ * raid_rebuild_step - Perform one step of the rebuild process.
+ * @param array: Pointer to an initialized RAIDWithSpares structure with an active rebuild; must not be NULL
+ */
+void raid_rebuild_step(RAIDWithSpares *array);
+
+/**
+ * raid_report_failure - Report a disk failure and automatically activate a hot spare if available.
+ * @param array: Pointer to an initialized RAIDWithSpares structure; must not be NULL
+ * @param disk_id: Index of the failed disk; valid range is 0 to (num_data_disks - 1)
+ * Returns: 0 on success (spare activated), -1 if no spare available
+ */
+int raid_report_failure(RAIDWithSpares *array, int disk_id);
+
+/**
+ * raid_spares_init - Initialize a RAID array with data disks and hot spares.
+ * @param array: Pointer to the RAIDWithSpares structure to initialize; must not be NULL
+ * @param num_data_disks: Number of data disks in the array; valid range is 1 to MAX_DISKS
+ * @param spare_disk_ids: Array of disk IDs to use as hot spares; can be NULL if num_spares is 0
+ * @param num_spares: Number of hot spares; valid range is 0 to MAX_SPARES
+ */
+void raid_spares_init(RAIDWithSpares *array, int num_data_disks, int *spare_disk_ids, int num_spares);
+```

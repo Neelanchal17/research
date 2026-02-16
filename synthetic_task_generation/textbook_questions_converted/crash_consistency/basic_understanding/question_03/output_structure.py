@@ -1,0 +1,8 @@
+from pydantic import BaseModel
+
+
+class Response_structure(BaseModel):
+    part_a_inode_number: int  # The inode number of the orphan
+    part_b_answer: str  # Single letter A or B
+    part_c_answer: str  # Single letter A or B
+    part_d_answer: str  # Single letter A, B, C, or D

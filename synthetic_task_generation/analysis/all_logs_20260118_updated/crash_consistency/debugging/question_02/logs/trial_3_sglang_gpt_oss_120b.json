@@ -1,0 +1,23 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-12T14:06:07.401493",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "crash_consistency/debugging/question_02",
+  "input_tokens": 1333,
+  "output_tokens": 615,
+  "llm_response": {
+    "answer": "B",
+    "code": "// Since the required function signatures differ from the example,\n// we implement the expected delete_and_create_file function with proper revokes.\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n// Forward declarations of kernel\u2011like helpers provided by the harness.\nvoid jbd2_journal_revoke(u_int32_t block, void *journal);\nvoid jbd2_journal_dirty_metadata(void *journal, void *metadata);\nvoid jbd2_journal_commit(void *journal);\nvoid submit_bh(u_int32_t block, void *data);\n\n// The harness defines the inode and filesystem structures.\ntypedef struct {\n    int data_block;\n    int num_blocks;\n} Inode;\n\ntypedef struct {\n    void *journal;\n    int *block_bitmap;\n} FS;\n\n// Helper prototypes \u2013 assumed to exist in the harness.\nInode *inode_lookup(FS *fs, const char *path);\nvoid inode_free(FS *fs, Inode *inode);\nInode *inode_alloc(FS *fs);\nuint32_t allocate_block(FS *fs);\nvoid free_block(FS *fs, uint32_t block);\n\nvoid delete_and_create_file(FS *fs, const char *old_path, const char *new_path, void *new_data)\n{\n    // ----- Delete old file -----\n    Inode *old_inode = inode_lookup(fs, old_path);\n    if (!old_inode)\n        return; // In real code we would signal an error.\n\n    uint32_t freed_block = (uint32_t)old_inode->data_block;\n    free_block(fs, freed_block);\n    inode_free(fs, old_inode);\n\n    // ----- Create new file -----\n    Inode *new_inode = inode_alloc(fs);\n    if (!new_inode)\n        return;\n\n    // Allocate a block \u2013 this may reuse the block we just freed.\n    new_inode->data_block = (int)allocate_block(fs);\n\n    // ----- Revoke any previous transactions that touched this block -----\n    // The revoke must happen before we dirty the metadata so that the\n    // recovery pass will see the revoke record and skip replay of old data.\n    jbd2_journal_revoke((u_int32_t)new_inode->data_block, fs->journal);\n\n    // Mark the inode metadata as dirty and commit the transaction.\n    jbd2_journal_dirty_metadata(fs->journal, new_inode);\n    jbd2_journal_commit(fs->journal);\n\n    // ----- Write the actual file contents -----\n    submit_bh((u_int32_t)new_inode->data_block, new_data);\n}\n"
+  },
+  "score": 0.5,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5,
+    "mcq_correct": true,
+    "compiled": false,
+    "error": "/tmp/tmp400aohnb/solution.c:32:2: error: expected \u2018;\u2019 before \u2018typedef\u2019\n   32 | B\n      |  ^\n      |  ;\n/tmp/tmp400aohnb/solution.c:52:3: error: conflicting types for \u2018Inode\u2019\n   52 | } Inode;\n      |   ^~~~~\n/tmp/tmp400aohnb/solution.c:10:3: note: previous declaration of \u2018Inode\u2019 was here\n   10 | } Inode;\n      |   ^~~~~\n/tmp/tmp400aohnb/solution.c:57:3: error: conflicting types for \u2018FS\u2019\n   57 | } FS;\n      |   ^~\n/tmp/tmp400aohnb/solution.c:15:3: note: previous declaration of \u2018FS\u2019 was here\n   15 | } FS;\n      |   ^~\n/tmp/tmp400aohnb/solution.c:64:6: error: conflicting types for \u2018free_block\u2019\n   64 | void free_block(FS *fs, uint32_t block);\n      |      ^~~~~~~~~~\n/tmp/tmp400aohnb/solution.c:27:6: note: previous definition of \u2018free_block\u2019 was here\n   27 | void free_block(FS *fs, int b) {}\n      |      ^~~~~~~~~~\n"
+  },
+  "error": null,
+  "prompt_length": 4402,
+  "total_tokens": 1948
+}

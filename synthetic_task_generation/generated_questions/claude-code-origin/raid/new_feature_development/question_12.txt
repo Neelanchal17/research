@@ -1,0 +1,299 @@
+# New Feature Development Question 12: RAID Deferred Parity Update
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** RAID, Deferred Parity, Write Optimization, Full Stripe Writes
+**Language:** C
+
+**Task:**
+Implement deferred parity updates for a RAID array that batches writes to the
+same stripe before computing parity. This optimizes for workloads with multiple
+partial stripe writes by computing parity once for the entire stripe rather
+than updating it incrementally for each write.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define NUM_DISKS 5
+#define NUM_STRIPES 100
+#define BLOCK_SIZE 64
+#define MAX_PENDING 32
+
+typedef struct {
+    int stripe;
+    int disk;
+    uint8_t data[BLOCK_SIZE];
+} PendingWrite;
+
+typedef struct {
+    uint8_t disks[NUM_DISKS][NUM_STRIPES][BLOCK_SIZE];
+    PendingWrite pending[MAX_PENDING];
+    int pending_count;
+    bool stripe_dirty[NUM_STRIPES];
+    int parity_updates_saved;
+    int total_writes;
+} DeferredRAID;
+
+/* Initialize deferred parity array */
+void deferred_init(DeferredRAID *array);
+
+/* Write with deferred parity (batches updates) */
+int deferred_write(DeferredRAID *array, int stripe, int disk, uint8_t *data);
+
+/* Flush pending writes and update parity for stripe */
+int deferred_flush_stripe(DeferredRAID *array, int stripe);
+
+/* Flush all pending writes */
+int deferred_flush_all(DeferredRAID *array);
+
+/* Get count of pending writes for stripe */
+int deferred_pending_count(DeferredRAID *array, int stripe);
+
+/* Get number of parity updates saved by batching */
+int deferred_updates_saved(DeferredRAID *array);
+
+/* Check if stripe parity is valid (not dirty) */
+bool deferred_parity_valid(DeferredRAID *array, int stripe);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define NUM_DISKS 5
+#define NUM_STRIPES 10
+#define BLOCK_SIZE 8
+#define MAX_PENDING 16
+
+typedef struct {
+    int stripe;
+    int disk;
+    uint8_t data[BLOCK_SIZE];
+} PendingWrite;
+
+typedef struct {
+    uint8_t disks[NUM_DISKS][NUM_STRIPES][BLOCK_SIZE];
+    PendingWrite pending[MAX_PENDING];
+    int pending_count;
+    bool stripe_dirty[NUM_STRIPES];
+    int parity_updates_saved;
+    int total_writes;
+} DeferredRAID;
+
+__STUDENT_CODE__
+
+bool verify_parity(DeferredRAID *array, int stripe) {
+    uint8_t xor_all[BLOCK_SIZE] = {0};
+    for (int d = 0; d < NUM_DISKS; d++) {
+        for (int i = 0; i < BLOCK_SIZE; i++) {
+            xor_all[i] ^= array->disks[d][stripe][i];
+        }
+    }
+    for (int i = 0; i < BLOCK_SIZE; i++) {
+        if (xor_all[i] != 0) return false;
+    }
+    return true;
+}
+
+int main() {
+    DeferredRAID array;
+    uint8_t data[BLOCK_SIZE];
+    int passed = 0;
+
+    /* Test 1: Write marks stripe as dirty */
+    deferred_init(&array);
+    memset(data, 0xAA, BLOCK_SIZE);
+    deferred_write(&array, 0, 0, data);
+
+    if (!deferred_parity_valid(&array, 0)) {
+        printf("Test 1 (write marks dirty): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (write marks dirty): FAIL\n");
+    }
+
+    /* Test 2: Multiple writes to same stripe batched */
+    deferred_init(&array);
+    for (int d = 0; d < NUM_DISKS - 1; d++) {
+        memset(data, d + 1, BLOCK_SIZE);
+        deferred_write(&array, 0, d, data);
+    }
+
+    if (deferred_pending_count(&array, 0) == NUM_DISKS - 1) {
+        printf("Test 2 (batched writes): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (batched writes): FAIL (pending=%d)\n",
+               deferred_pending_count(&array, 0));
+    }
+
+    /* Test 3: Flush computes valid parity */
+    deferred_flush_stripe(&array, 0);
+
+    if (deferred_parity_valid(&array, 0) && verify_parity(&array, 0)) {
+        printf("Test 3 (flush parity): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (flush parity): FAIL\n");
+    }
+
+    /* Test 4: Batching saves parity updates */
+    deferred_init(&array);
+
+    /* Write all data disks in stripe 0 */
+    for (int d = 0; d < NUM_DISKS - 1; d++) {
+        memset(data, d + 1, BLOCK_SIZE);
+        deferred_write(&array, 0, d, data);
+    }
+    deferred_flush_stripe(&array, 0);
+
+    /* Should have saved (N-1 - 1) = N-2 parity updates */
+    int saved = deferred_updates_saved(&array);
+    if (saved >= NUM_DISKS - 2) {
+        printf("Test 4 (updates saved %d): PASS\n", saved);
+        passed++;
+    } else {
+        printf("Test 4 (updates saved %d): FAIL\n", saved);
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void deferred_init(DeferredRAID *array) {
+    memset(array, 0, sizeof(DeferredRAID));
+    array->pending_count = 0;
+    array->parity_updates_saved = 0;
+    array->total_writes = 0;
+
+    for (int s = 0; s < NUM_STRIPES; s++) {
+        array->stripe_dirty[s] = false;
+    }
+}
+
+int deferred_write(DeferredRAID *array, int stripe, int disk, uint8_t *data) {
+    if (stripe < 0 || stripe >= NUM_STRIPES ||
+        disk < 0 || disk >= NUM_DISKS - 1) {  /* Can't write to parity disk */
+        return -1;
+    }
+
+    if (array->pending_count >= MAX_PENDING) {
+        /* Flush oldest stripe first */
+        if (array->pending_count > 0) {
+            int oldest_stripe = array->pending[0].stripe;
+            deferred_flush_stripe(array, oldest_stripe);
+        }
+    }
+
+    /* Check if already have pending write for this location */
+    for (int i = 0; i < array->pending_count; i++) {
+        if (array->pending[i].stripe == stripe &&
+            array->pending[i].disk == disk) {
+            /* Update existing pending write */
+            memcpy(array->pending[i].data, data, BLOCK_SIZE);
+            return 0;
+        }
+    }
+
+    /* Add new pending write */
+    int idx = array->pending_count++;
+    array->pending[idx].stripe = stripe;
+    array->pending[idx].disk = disk;
+    memcpy(array->pending[idx].data, data, BLOCK_SIZE);
+
+    array->stripe_dirty[stripe] = true;
+    array->total_writes++;
+
+    return 0;
+}
+
+int deferred_flush_stripe(DeferredRAID *array, int stripe) {
+    if (!array->stripe_dirty[stripe]) {
+        return 0;  /* Nothing to flush */
+    }
+
+    int writes_in_stripe = 0;
+
+    /* Apply all pending writes for this stripe */
+    for (int i = 0; i < array->pending_count; i++) {
+        if (array->pending[i].stripe == stripe) {
+            int disk = array->pending[i].disk;
+            memcpy(array->disks[disk][stripe], array->pending[i].data,
+                   BLOCK_SIZE);
+            writes_in_stripe++;
+        }
+    }
+
+    /* Compute parity once for entire stripe */
+    int parity_disk = NUM_DISKS - 1;
+    memset(array->disks[parity_disk][stripe], 0, BLOCK_SIZE);
+
+    for (int d = 0; d < NUM_DISKS - 1; d++) {
+        for (int i = 0; i < BLOCK_SIZE; i++) {
+            array->disks[parity_disk][stripe][i] ^=
+                array->disks[d][stripe][i];
+        }
+    }
+
+    /* Track saved updates: if we batched N writes, we saved N-1 parity updates */
+    if (writes_in_stripe > 1) {
+        array->parity_updates_saved += writes_in_stripe - 1;
+    }
+
+    /* Remove flushed entries from pending */
+    int new_count = 0;
+    for (int i = 0; i < array->pending_count; i++) {
+        if (array->pending[i].stripe != stripe) {
+            array->pending[new_count++] = array->pending[i];
+        }
+    }
+    array->pending_count = new_count;
+
+    array->stripe_dirty[stripe] = false;
+
+    return writes_in_stripe;
+}
+
+int deferred_flush_all(DeferredRAID *array) {
+    int total_flushed = 0;
+
+    for (int s = 0; s < NUM_STRIPES; s++) {
+        if (array->stripe_dirty[s]) {
+            total_flushed += deferred_flush_stripe(array, s);
+        }
+    }
+
+    return total_flushed;
+}
+
+int deferred_pending_count(DeferredRAID *array, int stripe) {
+    int count = 0;
+    for (int i = 0; i < array->pending_count; i++) {
+        if (array->pending[i].stripe == stripe) {
+            count++;
+        }
+    }
+    return count;
+}
+
+int deferred_updates_saved(DeferredRAID *array) {
+    return array->parity_updates_saved;
+}
+
+bool deferred_parity_valid(DeferredRAID *array, int stripe) {
+    return !array->stripe_dirty[stripe];
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 4 points
+- Pass threshold: 4/4 (100%)

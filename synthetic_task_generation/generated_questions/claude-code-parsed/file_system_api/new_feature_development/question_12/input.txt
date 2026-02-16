@@ -1,0 +1,159 @@
+# New Feature Development Question 12: File System Event Journal (Linux VFS Compatible)
+
+## Background
+Linux implements journaling in filesystems like ext4 and XFS to ensure crash consistency. The ext4 journal (jbd2) in `fs/jbd2/` maintains a log of pending operations. Journal entries contain transaction IDs, operation types, and affected inodes. The `journal_t` structure manages the journal state. Operations are grouped into transactions that are atomically committed. Checkpoints mark points where the journal can be truncated. The `journal_start()` and `journal_stop()` functions bracket atomic operations.
+
+## Linux Source Files Reference
+- `fs/jbd2/journal.c` - Journal management (jbd2_journal_start, jbd2_journal_stop)
+- `fs/jbd2/commit.c` - Transaction commit (jbd2_journal_commit_transaction)
+- `include/linux/jbd2.h` - Journal structures (journal_t, transaction_t)
+- `fs/ext4/super.c` - Journal initialization
+
+## Task
+Implement a file system event journal that logs all operations for recovery and audit purposes.
+
+## Required Implementation
+
+You must implement the following functions using Linux kernel-compatible types:
+
+```c
+/**
+ * Initializes the journal to an empty state.
+ * @param j Pointer to the journal structure to initialize (must not be NULL)
+ */
+void journal_init(journal_t *j);
+
+/**
+ * Logs a filesystem operation to the journal.
+ * @param j Pointer to the journal (must not be NULL)
+ * @param op Operation type: OP_CREATE, OP_DELETE, OP_MODIFY, OP_CHMOD, etc.
+ * @param inode Inode number of the affected file
+ * @param path File path (must not be NULL, max length MAX_PATH-1)
+ * @return Sequence number assigned to the entry
+ */
+u64 journal_log(journal_t *j, journal_op_t op, int inode, const char *path);
+
+/**
+ * Logs a rename operation which involves two paths.
+ * @param j Pointer to the journal (must not be NULL)
+ * @param inode Inode number of the file being renamed
+ * @param old_path Original file path (must not be NULL)
+ * @param new_path New file path (must not be NULL)
+ * @return Sequence number assigned to the entry
+ */
+u64 journal_log_rename(journal_t *j, int inode, const char *old_path, const char *new_path);
+
+/**
+ * Commits all pending journal entries, marking them as durable.
+ * @param j Pointer to the journal (must not be NULL)
+ * @return 0 on success
+ */
+int journal_commit(journal_t *j);
+
+/**
+ * Creates a checkpoint, allowing entries before this point to be pruned.
+ * @param j Pointer to the journal (must not be NULL)
+ * @return 0 on success
+ */
+int journal_checkpoint(journal_t *j);
+
+/**
+ * Retrieves uncommitted journal entries since the last checkpoint for replay.
+ * @param j Pointer to the journal (must not be NULL)
+ * @param entries Array to store retrieved entries (must not be NULL)
+ * @param max_entries Maximum number of entries to retrieve
+ * @return Number of entries retrieved
+ */
+s32 journal_get_replay_entries(journal_t *j, journal_entry_t *entries, int max_entries);
+
+/**
+ * Returns the count of uncommitted journal entries.
+ * @param j Pointer to the journal (must not be NULL)
+ * @return Number of entries not yet committed
+ */
+u32 journal_uncommitted_count(journal_t *j);
+
+/**
+ * Prunes (deletes) committed entries that are before the current checkpoint.
+ * @param j Pointer to the journal (must not be NULL)
+ * @return 0 on success
+ */
+int journal_prune(journal_t *j);
+```
+
+
+## Provided Code (do not redefine)
+
+The test harness pre-defines the following types, constants, and structures. Do not redefine them in your solution:
+
+```c
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define MAX_JOURNAL_ENTRIES 1024
+#define MAX_PATH 256
+
+typedef enum {
+    OP_CREATE,
+    OP_DELETE,
+    OP_MODIFY,
+    OP_RENAME,
+    OP_CHMOD,
+    OP_COMMIT,
+    OP_CHECKPOINT
+} journal_op_t;
+
+typedef struct {
+    uint64_t seq_num;
+    time_t timestamp;
+    journal_op_t op;
+    int inode;
+    char path[MAX_PATH];
+    char new_path[MAX_PATH];
+    uint32_t mode;
+    bool committed;
+} journal_entry_t;
+
+typedef struct {
+    journal_entry_t entries[MAX_JOURNAL_ENTRIES];
+    int count;
+    uint64_t next_seq;
+    uint64_t commit_seq;
+    uint64_t checkpoint_seq;
+} journal_t;
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (70%)**: All tests pass, API behaves as specified
+2. **Performance (30%)**: Measured relative to a reference implementation
+
+**Performance Scoring:**
+Performance is evaluated by comparing your implementation's execution time against a reference implementation:
+- If your time is within 1.5x of reference: 100% of performance score
+- If your time is within 2.0x of reference: 75% of performance score
+- If your time is within 3.0x of reference: 50% of performance score
+- If your time exceeds 3.0x of reference: 0% of performance score
+
+This relative scoring ensures fair evaluation across different machines and environments.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

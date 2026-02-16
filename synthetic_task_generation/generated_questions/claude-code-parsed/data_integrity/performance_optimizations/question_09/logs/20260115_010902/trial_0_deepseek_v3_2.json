@@ -1,0 +1,41 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T01:22:46.715906",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "data_integrity/performance_optimizations/question_09",
+  "input_tokens": 1005,
+  "output_tokens": 3907,
+  "total_tokens": 4912,
+  "prompt_length": 4197,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Simulated spinlock for user-space testing */\ntypedef struct {\n    int lock;\n} spinlock_t;\n\n#define spin_lock_init(lock) ((lock)->lock = 0)\n#define spin_lock_irqsave(lock, flags) ((flags) = (lock)->lock, (lock)->lock = 1)\n#define spin_unlock_irqrestore(lock, flags) ((lock)->lock = (flags))\n\n/* Simplified page structure for testing */\nstruct page {\n    void *data;\n};\n\n/* Simulated lazy verified block */\nstruct lazy_verified_block {\n    struct page *page;\n    u32 stored_checksum;\n    bool verified;\n    bool valid;\n    spinlock_t lock;\n};\n\n/* CRC32 implementation for testing */\nstatic u32 crc32(u32 crc, const void *buf, size_t size) {\n    static const u32 table[256] = {0};\n    const unsigned char *p = buf;\n    \n    if (!table[0]) {\n        for (u32 i = 0; i < 256; i++) {\n            u32 c = i;\n            for (int j = 0; j < 8; j++) {\n                c = (c >> 1) ^ ((c & 1) ? 0xEDB88320 : 0);\n            }\n            table[i] = c;\n        }\n    }\n    \n    crc = ~crc;\n    while (size--) {\n        crc = (crc >> 8) ^ table[(crc ^ *p++) & 0xFF];\n    }\n    return ~crc;\n}\n\n/*\n * lazy_block_alloc - Allocate lazy verification wrapper\n * @page: page containing data\n * @checksum: stored checksum value\n *\n * Data is not verified until explicitly requested\n */\nstatic struct lazy_verified_block *lazy_block_alloc(struct page *page,\n                                                     u32 checksum)\n{\n    struct lazy_verified_block *block;\n\n    block = malloc(sizeof(*block));\n    if (!block)\n        return NULL;\n\n    block->page = page;\n    block->stored_checksum = checksum;\n    block->verified = false;\n    block->valid = false;\n    spin_lock_init(&block->lock);\n\n    return block;\n}\n\n/*\n * lazy_block_verify - Verify checksum on demand\n * @block: lazy block to verify\n *\n * Thread-safe verification - only computed once\n */\nstatic bool lazy_block_verify(struct lazy_verified_block *block)\n{\n    int flags;\n    bool result;\n\n    spin_lock_irqsave(&block->lock, flags);\n    if (!block->verified) {\n        u32 computed = crc32(0, block->page->data, 4096);\n        block->valid = (computed == block->stored_checksum);\n        block->verified = true;\n    }\n    result = block->valid;\n    spin_unlock_irqrestore(&block->lock, flags);\n\n    return result;\n}\n\n/*\n * lazy_block_get_data - Get data with optional verification\n * @block: lazy block\n * @force_verify: if true, verify before returning\n *\n * Returns page or NULL if verification fails\n */\nstatic struct page *lazy_block_get_data(struct lazy_verified_block *block,\n                                         bool force_verify)\n{\n    if (force_verify && !block->verified) {\n        if (!lazy_block_verify(block))\n            return NULL;\n    }\n    return block->page;\n}\n\n/*\n * lazy_block_free - Free lazy block\n * @block: block to free\n */\nstatic void lazy_block_free(struct lazy_verified_block *block)\n{\n    if (block)\n        free(block);\n}\n\n/*\n * integrity_verify_lazy - Main verification interface for dm-integrity\n * @block: lazy block to check\n * @data: buffer to verify against (for boundary check)\n * @size: size of data\n * @trust_boundary: if true, force verification before returning data\n *\n * This is the main function that would be called from dm-integrity.\n * It ensures verification happens before data crosses trust boundary.\n */\nstatic int integrity_verify_lazy(struct lazy_verified_block *block,\n                                 void *data, size_t size,\n                                 bool trust_boundary)\n{\n    struct page *page;\n    \n    /* Force verification if crossing trust boundary */\n    if (trust_boundary) {\n        if (!lazy_block_verify(block))\n            return -EIO;\n    }\n    \n    page = lazy_block_get_data(block, false);\n    if (!page)\n        return -EIO;\n        \n    /* Copy data to output buffer */\n    if (data && size <= 4096)\n        memcpy(data, page->data, size);\n        \n    return 0;\n}\n\n/*\n * process_read_request - Simulate processing a read request\n * @block: lazy block containing data\n * @user_buffer: buffer to copy data to (simulates user space)\n * @size: size to copy\n *\n * Demonstrates trust boundary enforcement: verification required\n * before copying to user-accessible buffer.\n */\nstatic int process_read_request(struct lazy_verified_block *block,\n                                void *user_buffer, size_t size)\n{\n    /* When crossing to user space, we must verify first */\n    return integrity_verify_lazy(block, user_buffer, size, true);\n}\n\n/*\n * speculative_read - Simulate speculative read\n * @block: lazy block containing data\n *\n * Demonstrates lazy verification: no verification for internal use.\n */\nstatic int speculative_read(struct lazy_verified_block *block)\n{\n    /* Internal speculative read - no verification needed */\n    struct page *page = lazy_block_get_data(block, false);\n    return page ? 0 : -EIO;\n}"
+  },
+  "score": 0.85,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.85,
+    "lazy_pattern_covered": true,
+    "security_covered": true,
+    "performance_covered": false,
+    "lazy_keywords_found": [
+      "lazy",
+      "on demand",
+      "verify",
+      "_verified",
+      "get_data"
+    ],
+    "security_keywords_found": [
+      "trust",
+      "boundary",
+      "before",
+      "must verify",
+      "use"
+    ],
+    "performance_keywords_found": [
+      "speculative"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

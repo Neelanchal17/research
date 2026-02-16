@@ -1,0 +1,286 @@
+# Basic Implementation Question 10: RAID-4 Full Stripe Write
+**Type:** UNIT_TEST
+**Difficulty:** Easy
+**Topics:** RAID, RAID-4, Full Stripe Write, Parallel I/O
+**Language:** C
+
+**Problem Statement:**
+Implement the RAID-4 full stripe write optimization. When writing a complete stripe (all data blocks in a row), we can compute parity directly from the new data without reading any old data. This is significantly more efficient than partial updates.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#define BLOCK_SIZE 64
+#define MAX_DISKS 8
+
+typedef struct {
+    int num_data_disks;
+    int parity_disk;
+    int blocks_per_disk;
+    uint8_t disks[MAX_DISKS][1000][BLOCK_SIZE];
+} RAID4Array;
+
+typedef struct {
+    int data_writes;
+    int parity_writes;
+    int data_reads;
+    int parity_reads;
+} RAID4IOStats;
+
+/* Initialize RAID-4 array */
+void raid4_init(RAID4Array *array, int num_data_disks, int blocks_per_disk);
+
+/* Write a full stripe - all data blocks for one stripe plus compute parity */
+RAID4IOStats raid4_write_full_stripe(RAID4Array *array, int stripe_num,
+                                      uint8_t *data_blocks[]);
+
+/* Write a partial stripe (single block update) */
+RAID4IOStats raid4_write_partial(RAID4Array *array, int stripe_num,
+                                  int data_disk, uint8_t *new_data);
+
+/* Read a full stripe */
+RAID4IOStats raid4_read_full_stripe(RAID4Array *array, int stripe_num,
+                                     uint8_t *data_out[]);
+
+/* Verify stripe parity */
+bool raid4_verify_stripe(RAID4Array *array, int stripe_num);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+
+#define BLOCK_SIZE 64
+#define MAX_DISKS 8
+
+typedef struct {
+    int num_data_disks;
+    int parity_disk;
+    int blocks_per_disk;
+    uint8_t disks[MAX_DISKS][1000][BLOCK_SIZE];
+} RAID4Array;
+
+typedef struct {
+    int data_writes;
+    int parity_writes;
+    int data_reads;
+    int parity_reads;
+} RAID4IOStats;
+
+/* Student implementation */
+__STUDENT_CODE__
+
+int main() {
+    RAID4Array array;
+    RAID4IOStats stats;
+    int passed = 0;
+
+    /* Test 1: Full stripe write with 4 data disks */
+    raid4_init(&array, 4, 100);
+
+    uint8_t block0[BLOCK_SIZE], block1[BLOCK_SIZE];
+    uint8_t block2[BLOCK_SIZE], block3[BLOCK_SIZE];
+    memset(block0, 0x11, BLOCK_SIZE);
+    memset(block1, 0x22, BLOCK_SIZE);
+    memset(block2, 0x33, BLOCK_SIZE);
+    memset(block3, 0x44, BLOCK_SIZE);
+
+    uint8_t *blocks[] = {block0, block1, block2, block3};
+    stats = raid4_write_full_stripe(&array, 0, blocks);
+
+    /* Full stripe: 4 data writes + 1 parity write, 0 reads */
+    if (stats.data_writes == 4 && stats.parity_writes == 1 &&
+        stats.data_reads == 0 && stats.parity_reads == 0) {
+        printf("Test 1 (full stripe IO count): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (full stripe IO count): FAIL\n");
+    }
+
+    /* Test 2: Verify parity is correct after full stripe write */
+    if (raid4_verify_stripe(&array, 0)) {
+        printf("Test 2 (parity correctness): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (parity correctness): FAIL\n");
+    }
+
+    /* Test 3: Partial write IO count (subtractive parity) */
+    uint8_t new_block[BLOCK_SIZE];
+    memset(new_block, 0xAA, BLOCK_SIZE);
+    stats = raid4_write_partial(&array, 0, 1, new_block);
+
+    /* Partial: 1 data read, 1 parity read, 1 data write, 1 parity write */
+    if (stats.data_writes == 1 && stats.parity_writes == 1 &&
+        stats.data_reads == 1 && stats.parity_reads == 1) {
+        printf("Test 3 (partial write IO count): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (partial write IO count): FAIL (dr=%d pr=%d dw=%d pw=%d)\n",
+               stats.data_reads, stats.parity_reads,
+               stats.data_writes, stats.parity_writes);
+    }
+
+    /* Test 4: Parity still correct after partial write */
+    if (raid4_verify_stripe(&array, 0)) {
+        printf("Test 4 (parity after partial): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (parity after partial): FAIL\n");
+    }
+
+    /* Test 5: Data actually updated */
+    if (memcmp(array.disks[1][0], new_block, BLOCK_SIZE) == 0) {
+        printf("Test 5 (data updated): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (data updated): FAIL\n");
+    }
+
+    /* Test 6: Read full stripe */
+    uint8_t *read_blocks[4];
+    uint8_t rb0[BLOCK_SIZE], rb1[BLOCK_SIZE], rb2[BLOCK_SIZE], rb3[BLOCK_SIZE];
+    read_blocks[0] = rb0; read_blocks[1] = rb1;
+    read_blocks[2] = rb2; read_blocks[3] = rb3;
+
+    stats = raid4_read_full_stripe(&array, 0, read_blocks);
+    bool read_ok = (memcmp(rb0, block0, BLOCK_SIZE) == 0) &&
+                   (memcmp(rb1, new_block, BLOCK_SIZE) == 0) &&
+                   (memcmp(rb2, block2, BLOCK_SIZE) == 0) &&
+                   (memcmp(rb3, block3, BLOCK_SIZE) == 0);
+    if (read_ok && stats.data_reads == 4) {
+        printf("Test 6 (read full stripe): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (read full stripe): FAIL\n");
+    }
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void raid4_init(RAID4Array *array, int num_data_disks, int blocks_per_disk) {
+    array->num_data_disks = num_data_disks;
+    array->parity_disk = num_data_disks;  /* Parity on last disk */
+    array->blocks_per_disk = blocks_per_disk;
+    memset(array->disks, 0, sizeof(array->disks));
+}
+
+RAID4IOStats raid4_write_full_stripe(RAID4Array *array, int stripe_num,
+                                      uint8_t *data_blocks[]) {
+    RAID4IOStats stats = {0, 0, 0, 0};
+
+    /* Write all data blocks */
+    for (int d = 0; d < array->num_data_disks; d++) {
+        memcpy(array->disks[d][stripe_num], data_blocks[d], BLOCK_SIZE);
+        stats.data_writes++;
+    }
+
+    /* Compute parity by XORing all data blocks */
+    uint8_t parity[BLOCK_SIZE];
+    memset(parity, 0, BLOCK_SIZE);
+    for (int d = 0; d < array->num_data_disks; d++) {
+        for (int i = 0; i < BLOCK_SIZE; i++) {
+            parity[i] ^= data_blocks[d][i];
+        }
+    }
+
+    /* Write parity */
+    memcpy(array->disks[array->parity_disk][stripe_num], parity, BLOCK_SIZE);
+    stats.parity_writes++;
+
+    return stats;
+}
+
+RAID4IOStats raid4_write_partial(RAID4Array *array, int stripe_num,
+                                  int data_disk, uint8_t *new_data) {
+    RAID4IOStats stats = {0, 0, 0, 0};
+
+    /* Read old data */
+    uint8_t old_data[BLOCK_SIZE];
+    memcpy(old_data, array->disks[data_disk][stripe_num], BLOCK_SIZE);
+    stats.data_reads++;
+
+    /* Read old parity */
+    uint8_t old_parity[BLOCK_SIZE];
+    memcpy(old_parity, array->disks[array->parity_disk][stripe_num], BLOCK_SIZE);
+    stats.parity_reads++;
+
+    /* Compute new parity: P_new = P_old XOR D_old XOR D_new */
+    uint8_t new_parity[BLOCK_SIZE];
+    for (int i = 0; i < BLOCK_SIZE; i++) {
+        new_parity[i] = old_parity[i] ^ old_data[i] ^ new_data[i];
+    }
+
+    /* Write new data */
+    memcpy(array->disks[data_disk][stripe_num], new_data, BLOCK_SIZE);
+    stats.data_writes++;
+
+    /* Write new parity */
+    memcpy(array->disks[array->parity_disk][stripe_num], new_parity, BLOCK_SIZE);
+    stats.parity_writes++;
+
+    return stats;
+}
+
+RAID4IOStats raid4_read_full_stripe(RAID4Array *array, int stripe_num,
+                                     uint8_t *data_out[]) {
+    RAID4IOStats stats = {0, 0, 0, 0};
+
+    for (int d = 0; d < array->num_data_disks; d++) {
+        memcpy(data_out[d], array->disks[d][stripe_num], BLOCK_SIZE);
+        stats.data_reads++;
+    }
+
+    return stats;
+}
+
+bool raid4_verify_stripe(RAID4Array *array, int stripe_num) {
+    uint8_t computed_parity[BLOCK_SIZE];
+    memset(computed_parity, 0, BLOCK_SIZE);
+
+    /* XOR all data blocks */
+    for (int d = 0; d < array->num_data_disks; d++) {
+        for (int i = 0; i < BLOCK_SIZE; i++) {
+            computed_parity[i] ^= array->disks[d][stripe_num][i];
+        }
+    }
+
+    /* Compare with stored parity */
+    return memcmp(computed_parity,
+                  array->disks[array->parity_disk][stripe_num],
+                  BLOCK_SIZE) == 0;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 5/6 (83%)
+
+**Answer Derivation:**
+Full stripe writes are optimal in RAID-4/5:
+- Write N data blocks + 1 parity = N+1 writes, 0 reads
+- Parity computed fresh from all new data
+
+Partial writes require subtractive method:
+- Read old data + old parity (2 reads)
+- Write new data + new parity (2 writes)
+- Total: 4 I/Os vs N+1 for full stripe

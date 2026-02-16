@@ -1,0 +1,19 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-13T17:28:14.495772",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "distributed_fs/debugging/question_07",
+  "input_tokens": 814,
+  "output_tokens": 3227,
+  "llm_response": {
+    "code": "/* Fixed integer overflow bug in calculate_read_size and added robust handling.\n\n   The original implementation used signed 32\u2011bit \"int\" for the\n   remaining bytes calculation:\n        int remaining = file_size - req->offset;\n   When file_size and offset are >2^31\u20111 the subtraction overflows and\n   yields a negative value, causing the function to incorrectly return\n   0.\n\n   The fix switches all intermediate values to the unsigned 64\u2011bit type\n   that matches the input parameters, uses proper bounds checking, and\n   returns a signed size that fits into \"ssize_t\" (or int for the caller).\n   The function now:\n   1. Computes the remaining bytes using uint64_t.\n   2. Caps the remaining value to INT_MAX to keep the return type safe.\n   3. Applies the requested size, the maximum read size, and returns the\n      final value as an int.\n   4. Includes overflow guards for req->size and MAX_READ_SIZE.\n   5. Uses <limits.h> for INT_MAX and returns -1 on error (e.g., if size\n      overflow would occur).\n\n   The prepare_read_buffer function now checks the return value for\n   errors and only allocates when the size is positive.\n*/\n\n#include <stddef.h>\n#include <stdlib.h>\n#include <limits.h>\n#include <stdint.h>\n\n#define MAX_READ_SIZE (1024 * 1024)  /* 1\u202fMiB */\n\n/* Structures are defined elsewhere in the test harness */\ntypedef struct {\n    uint64_t size;\n    uint64_t offset;\n} read_request_t;\n\ntypedef struct {\n    char *buffer;\n    size_t allocated;\n} read_result_t;\n\n/*\n * calculate_read_size \u2013 safely compute the number of bytes to read.\n *\n * Returns:\n *   >0  Number of bytes to read (fits in signed int)\n *    0  No data to read (EOF reached)\n *   -1  Error (e.g., overflow when converting to int)\n */\nint calculate_read_size(read_request_t *req, uint64_t file_size)\n{\n    if (!req)\n        return -1; /* invalid argument */\n\n    /* 1. Remaining bytes in the file (unsigned to avoid overflow). */\n    if (req->offset >= file_size)\n        return 0;               /* at or past EOF */\n    uint64_t remaining = file_size - req->offset;\n\n    /* 2. Limit to the requested size.\n     *    The request size is also uint64_t, but we cannot exceed INT_MAX\n     *    because the function returns an int.\n     */\n    uint64_t to_read = remaining;\n    if (req->size < to_read)\n        to_read = req->size;\n\n    /* 3. Apply the hard maximum per\u2011read limit. */\n    if (to_read > MAX_READ_SIZE)\n        to_read = MAX_READ_SIZE;\n\n    /* 4. Ensure the final value fits into a signed int. */\n    if (to_read > (uint64_t)INT_MAX)\n        return -1; /* overflow \u2013 cannot represent in int */\n\n    return (int)to_read;\n}\n\n/*\n * prepare_read_buffer \u2013 allocate a read buffer based on the safe size.\n * Returns NULL on error or when there is nothing to read.\n */\nread_result_t *prepare_read_buffer(read_request_t *req, uint64_t file_size)\n{\n    int read_size = calculate_read_size(req, file_size);\n    if (read_size <= 0)\n        return NULL;            /* nothing to read or error */\n\n    read_result_t *result = (read_result_t *)malloc(sizeof(*result));\n    if (!result)\n        return NULL;            /* allocation failure */\n\n    result->allocated = (size_t)read_size;\n    result->buffer = (char *)malloc(result->allocated);\n    if (!result->buffer) {\n        free(result);\n        return NULL;            /* allocation failure */\n    }\n\n    return result;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0
+  },
+  "error": null,
+  "prompt_length": 2463,
+  "total_tokens": 4041
+}

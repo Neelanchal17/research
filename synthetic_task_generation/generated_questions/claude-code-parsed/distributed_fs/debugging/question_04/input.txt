@@ -1,0 +1,112 @@
+# File Read Position Issue
+
+## Background
+NFS clients read data in blocks and must correctly calculate offsets when reading from files. The client maintains a local read position and converts it to server-side offsets for READ RPC calls.
+
+## Problem Description
+Users report that reading large files occasionally returns corrupted data or skips bytes. The problem occurs at block boundaries when reading sequentially through a file.
+
+## Context
+A file read operation returns incorrect amount of data, causing subsequent file offsets to be wrong. The extra bytes contain garbage.
+
+
+## Buggy Code
+```c
+ 1  #include <stdint.h>
+ 2  #include <string.h>
+ 3  #include <stdlib.h>
+ 4  #define BLOCK_SIZE 4096
+ 5  typedef struct {
+ 6      uint64_t file_size;
+ 7      uint64_t position;
+ 8  } file_handle_t;
+ 9  typedef struct {
+10      char data[BLOCK_SIZE];
+11      size_t valid_bytes;
+12  } read_buffer_t;
+13  int rpc_read(uint64_t offset, char *buf, size_t count);
+14  int read_file(file_handle_t *fh, char *user_buf, size_t count) {
+15      size_t total_read = 0;
+16      while (total_read < count && fh->position < fh->file_size) {
+17          uint64_t block_num = fh->position / BLOCK_SIZE;
+18          uint64_t block_offset = fh->position % BLOCK_SIZE;
+19          uint64_t server_offset = block_num * BLOCK_SIZE;
+20          read_buffer_t buf;
+21          int bytes = rpc_read(server_offset, buf.data, BLOCK_SIZE);
+22          if (bytes <= 0) break;
+23          buf.valid_bytes = bytes;
+24          size_t bytes_in_block = buf.valid_bytes - block_offset;
+25          size_t to_copy = count - total_read;
+26          if (to_copy > bytes_in_block) {
+27              to_copy = bytes_in_block;
+28          }
+29          memcpy(user_buf + total_read, buf.data + block_offset, to_copy);
+30          total_read += to_copy;
+31          fh->position += to_copy + 1;
+32      }
+33      return total_read;
+34  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Packet header size miscalculation at line 17
+B) Position increment error at line 31 - adds extra 1 to position causing bytes to be skipped
+C) Buffer boundary check missing at line 20
+D) Network MTU alignment at line 26
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define BLOCK_SIZE 64
+
+typedef struct {
+    uint64_t file_size;
+    uint64_t position;
+} file_handle_t;
+
+typedef struct {
+    char data[BLOCK_SIZE];
+    size_t valid_bytes;
+} read_buffer_t;
+
+/* Helper functions provided by test harness */
+int rpc_read(uint64_t offset, char *buf, size_t count);
+void setup_file(const char *data, size_t size);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

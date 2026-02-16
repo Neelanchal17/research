@@ -1,0 +1,27 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-16T11:48:44.067326",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "distributed_fs/debugging/question_01",
+  "input_tokens": 1068,
+  "output_tokens": 1014,
+  "total_tokens": 2082,
+  "prompt_length": 3712,
+  "llm_response": {
+    "answer": "B",
+    "code": "/*\n * Fixed implementation of lookup_inode that validates the generation number\n * contained in the NFS file handle.  If the generation stored in the inode\n * does not match the generation in the handle, the handle is considered stale\n * and NULL is returned, causing the caller (nfs_read) to report ESTALE.\n */\n\n#include <errno.h>\n\n/*\n * Look up an inode in the table using the file handle.  The function now\n * verifies:\n *   1. The inode index is within range.\n *   2. The inode slot is allocated (generation != 0).\n *   3. The generation number in the inode matches the generation number\n *      supplied by the caller (fh->generation).\n * If any of these checks fail, NULL is returned to indicate a stale handle.\n */\nstatic inode_t *lookup_inode(inode_table_t *table, const nfs_fh_t *fh)\n{\n    /* 1. Bounds check */\n    if (fh->inode >= (uint32_t)table->max_inodes) {\n        return NULL;\n    }\n\n    inode_t *inode = &table->inodes[fh->inode];\n\n    /* 2. Inode must be allocated \u2013 generation == 0 means free slot */\n    if (inode->generation == 0) {\n        return NULL;\n    }\n\n    /* 3. Generation number must match the one stored in the handle.\n     *    A mismatch means the inode has been recycled after the original\n     *    file was deleted, so the handle is stale.\n     */\n    if (inode->generation != fh->generation) {\n        return NULL;\n    }\n\n    return inode;\n}\n\n/*\n * Read operation \u2013 unchanged except that it now receives a proper lookup\n * function that validates the generation number.  The function returns 0 on\n * success and -1 (ESTALE) on failure.\n */\nint nfs_read(inode_table_t *table, const nfs_fh_t *fh,\n            uint64_t offset, void *buf, size_t count)\n{\n    inode_t *inode = lookup_inode(table, fh);\n    if (inode == NULL) {\n        /* Stale file handle */\n        errno = ESTALE;\n        return -1;\n    }\n\n    /* Simple bounds\u2011checking read \u2013 real implementation would copy data\n     * from the inode's storage.  Here we just simulate success.\n     */\n    if (offset > inode->size) {\n        errno = EINVAL;          /* offset beyond EOF */\n        return -1;\n    }\n\n    /* Clamp count to the amount that can be read */\n    uint64_t readable = inode->size - offset;\n    if ((uint64_t)count > readable) {\n        count = (size_t)readable;\n    }\n\n    /* In a full filesystem the data would be copied into buf.  For the\n     * purposes of this exercise we simply zero the buffer to indicate that\n     * the read succeeded.\n     */\n    if (buf && count > 0) {\n        memset(buf, 0, count);\n    }\n\n    return 0;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "mcq_correct": true,
+    "code_compiled": true,
+    "tests_passed": 4,
+    "tests_total": 4,
+    "output": "Test 1 (valid handle): PASS\nTest 2 (stale handle): PASS\nTest 3 (out of bounds): PASS\nTest 4 (unallocated): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

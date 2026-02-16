@@ -1,0 +1,30 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T10:12:08.901093",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "file_system_implementation/new_feature_development/question_09",
+  "input_tokens": 1265,
+  "output_tokens": 2963,
+  "total_tokens": 4228,
+  "prompt_length": 4912,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n\n#define BLOCK_SIZE 64\n#define MAX_BLOCKS 32\n\nvoid sparse_init(struct sparse_file *sf) {\n    sf->extent_count = 0;\n    sf->file_size = 0;\n    sf->blocks_allocated = 0;\n    for (int i = 0; i < 16; i++) {\n        sf->extents[i].valid = false;\n    }\n}\n\nint sparse_write(struct sparse_file *sf, uint32_t offset, uint32_t length, uint32_t phys_block) {\n    if (sf->extent_count >= 16) return -1;\n    uint32_t logical_start = offset / BLOCK_SIZE;\n    \n    // Check for overlap with existing extents\n    for (int i = 0; i < sf->extent_count; i++) {\n        struct extent *e = &sf->extents[i];\n        if (!e->valid) continue;\n        uint32_t e_end = e->logical_start + e->length;\n        uint32_t new_end = logical_start + length;\n        if (logical_start < e_end && new_end > e->logical_start) {\n            return -1; // Overlap not allowed\n        }\n    }\n    \n    // Add new extent\n    struct extent *e = &sf->extents[sf->extent_count];\n    e->logical_start = logical_start;\n    e->physical_block = phys_block;\n    e->length = length;\n    e->valid = true;\n    sf->extent_count++;\n    \n    // Update file size and allocated blocks\n    uint32_t end_byte = offset + length * BLOCK_SIZE;\n    if (end_byte > sf->file_size) sf->file_size = end_byte;\n    sf->blocks_allocated += length;\n    return 0;\n}\n\nbool sparse_is_hole(struct sparse_file *sf, uint32_t block) {\n    for (int i = 0; i < sf->extent_count; i++) {\n        struct extent *e = &sf->extents[i];\n        if (!e->valid) continue;\n        if (block >= e->logical_start && block < e->logical_start + e->length) {\n            return false;\n        }\n    }\n    return true;\n}\n\nint sparse_punch_hole(struct sparse_file *sf, uint32_t start_block, uint32_t count) {\n    if (count == 0) return 0;\n    uint32_t end_block = start_block + count - 1;\n    \n    for (int i = 0; i < sf->extent_count; i++) {\n        struct extent *e = &sf->extents[i];\n        if (!e->valid) continue;\n        \n        uint32_t e_start = e->logical_start;\n        uint32_t e_end = e->logical_start + e->length - 1;\n        \n        // No overlap\n        if (end_block < e_start || start_block > e_end) continue;\n        \n        // Full overlap: remove entire extent\n        if (start_block <= e_start && end_block >= e_end) {\n            sf->blocks_allocated -= e->length;\n            e->valid = false;\n            continue;\n        }\n        \n        // Partial overlap cases\n        // Overlap at beginning of extent\n        if (start_block <= e_start && end_block >= e_start && end_block < e_end) {\n            uint32_t overlap = end_block - e_start + 1;\n            e->logical_start += overlap;\n            e->physical_block += overlap;\n            e->length -= overlap;\n            sf->blocks_allocated -= overlap;\n            continue;\n        }\n        \n        // Overlap at end of extent\n        if (start_block > e_start && start_block <= e_end && end_block >= e_end) {\n            uint32_t overlap = e_end - start_block + 1;\n            e->length -= overlap;\n            sf->blocks_allocated -= overlap;\n            continue;\n        }\n        \n        // Hole completely inside extent (requires splitting)\n        if (start_block > e_start && end_block < e_end) {\n            if (sf->extent_count >= 16) return -1; // No room to split\n            \n            uint32_t left_len = start_block - e_start;\n            uint32_t right_len = e_end - end_block;\n            uint32_t overlap = count;\n            \n            // Create right extent\n            struct extent *right = &sf->extents[sf->extent_count];\n            right->logical_start = end_block + 1;\n            right->physical_block = e->physical_block + left_len + overlap;\n            right->length = right_len;\n            right->valid = true;\n            sf->extent_count++;\n            \n            // Adjust current extent (becomes left part)\n            e->length = left_len;\n            \n            sf->blocks_allocated -= overlap;\n        }\n    }\n    \n    // Compact extent array\n    int valid_idx = 0;\n    for (int i = 0; i < sf->extent_count; i++) {\n        if (sf->extents[i].valid) {\n            if (valid_idx != i) {\n                memcpy(&sf->extents[valid_idx], &sf->extents[i], sizeof(struct extent));\n            }\n            valid_idx++;\n        }\n    }\n    sf->extent_count = valid_idx;\n    \n    return 0;\n}\n\nuint32_t sparse_get_allocated(struct sparse_file *sf) {\n    return sf->blocks_allocated;\n}\n\nint sparse_lookup(struct sparse_file *sf, uint32_t logical_block) {\n    for (int i = 0; i < sf->extent_count; i++) {\n        struct extent *e = &sf->extents[i];\n        if (!e->valid) continue;\n        if (logical_block >= e->logical_start && \n            logical_block < e->logical_start + e->length) {\n            return e->physical_block + (logical_block - e->logical_start);\n        }\n    }\n    return -1;\n}"
+  },
+  "score": 0.6222222222222221,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6222222222222221,
+    "correctness_score": 0.8888888888888888,
+    "performance_score": 0.0,
+    "student_time": 0.001647,
+    "ref_time": 0.000389,
+    "time_ratio": 4.233933161953727,
+    "compiled": true,
+    "passed": 8,
+    "total": 9,
+    "output": "Test 1 (write extent): PASS\nTest 2 (detect hole): PASS\nTest 3 (punch hole): PASS\nTest 4 (allocated 3): PASS\nTest 5 (stress): PASS\nTest 6 (large extent): PASS\nTest 7 (multi extent): PASS\nTest 8 (punch all): PASS\nTest 9 (tracking): FAIL (got 10)\nScore: 8/9\nPERF_TIME: 0.001647\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

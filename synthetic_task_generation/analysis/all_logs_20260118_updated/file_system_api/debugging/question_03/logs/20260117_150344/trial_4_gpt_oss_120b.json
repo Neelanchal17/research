@@ -1,0 +1,27 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T15:23:19.071400",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "file_system_api/debugging/question_03",
+  "input_tokens": 1048,
+  "output_tokens": 1386,
+  "total_tokens": 2434,
+  "prompt_length": 3843,
+  "llm_response": {
+    "answer": "B) Incomplete path validation at lines 22-25 and 27-32 - validation not called before path construction",
+    "code": "/*\n * Secure implementation of open_user_file.\n * It validates the user\u2011provided filename, constructs a candidate path,\n * canonicalises it with realpath (which resolves \"..\" and any symlinks),\n * and finally checks that the resolved path is still inside BASE_DIR.\n *\n * The function returns 0 on success and -1 on any error, setting errno\n * appropriately (EINVAL for bad input, ENAMETOOLONG/ERANGE for buffer\n * size problems, EACCES for a path outside the allowed directory).\n */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define BASE_DIR \"/var/data\"\n\n/* Helper declared in the harness \u2013 we just use it */\nextern char *realpath(const char *path, char *resolved_path);\n\n/* Forward declaration of a stricter safety check used internally */\nstatic bool filename_is_safe(const char *filename);\n\nint open_user_file(const char *filename, char *full_path, u32 path_size)\n{\n    char candidate[MAX_PATH];      /* temporary buffer for BASE_DIR + filename */\n    char resolved[MAX_PATH];       /* buffer for realpath output */\n    size_t base_len;\n    size_t needed;\n\n    if (!filename || !full_path || path_size == 0) {\n        errno = EINVAL;\n        return -1;\n    }\n\n    /* Very basic sanity check \u2013 no embedded '/' and no \"..\" sequences */\n    if (!filename_is_safe(filename)) {\n        errno = EINVAL;\n        return -1;\n    }\n\n    /* Build the candidate path. snprintf returns the number of characters that would\n       have been written not counting the terminating null. */\n    needed = snprintf(candidate, sizeof(candidate), \"%s/%s\", BASE_DIR, filename);\n    if (needed >= sizeof(candidate)) {          /* overflow while building */\n        errno = ENAMETOOLONG;\n        return -1;\n    }\n\n    /* Resolve symlinks, \".\" and \"..\" components safely. */\n    if (!realpath(candidate, resolved)) {\n        /* realpath fails \u2013 could be because the path does not exist, or other I/O error.\n           For the purpose of this API we treat it as an invalid request. */\n        errno = EINVAL;\n        return -1;\n    }\n\n    base_len = strlen(BASE_DIR);\n    /* Ensure the resolved path is a sub\u2011path of BASE_DIR.\n       It must start with BASE_DIR and either be exactly BASE_DIR or have a '/' following it. */\n    if (strncmp(resolved, BASE_DIR, base_len) != 0 ||\n        (resolved[base_len] != '\\0' && resolved[base_len] != '/')) {\n        errno = EACCES;   /* attempt to escape the restricted directory */\n        return -1;\n    }\n\n    /* Finally copy the resolved safe path into the caller's buffer. */\n    needed = strlen(resolved) + 1;   /* include terminating NUL */\n    if (needed > path_size) {\n        errno = ERANGE;   /* caller's buffer too small */\n        return -1;\n    }\n    memcpy(full_path, resolved, needed);\n\n    return 0;\n}\n\n/* ---------------------------------------------------------------------------\n * Helper: filename_is_safe\n * ---------------------------------------------------------------------------\n * A filename supplied by the user must not contain path separators, \"..\" or\n * any empty components. It may be a simple name such as \"file.txt\" or even an\n * empty string (which we reject as invalid). The check is deliberately strict\n * because the surrounding code will prepend the trusted BASE_DIR.\n */\nstatic bool filename_is_safe(const char *filename)\n{\n    if (!filename || *filename == '\\0')\n        return false;\n\n    /* Disallow any '/' characters \u2013 we only accept a plain filename. */\n    if (strchr(filename, '/'))\n        return false;\n\n    /* Disallow explicit \"..\" components. Searching for the substring is\n       sufficient because we already rejected '/' characters. */\n    if (strstr(filename, \"..\"))\n        return false;\n\n    return true;\n}\n"
+  },
+  "score": 0.9166666666666667,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.9166666666666667,
+    "line_score": 0.3,
+    "compiled": true,
+    "passed": 5,
+    "total": 6,
+    "output": "Test 1 (normal file): PASS\nTest 2 (parent traversal): PASS\nTest 3 (absolute path): PASS\nTest 4 (hidden file): FAIL\nTest 5 (subdir path): PASS\nTest 6 (empty name): PASS\nScore: 5/6\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,168 @@
+# Performance Optimizations Question 7: Selective Scrubbing for btrfs
+
+## Background
+Optimizing data integrity operations is critical for high-performance storage systems. The Linux kernel's btrfs filesystem implements scrubbing to verify data integrity. Selective scrubbing based on data temperature and error history can significantly reduce scrub overhead while maintaining data protection. Hot data (recently accessed) can be skipped since it was verified on access, while error-prone zones should be scrubbed more frequently.
+
+## Linux Source Files Reference
+- fs/btrfs/scrub.c - Btrfs scrub implementation
+- fs/btrfs/dev-replace.c - Device replacement and statistics
+- include/linux/time.h - Kernel time functions
+
+## Current System
+- Scrubs all blocks uniformly
+- Weekly full scrub takes 48 hours
+- 90% of data is cold (rarely accessed)
+
+## Optimization Task
+Implement a selective scrubbing scheduler that categorizes zones by temperature and error history, then decides which zones need scrubbing based on their category and time since last scrub.
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <time.h>
+
+#define MAX_ZONES 128
+#define ZONE_SIZE_GIB 1
+
+typedef uint64_t u64;
+typedef uint32_t u32;
+
+typedef enum {
+    TEMP_HOT,     /* accessed in last 24h - skip (verified on access) */
+    TEMP_WARM,    /* accessed in last week - scrub monthly */
+    TEMP_COLD,    /* not accessed in 30+ days - scrub weekly */
+    TEMP_ERROR    /* in error zone - scrub daily */
+} ZoneTemperature;
+
+typedef struct {
+    u64 zone_id;
+    u64 start_offset;
+    u64 end_offset;
+    u64 last_access_time;     /* timestamp of last access */
+    u64 last_scrub_time;      /* timestamp of last scrub */
+    u32 error_count;          /* number of errors detected */
+    ZoneTemperature temp;
+    bool needs_scrub;
+} ScrubZone;
+
+typedef struct {
+    ScrubZone zones[MAX_ZONES];
+    int zone_count;
+    u64 current_time;         /* current timestamp in seconds */
+} SelectiveScrubber;
+
+/* Time constants in seconds */
+#define HOUR_SECS  3600
+#define DAY_SECS   86400
+#define WEEK_SECS  604800
+#define MONTH_SECS 2592000
+```
+
+**Required Implementation:**
+```c
+/*
+ * scrub_init - Initialize the selective scrubber
+ * @ss: pointer to SelectiveScrubber structure
+ * @current_time: current timestamp in seconds
+ *
+ * Initialize all zones to empty state and set current time.
+ */
+void scrub_init(SelectiveScrubber *ss, u64 current_time);
+
+/*
+ * scrub_add_zone - Add a zone to the scrubber
+ * @ss: pointer to SelectiveScrubber
+ * @zone_id: unique identifier for the zone
+ * @start_offset: starting byte offset
+ * @end_offset: ending byte offset
+ *
+ * Return: true if zone added, false if full
+ */
+bool scrub_add_zone(SelectiveScrubber *ss, u64 zone_id, u64 start_offset, u64 end_offset);
+
+/*
+ * scrub_record_access - Record an access to a zone
+ * @ss: pointer to SelectiveScrubber
+ * @zone_id: zone that was accessed
+ *
+ * Updates the last_access_time for the zone.
+ */
+void scrub_record_access(SelectiveScrubber *ss, u64 zone_id);
+
+/*
+ * scrub_record_error - Record an error in a zone
+ * @ss: pointer to SelectiveScrubber
+ * @zone_id: zone where error occurred
+ *
+ * Increments the error_count for the zone.
+ */
+void scrub_record_error(SelectiveScrubber *ss, u64 zone_id);
+
+/*
+ * scrub_categorize_zone - Determine temperature category for a zone
+ * @ss: pointer to SelectiveScrubber
+ * @zone: pointer to the zone to categorize
+ *
+ * Sets zone->temp based on:
+ * - TEMP_ERROR if error_count > 0
+ * - TEMP_HOT if accessed within 24 hours
+ * - TEMP_WARM if accessed within 7 days
+ * - TEMP_COLD otherwise (30+ days or never)
+ */
+void scrub_categorize_zone(SelectiveScrubber *ss, ScrubZone *zone);
+
+/*
+ * scrub_should_scrub - Determine if a zone needs scrubbing now
+ * @ss: pointer to SelectiveScrubber
+ * @zone: pointer to the zone to check
+ *
+ * Based on temperature:
+ * - TEMP_ERROR: scrub if last scrub was > 24 hours ago
+ * - TEMP_COLD: scrub if last scrub was > 7 days ago
+ * - TEMP_WARM: scrub if last scrub was > 30 days ago
+ * - TEMP_HOT: never scrub (verified on access)
+ *
+ * Return: true if zone should be scrubbed
+ */
+bool scrub_should_scrub(SelectiveScrubber *ss, ScrubZone *zone);
+
+/*
+ * scrub_get_pending - Get list of zones that need scrubbing
+ * @ss: pointer to SelectiveScrubber
+ * @pending_ids: output array for zone IDs needing scrub
+ * @max_pending: maximum number of IDs to return
+ *
+ * Categorizes all zones and checks which need scrubbing.
+ * Sets needs_scrub flag on each zone.
+ *
+ * Return: number of zones needing scrub
+ */
+int scrub_get_pending(SelectiveScrubber *ss, u64 *pending_ids, int max_pending);
+
+/*
+ * scrub_mark_complete - Mark a zone as scrubbed
+ * @ss: pointer to SelectiveScrubber
+ * @zone_id: zone that was scrubbed
+ *
+ * Updates last_scrub_time to current_time and clears needs_scrub.
+ */
+void scrub_mark_complete(SelectiveScrubber *ss, u64 zone_id);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

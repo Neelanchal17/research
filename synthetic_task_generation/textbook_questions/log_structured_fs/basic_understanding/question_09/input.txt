@@ -1,0 +1,45 @@
+# LFS Simulator: Hard Links
+
+## Background
+
+In Unix-like file systems, hard links allow multiple directory entries to point to the same inode. This means a single file's data can be accessed through multiple pathnames. The inode tracks the number of hard links through its reference count field. When a hard link is created, no new data blocks are allocated - only directory entries are updated. Understanding hard links in LFS reveals how the reference counting mechanism works alongside the log-structured approach.
+
+## Question
+
+The LFS simulator supports hard links as well. Run the following to study how they work: ./lfs.py -L c,/foo:l,/foo,/bar:l,/foo,/goo -o -i. What blocks are written out when a hard link is created? How is this similar to just creating a new file, and how is it different? How does the reference count field change as links are created?
+
+## Expected Answer
+
+Running: ./lfs.py -L c,/foo:l,/foo,/bar:l,/foo,/goo -o -i
+
+**Command sequence:**
+1. c,/foo - Create file /foo
+2. l,/foo,/bar - Create hard link /bar -> /foo's inode
+3. l,/foo,/goo - Create hard link /goo -> /foo's inode
+
+**Blocks written for hard link creation:** When creating link /bar:
+1. New root directory data block (with entry [bar, 1] added, same inode number as foo)
+2. New root inode (updated pointer to new dir data)
+3. New version of /foo's inode (refs incremented from 1 to 2)
+4. New imap chunk When creating link /goo:
+1. New root directory data block (with entry [goo, 1] added)
+2. New root inode (updated pointer)
+3. New version of /foo's inode (refs incremented from 2 to 3)
+4. New imap chunk
+
+**Similarities to file creation:**
+- Parent directory is updated with new entry
+- Parent inode is updated
+- Imap chunk is written
+- Log-structured approach (all writes append)
+
+**Differences from file creation:**
+- NO new inode number allocated (link points to existing inode)
+- NO new file inode created (uses existing inode)
+- Existing file's inode IS updated (ref count incremented)
+- Directory entry points to existing inode number (not a new one)
+
+**Reference count changes:**
+- After c,/foo: refs = 1 (one link from /foo)
+- After l,/foo,/bar: refs = 2 (links from /foo and /bar)
+- After l,/foo,/goo: refs = 3 (links from /foo, /bar, and /goo) The reference count ensures that the file's data remains accessible as long as at least one link exists. When a link is deleted, refs is decremented; only when refs reaches 0 is the inode freed.

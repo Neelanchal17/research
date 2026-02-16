@@ -1,0 +1,30 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T06:41:45.482779",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260117_043434",
+  "question_path": "crash_consistency/new_feature_development/question_06",
+  "input_tokens": 1233,
+  "output_tokens": 1412,
+  "total_tokens": 2645,
+  "prompt_length": 5526,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define MAX_DEPS 256\n#define MAX_BLOCKS 128\n\n// Helper function to find a block index by ID\nstatic int find_block_index(SoftUpdates *su, int block_id) {\n    for (int i = 0; i < su->node_count; i++) {\n        if (su->nodes[i].block_id == block_id) {\n            return i;\n        }\n    }\n    return -1;\n}\n\n// Helper function to check if a block has a specific dependency\nstatic bool has_dependency(DependencyNode *node, int dep_block_id) {\n    for (int i = 0; i < node->dep_count; i++) {\n        if (node->depends_on[i] == dep_block_id) {\n            return true;\n        }\n    }\n    return false;\n}\n\n// Helper for cycle detection using DFS\nstatic bool dfs_cycle_check(SoftUpdates *su, int node_index, int *visited, int *rec_stack) {\n    if (visited[node_index] == 0) { // WHITE\n        visited[node_index] = 1; // GRAY\n        rec_stack[node_index] = 1;\n        \n        DependencyNode *node = &su->nodes[node_index];\n        for (int i = 0; i < node->dep_count; i++) {\n            int dep_index = find_block_index(su, node->depends_on[i]);\n            if (dep_index != -1) {\n                if (rec_stack[dep_index] || dfs_cycle_check(su, dep_index, visited, rec_stack)) {\n                    return true;\n                }\n            }\n        }\n    }\n    rec_stack[node_index] = 0; // BLACK\n    return false;\n}\n\nvoid su_init(SoftUpdates *su) {\n    if (!su) return;\n    memset(su, 0, sizeof(SoftUpdates));\n}\n\nint su_add_block(SoftUpdates *su, int block_id) {\n    if (!su || su->node_count >= MAX_BLOCKS) return -1;\n    \n    int index = su->node_count;\n    su->nodes[index].block_id = block_id;\n    su->nodes[index].dep_count = 0;\n    su->nodes[index].written = false;\n    su->nodes[index].safe_to_write = false;\n    su->node_count++;\n    return index;\n}\n\nbool su_add_dependency(SoftUpdates *su, int block_id, int depends_on) {\n    if (!su) return false;\n    \n    int index = find_block_index(su, block_id);\n    if (index == -1) return false;\n    \n    DependencyNode *node = &su->nodes[index];\n    if (node->dep_count >= 8) return false;\n    \n    // Avoid duplicate dependencies\n    if (has_dependency(node, depends_on)) return true;\n    \n    node->depends_on[node->dep_count++] = depends_on;\n    return true;\n}\n\nbool su_check_cycle(SoftUpdates *su) {\n    if (!su) return false;\n    \n    // Use three-color marking: 0=WHITE, 1=GRAY, 2=BLACK\n    int *visited = (int*)calloc(su->node_count, sizeof(int));\n    int *rec_stack = (int*)calloc(su->node_count, sizeof(int));\n    \n    for (int i = 0; i < su->node_count; i++) {\n        if (visited[i] == 0) {\n            if (dfs_cycle_check(su, i, visited, rec_stack)) {\n                free(visited);\n                free(rec_stack);\n                su->has_cycle = true;\n                return true;\n            }\n        }\n    }\n    \n    free(visited);\n    free(rec_stack);\n    su->has_cycle = false;\n    return false;\n}\n\nint su_get_ready_blocks(SoftUpdates *su, int *out_blocks, int max) {\n    if (!su || !out_blocks || max <= 0) return 0;\n    \n    int count = 0;\n    \n    for (int i = 0; i < su->node_count && count < max; i++) {\n        DependencyNode *node = &su->nodes[i];\n        \n        // Skip if already written or already marked safe\n        if (node->written || node->safe_to_write) continue;\n        \n        // Check if all dependencies are satisfied\n        bool all_deps_satisfied = true;\n        for (int j = 0; j < node->dep_count; j++) {\n            int dep_index = find_block_index(su, node->depends_on[j]);\n            if (dep_index != -1 && !su->nodes[dep_index].written) {\n                all_deps_satisfied = false;\n                break;\n            }\n        }\n        \n        if (all_deps_satisfied) {\n            node->safe_to_write = true;\n            out_blocks[count++] = node->block_id;\n        }\n    }\n    \n    return count;\n}\n\nbool su_mark_written(SoftUpdates *su, int block_id) {\n    if (!su) return false;\n    \n    int index = find_block_index(su, block_id);\n    if (index == -1) return false;\n    \n    su->nodes[index].written = true;\n    su->nodes[index].safe_to_write = false; // No longer needs to be written\n    \n    // Update statistics\n    if (index == su->writes_ordered) {\n        su->writes_ordered++;\n    } else {\n        su->writes_reordered++;\n    }\n    \n    return true;\n}\n\nvoid su_get_stats(SoftUpdates *su, int *ordered, int *reordered) {\n    if (!su || !ordered || !reordered) return;\n    \n    *ordered = su->writes_ordered;\n    *reordered = su->writes_reordered;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "passed": 13,
+    "total": 13,
+    "compiled": true,
+    "student_time": 4.6e-05,
+    "reference_time": 5.3e-05,
+    "time_ratio": 0.8679245283018868,
+    "output": "Test 1: Initialize soft updates... PASS\nTest 2: Add blocks and dependencies... PASS\nTest 3: Detect cycle... PASS\nTest 4: Get ready blocks... PASS\nTest 5: Mark written unlocks dependents... PASS\nTest 6: Stats tracking... PASS\nTest 7: No cycle in acyclic graph... PASS\nTest 8: Multiple ready blocks... PASS\nTest 9: Chain dependency resolution... PASS\nTest 10: Large dependency graph - 50 blocks... PASS\nTest 11: Complex DAG with multiple paths... PASS\nTest 12: Cycle detection in complex graph... PASS\nTest 13: Wide dependency tree... PASS\n\nScore: 13/13\nPERF_TIME: 0.000046\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

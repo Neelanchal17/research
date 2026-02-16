@@ -1,0 +1,21 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-15T21:35:45.072067",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_212347",
+  "question_path": "raid/basic_implementation/question_08",
+  "input_tokens": 885,
+  "output_tokens": 1934,
+  "total_tokens": 2819,
+  "prompt_length": 3455,
+  "llm_response": {
+    "code": "/*\n * RAID chunk handling implementation\n *\n * Assumptions based on typical RAID0/RAID5 striping:\n *  - chunk_size is expressed in number of logical blocks per stripe unit.\n *  - blocks_per_disk is the number of blocks that each underlying disk can store.\n *  - The total logical capacity is num_disks * blocks_per_disk.\n *  - Mapping from logical block to (disk, offset) follows the standard round\u2011robin\n *    stripe pattern:\n *        stripe_index = logical_block / chunk_size;\n *        disk = stripe_index % num_disks;\n *        stripe_number = stripe_index / num_disks;\n *        offset_on_disk = stripe_number * chunk_size + (logical_block % chunk_size);\n *\n * The split_io routine partitions a logical I/O request into the smallest set of\n * fragments that do not cross a chunk boundary.\n */\n\n#include <errno.h>\n\nint chunked_raid_capacity(ChunkedRAID *raid)\n{\n    if (!raid)\n        return -EINVAL;\n    if (raid->num_disks <= 0 || raid->blocks_per_disk < 0)\n        return -EINVAL;\n    return raid->num_disks * raid->blocks_per_disk;\n}\n\nint chunked_raid_count_disks_touched(ChunkedRAID *raid, int start, int len)\n{\n    int i, disk, *disk_ptr;\n    void *off_ptr;\n    int touched[MAX_DISKS] = {0};\n    int count = 0;\n\n    if (!raid || len <= 0)\n        return -EINVAL;\n\n    for (i = 0; i < len; ++i) {\n        chunked_raid_map_block(raid, start + i, &disk, &off_ptr);\n        if (disk < 0 || disk >= raid->num_disks)\n            return -EINVAL;\n        if (!touched[disk]) {\n            touched[disk] = 1;\n            ++count;\n        }\n    }\n    return count;\n}\n\nvoid chunked_raid_init(ChunkedRAID *raid, int n, int n2, int n3)\n{\n    if (!raid)\n        return;\n    raid->num_disks = n;\n    raid->chunk_size = n2;\n    raid->blocks_per_disk = n3;\n}\n\nvoid chunked_raid_map_block(ChunkedRAID *raid, int logical_block, int *disk, void *offset)\n{\n    int chunk, stripe_index, stripe_number, off_within_chunk;\n    int *off_ptr = (int *)offset;\n\n    if (!raid || !disk || !offset || raid->num_disks <= 0 || raid->chunk_size <= 0) {\n        if (disk) *disk = -1;\n        if (off_ptr) *off_ptr = -1;\n        return;\n    }\n\n    /* Determine which disk the block belongs to */\n    stripe_index = logical_block / raid->chunk_size;          /* which stripe unit overall */\n    *disk = stripe_index % raid->num_disks;                  /* disk within the stripe */\n\n    stripe_number = stripe_index / raid->num_disks;          /* how many full stripes before */\n    off_within_chunk = logical_block % raid->chunk_size;    /* offset inside the current chunk */\n    *off_ptr = stripe_number * raid->chunk_size + off_within_chunk;\n}\n\nvoid chunked_raid_split_io(ChunkedRAID *raid, int start, int len, SplitIO *split)\n{\n    int remaining = len;\n    int cur_logical = start;\n    int frag_idx = 0;\n    int disk;\n    int offset;\n    int max_in_chunk;\n\n    if (!raid || !split || len <= 0)\n        return;\n\n    split->num_fragments = 0;\n\n    while (remaining > 0 && frag_idx < MAX_IO_SPLITS) {\n        chunked_raid_map_block(raid, cur_logical, &disk, &offset);\n        /* Determine how many blocks we can stay within the same chunk */\n        max_in_chunk = raid->chunk_size - (offset % raid->chunk_size);\n        if (max_in_chunk <= 0)\n            max_in_chunk = 1; /* safety */\n        if (max_in_chunk > remaining)\n            max_in_chunk = remaining;\n\n        split->fragments[frag_idx].disk = disk;\n        split->fragments[frag_idx].start_block = offset;\n        split->fragments[frag_idx].num_blocks = max_in_chunk;\n        ++frag_idx;\n        split->num_fragments = frag_idx;\n\n        cur_logical += max_in_chunk;\n        remaining -= max_in_chunk;\n    }\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0
+  },
+  "error": null,
+  "error_traceback": null
+}

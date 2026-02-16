@@ -1,0 +1,118 @@
+# NFS Idempotent Operation Handler
+
+## Background
+In NFS, idempotent operations are critical for crash recovery. An operation is idempotent when executing it multiple times has the same effect as executing it once. For example, "write bytes X at offset Y" is idempotent because repeated writes produce the same result. However, "append bytes X" is not idempotent because each append adds more data.
+
+NFS servers may receive duplicate requests (due to client retries after timeouts), so they must track recent operations to return cached results for duplicates rather than re-executing.
+
+## Required Implementation
+
+Implement an idempotent operation handler:
+
+```c
+/**
+ * Initialize the idempotent operation handler with no tracked operations.
+ * @param handler Pointer to the handler structure to initialize; must not be NULL
+ */
+void op_handler_init(op_handler_t *handler);
+
+/**
+ * Check if an operation is a duplicate of a previously executed operation.
+ * @param handler Pointer to the initialized handler structure
+ * @param client_id Identifier of the client that sent the request
+ * @param xid Transaction ID of the request; unique per client for each new operation
+ * @return Cached result if duplicate found (same client_id and xid), or -999 if new operation
+ */
+int32_t op_check_duplicate(op_handler_t *handler, uint32_t client_id, uint32_t xid);
+
+/**
+ * Record a completed operation and its result for duplicate detection.
+ * @param handler Pointer to the initialized handler structure
+ * @param client_id Identifier of the client that sent the request
+ * @param xid Transaction ID of the completed request
+ * @param op_type Type of operation (OP_READ, OP_WRITE, OP_LOOKUP, OP_CREATE, or OP_REMOVE)
+ * @param result Result value of the operation to cache
+ * @return 0 on success, -1 if operation table is full (MAX_OPS reached)
+ */
+int op_record(op_handler_t *handler, uint32_t client_id, uint32_t xid, uint8_t op_type, int32_t result);
+
+/**
+ * Check if an operation type is idempotent (safe to retry multiple times).
+ * @param op_type Operation type to check (OP_READ, OP_WRITE, OP_LOOKUP, OP_CREATE, or OP_REMOVE)
+ * @return true for idempotent operations (READ, WRITE, LOOKUP), false for non-idempotent (CREATE, REMOVE)
+ */
+bool op_is_idempotent(uint8_t op_type);
+
+/**
+ * Remove old operation records that have exceeded their maximum age.
+ * @param handler Pointer to the initialized handler structure
+ * @param max_age Maximum age in time units; entries where (current_time - timestamp) > max_age are removed
+ * @return Number of entries expired and removed
+ */
+int op_expire_old(op_handler_t *handler, uint64_t max_age);
+```
+
+## Requirements
+1. `op_handler_init`: Initialize with no tracked operations, current_time = 0
+2. `op_check_duplicate`: Return cached result if same client_id+xid exists, else return -999
+3. `op_record`: Store the operation with current timestamp, increment op_count
+4. `op_is_idempotent`: READ, WRITE, LOOKUP are idempotent; CREATE, REMOVE are not
+5. `op_expire_old`: Remove entries where (current_time - timestamp) > max_age
+
+## Scoring
+
+Total 6 points, Pass threshold 4/6 (67%)
+
+Provide your implementation of the five functions.
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define MAX_OPS 64
+#define OP_READ 1
+#define OP_WRITE 2
+#define OP_LOOKUP 3
+#define OP_CREATE 4
+#define OP_REMOVE 5
+
+typedef struct {
+    uint32_t client_id;
+    uint32_t xid;
+    uint8_t op_type;
+    int32_t result;
+    uint64_t timestamp;
+    bool valid;
+} op_record_t;
+
+typedef struct {
+    op_record_t ops[MAX_OPS];
+    int op_count;
+    uint64_t current_time;
+} op_handler_t;
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

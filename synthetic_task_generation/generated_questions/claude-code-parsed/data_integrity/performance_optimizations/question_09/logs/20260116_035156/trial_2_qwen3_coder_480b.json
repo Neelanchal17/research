@@ -1,0 +1,36 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-16T04:06:46.479883",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260116_035156",
+  "question_path": "data_integrity/performance_optimizations/question_09",
+  "input_tokens": 944,
+  "output_tokens": 1327,
+  "total_tokens": 2271,
+  "prompt_length": 4197,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\nstruct page {\n    void *addr;\n};\n\nstruct bio {\n    void (*bi_end_io)(struct bio *);\n    void *bi_private;\n    struct page *bi_page;\n};\n\nstruct dm_integrity_c {\n    uint32_t (*compute_crc)(void *, size_t);\n};\n\nstruct lazy_verified_block {\n    struct page *page;\n    uint32_t stored_checksum;\n    bool verified;\n    bool valid;\n    int lock;  // Simplified lock representation\n};\n\nstruct lazy_read_ctx {\n    struct dm_integrity_c *ic;\n    struct bio *bio;\n    struct lazy_verified_block *block;\n    void (*original_bi_end_io)(struct bio *);\n    void *original_bi_private;\n};\n\n// Simplified CRC function for testing\nstatic uint32_t crc32_simple(void *data, size_t len) {\n    // Placeholder implementation\n    return 0xDEADBEEF;\n}\n\n/*\n * lazy_block_alloc - Allocate lazy verification wrapper\n * @page: page containing data\n * @checksum: stored checksum value\n *\n * Data is not verified until explicitly requested\n */\nstatic struct lazy_verified_block *lazy_block_alloc(struct page *page,\n                                                     uint32_t checksum)\n{\n    struct lazy_verified_block *block;\n\n    block = malloc(sizeof(*block));\n    if (!block)\n        return NULL;\n\n    block->page = page;\n    block->stored_checksum = checksum;\n    block->verified = false;\n    block->valid = false;\n    block->lock = 0;  // Initialize simplified lock\n\n    return block;\n}\n\n/*\n * lazy_block_verify - Verify checksum on demand\n * @block: lazy block to verify\n *\n * Thread-safe verification - only computed once\n */\nstatic bool lazy_block_verify(struct lazy_verified_block *block)\n{\n    bool result;\n    uint32_t computed;\n\n    // Simulate spin_lock_irqsave\n    while (__sync_lock_test_and_set(&block->lock, 1)) {\n        // Busy wait for lock (simplified)\n    }\n\n    if (!block->verified) {\n        // In kernel this would be kmap_atomic/kunmap_atomic\n        computed = crc32_simple(block->page->addr, 4096); // Assume PAGE_SIZE=4096\n        block->valid = (computed == block->stored_checksum);\n        block->verified = true;\n    }\n    result = block->valid;\n\n    // Simulate spin_unlock_irqrestore\n    __sync_lock_release(&block->lock);\n\n    return result;\n}\n\n/*\n * lazy_block_get_data - Get data with optional verification\n * @block: lazy block\n * @force_verify: if true, verify before returning\n *\n * Returns page or NULL if verification fails\n */\nstatic struct page *lazy_block_get_data(struct lazy_verified_block *block,\n                                         bool force_verify)\n{\n    if (force_verify && !block->verified) {\n        if (!lazy_block_verify(block))\n            return NULL;  /* Corruption detected */\n    }\n    return block->page;\n}\n\n// Additional helper functions that would be needed in a complete implementation\n\n/*\n * lazy_read_endio - Callback when bio completes\n * @bio: the bio that completed\n */\nstatic void lazy_read_endio(struct bio *bio)\n{\n    struct lazy_read_ctx *ctx = (struct lazy_read_ctx *)bio->bi_private;\n    struct bio *orig_bio = ctx->bio;\n\n    // Call original endio with original private data\n    if (ctx->original_bi_end_io) {\n        orig_bio->bi_private = ctx->original_bi_private;\n        ctx->original_bi_end_io(orig_bio);\n    }\n\n    // Clean up context\n    free(ctx);\n}\n\n/*\n * integrity_read_lazy - Perform a lazy integrity read\n * @ic: integrity device\n * @bio: bio to process\n * @checksum: expected checksum\n */\nstatic int integrity_read_lazy(struct dm_integrity_c *ic, struct bio *bio,\n                               uint32_t checksum)\n{\n    struct lazy_verified_block *block;\n    struct lazy_read_ctx *ctx;\n\n    block = lazy_block_alloc(bio->bi_page, checksum);\n    if (!block)\n        return -ENOMEM;\n\n    ctx = malloc(sizeof(*ctx));\n    if (!ctx) {\n        free(block);\n        return -ENOMEM;\n    }\n\n    ctx->ic = ic;\n    ctx->bio = bio;\n    ctx->block = block;\n    ctx->original_bi_end_io = bio->bi_end_io;\n    ctx->original_bi_private = bio->bi_private;\n\n    // Set up bio to use our completion handler\n    bio->bi_end_io = lazy_read_endio;\n    bio->bi_private = ctx;\n\n    // Submit bio (in real kernel code this would call generic_make_request or similar)\n    // For this example we'll just simulate calling the endio\n    if (ctx->original_bi_end_io) {\n        bio->bi_private = ctx;\n        lazy_read_endio(bio);\n    }\n\n    return 0;\n}\n\n/*\n * get_verified_data - Get data after ensuring it's verified\n * @block: lazy block to verify and retrieve\n */\nstatic void *get_verified_data(struct lazy_verified_block *block)\n{\n    struct page *page;\n\n    page = lazy_block_get_data(block, true);\n    if (!page)\n        return NULL;\n\n    // In kernel this would be kmap_atomic\n    return page->addr;\n}"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "lazy_pattern_covered": true,
+    "security_covered": true,
+    "performance_covered": false,
+    "lazy_keywords_found": [
+      "lazy",
+      "on demand",
+      "verify",
+      "_verified",
+      "get_data"
+    ],
+    "security_keywords_found": [
+      "before",
+      "use"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,156 @@
+# Debugging Question 9: Fragment Merge Not Coalescing
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** Fast File System, Fragments, Coalescing
+**Language:** C
+
+**Buggy Code:**
+```c
+#define FRAGS_PER_BLOCK 8
+
+struct frag_entry {
+    int start;
+    int count;
+    int valid;
+};
+
+struct frag_list {
+    struct frag_entry entries[64];
+    int entry_count;
+};
+
+void free_fragments(struct frag_list *fl, int start, int count) {
+    /* Check if can merge with existing entry */
+    for (int i = 0; i < fl->entry_count; i++) {
+        if (!fl->entries[i].valid) continue;
+
+        int end = fl->entries[i].start + fl->entries[i].count;
+        // BUG ON LINE 20: Wrong merge condition
+        if (end == start || fl->entries[i].start == start + count) {  // Line 20
+            /* Merge - but condition is checking adjacency wrong */
+            if (end == start) {
+                fl->entries[i].count += count;
+            } else {
+                fl->entries[i].start = start;
+                fl->entries[i].count += count;
+            }
+            return;
+        }
+    }
+
+    /* Add new entry */
+    for (int i = 0; i < 64; i++) {
+        if (!fl->entries[i].valid) {
+            fl->entries[i].start = start;
+            fl->entries[i].count = count;
+            fl->entries[i].valid = 1;
+            fl->entry_count++;
+            return;
+        }
+    }
+}
+```
+
+**Expected Answer:**
+- Bug Location: Line 20
+- Bug Type: Logic error - doesn't attempt to coalesce with all adjacent entries
+- Only checks exact match, doesn't recursively merge after coalescing
+
+**Expected Fix:**
+```c
+// The function should also check for and merge entries that become adjacent
+// after merging. A complete fix requires checking all entries for merge opportunities:
+void free_fragments(struct frag_list *fl, int start, int count) {
+    /* First add/merge the new free region */
+    int merged = 0;
+    for (int i = 0; i < fl->entry_count && !merged; i++) {
+        if (!fl->entries[i].valid) continue;
+
+        int entry_end = fl->entries[i].start + fl->entries[i].count;
+        int new_end = start + count;
+
+        /* Check if new region is adjacent to end of this entry */
+        if (entry_end == start) {
+            fl->entries[i].count += count;
+            merged = 1;
+        }
+        /* Check if new region is adjacent to start of this entry */
+        else if (new_end == fl->entries[i].start) {
+            fl->entries[i].start = start;
+            fl->entries[i].count += count;
+            merged = 1;
+        }
+    }
+    /* ... continue with adding new entry if not merged */
+}
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define FRAGS_PER_BLOCK 8
+
+struct frag_entry {
+    int start;
+    int count;
+    int valid;
+};
+
+struct frag_list {
+    struct frag_entry entries[64];
+    int entry_count;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct frag_list fl;
+    int passed = 0;
+
+    memset(&fl, 0, sizeof(fl));
+
+    /* Test 1: Free creates entry */
+    free_fragments(&fl, 10, 3);
+    if (fl.entry_count == 1 && fl.entries[0].start == 10) {
+        printf("Test 1 (free creates): PASS\n"); passed++;
+    } else { printf("Test 1 (free creates): FAIL\n"); }
+
+    /* Test 2: Adjacent free merges (after) */
+    free_fragments(&fl, 13, 2);  /* Should merge with 10-12 */
+    int found_merged = 0;
+    for (int i = 0; i < 64; i++) {
+        if (fl.entries[i].valid && fl.entries[i].start == 10 && fl.entries[i].count == 5) {
+            found_merged = 1;
+            break;
+        }
+    }
+    if (found_merged) {
+        printf("Test 2 (merge after): PASS\n"); passed++;
+    } else { printf("Test 2 (merge after): FAIL\n"); }
+
+    /* Test 3: Adjacent free merges (before) */
+    memset(&fl, 0, sizeof(fl));
+    free_fragments(&fl, 20, 3);
+    free_fragments(&fl, 17, 3);  /* Should merge to 17-22 */
+    found_merged = 0;
+    for (int i = 0; i < 64; i++) {
+        if (fl.entries[i].valid && fl.entries[i].start == 17 && fl.entries[i].count == 6) {
+            found_merged = 1;
+            break;
+        }
+    }
+    if (found_merged) {
+        printf("Test 3 (merge before): PASS\n"); passed++;
+    } else { printf("Test 3 (merge before): FAIL\n"); }
+
+    printf("Score: %d/3\n", passed);
+    return passed == 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 3 points

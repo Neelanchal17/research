@@ -1,0 +1,25 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-16T08:42:51.548145",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "crash_consistency/performance_optimizations/question_10",
+  "input_tokens": 838,
+  "output_tokens": 7167,
+  "total_tokens": 8005,
+  "prompt_length": 3220,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <time.h>\n\nstatic int compare_by_time(const void *a, const void *b) {\n    const DirtyBlock *da = (const DirtyBlock *)a;\n    const DirtyBlock *db = (const DirtyBlock *)b;\n    if (da->dirty_time < db->dirty_time) return -1;\n    if (da->dirty_time > db->dirty_time) return 1;\n    return 0;\n}\n\nvoid lw_destroy(LazyWriteback *lw) {\n    if (lw) {\n        lw->dirty_count = 0;\n        lw->writebacks_performed = 0;\n        lw->bytes_written = 0;\n    }\n}\n\nvoid lw_get_stats(LazyWriteback *lw, int *dirty_count, int *writebacks, uint64_t *bytes) {\n    if (lw && dirty_count) *dirty_count = lw->dirty_count;\n    if (lw && writebacks) *writebacks = lw->writebacks_performed;\n    if (lw && bytes) *bytes = lw->bytes_written;\n}\n\nvoid lw_init(LazyWriteback *lw, double max_age_ms, int max_blocks) {\n    if (lw) {\n        memset(lw, 0, sizeof(LazyWriteback));\n        lw->max_dirty_age_ms = max_age_ms;\n        lw->max_dirty_blocks = max_blocks;\n    }\n}\n\nbool lw_mark_dirty(LazyWriteback *lw, uint64_t block_id, const uint8_t *data) {\n    if (!lw || !data) return false;\n    \n    for (int i = 0; i < lw->dirty_count; i++) {\n        if (lw->dirty[i].block_id == block_id) {\n            memcpy(lw->dirty[i].data, data, BLOCK_SIZE);\n            lw->dirty[i].dirty_time = time(NULL);\n            lw->dirty[i].synced = false;\n            return true;\n        }\n    }\n    \n    if (lw->dirty_count >= MAX_DIRTY) return false;\n    \n    lw->dirty[lw->dirty_count].block_id = block_id;\n    memcpy(lw->dirty[lw->dirty_count].data, data, BLOCK_SIZE);\n    lw->dirty[lw->dirty_count].dirty_time = time(NULL);\n    lw->dirty[lw->dirty_count].synced = false;\n    lw->dirty_count++;\n    \n    return true;\n}\n\nbool lw_sync_block(LazyWriteback *lw, uint64_t block_id) {\n    if (!lw) return false;\n    \n    for (int i = 0; i < lw->dirty_count; i++) {\n        if (lw->dirty[i].block_id == block_id && !lw->dirty[i].synced) {\n            lw->dirty[i].synced = true;\n            lw->writebacks_performed++;\n            lw->bytes_written += BLOCK_SIZE;\n            return true;\n        }\n    }\n    return false;\n}\n\nstatic int writeback_expired(LazyWriteback *lw, bool force_all) {\n    if (!lw) return 0;\n    \n    int written = 0;\n    time_t now = time(NULL);\n    \n    for (int i = 0; i < lw->dirty_count; i++) {\n        if (lw->dirty[i].synced) continue;\n        \n        double age_sec = difftime(now, lw->dirty[i].dirty_time);\n        double age_ms = age_sec * 1000.0;\n        \n        if (force_all || age_ms >= lw->max_dirty_age_ms || \n            lw->dirty_count > lw->max_dirty_blocks) {\n            lw->dirty[i].synced = true;\n            lw->writebacks_performed++;\n            lw->bytes_written += BLOCK_SIZE;\n            written++;\n        }\n    }\n    \n    return written;\n}\n\nstatic void compact_dirty_array(LazyWriteback *lw) {\n    int write_idx = 0;\n    for (int i = 0; i < lw->dirty_count; i++) {\n        if (!lw->dirty[i].synced) {\n            if (write_idx != i) {\n                memcpy(&lw->dirty[write_idx], &lw->dirty[i], sizeof(DirtyBlock));\n            }\n            write_idx++;\n        }\n    }\n    lw->dirty_count = write_idx;\n}\n\nint lw_writeback_all(LazyWriteback *lw) {\n    if (!lw) return 0;\n    \n    qsort(lw->dirty, lw->dirty_count, sizeof(DirtyBlock), compare_by_time);\n    \n    int written = writeback_expired(lw, true);\n    \n    compact_dirty_array(lw);\n    \n    return written;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Initialize lazy writeback... PASS\nTest 2: Mark blocks dirty... PASS\nTest 3: Writeback all forces sync... PASS\nTest 4: Sync specific block... PASS\nTest 5: Stats tracking... PASS\n\nScore: 5/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

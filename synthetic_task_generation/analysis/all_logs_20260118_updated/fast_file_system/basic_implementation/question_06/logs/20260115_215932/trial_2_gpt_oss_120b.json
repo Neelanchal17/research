@@ -1,0 +1,25 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T23:06:30.279208",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "fast_file_system/basic_implementation/question_06",
+  "input_tokens": 866,
+  "output_tokens": 1990,
+  "total_tokens": 2856,
+  "prompt_length": 3134,
+  "llm_response": {
+    "code": "/*\n * Large file block allocation simulation \u2013 similar to ext4 large file handling.\n *\n * The implementation maintains per\u2011block\u2011group free block counts and per\u2011file\n * allocation state.  Allocation tries to keep a file's blocks within a single\n * block group up to MAX_BLOCKS_PER_CG.  When that limit is reached or the block\n * group runs out of free blocks, allocation moves to the next block group.\n *\n * The functions are straightforward and only use the structs provided by the\n * test harness.\n */\n\n#include <stdlib.h>\n#include <string.h>\n#include <errno.h>\n\n/* Initialise the filesystem state:\n *   - All block groups start with BLOCKS_PER_CG free blocks.\n *   - No files exist.\n */\nvoid large_init(struct ffs_large *lf)\n{\n    int i;\n\n    if (!lf)\n        return;\n\n    for (i = 0; i < NUM_CG; ++i)\n        lf->cg[i].free_blocks = BLOCKS_PER_CG;\n\n    memset(lf->files, 0, sizeof(lf->files));\n    lf->file_count = 0;\n}\n\n/* Create a new file.  The file is assigned the preferred block\u2011group as its\n * inode location and as the group from which the first allocation will be\n * attempted.  Returns the file identifier (index) on success or -1 on error.\n */\nint large_file_create(struct ffs_large *lf, int preferred_cg)\n{\n    int id;\n\n    if (!lf)\n        return -1;\n\n    if (preferred_cg < 0 || preferred_cg >= NUM_CG)\n        preferred_cg = 0;               /* fallback to group 0 */\n\n    if (lf->file_count >= 16)\n        return -1;                      /* no free file slots */\n\n    id = lf->file_count;                /* use the next free slot */\n    lf->files[id].inode_cg = preferred_cg;\n    lf->files[id].current_cg = preferred_cg;\n    lf->files[id].blocks_in_current_cg = 0;\n    lf->files[id].total_blocks = 0;\n\n    lf->file_count++;\n    return id;\n}\n\n/* Allocate a single block for the file identified by file_id.\n * Allocation respects two constraints:\n *   1. A block\u2011group cannot allocate more than its free_blocks.\n *   2. A single file may allocate at most MAX_BLOCKS_PER_CG blocks from the\n *      same group before it is forced to move to the next group (large\u2011file\n *      exception).\n *\n * The function returns the block\u2011group number where the block was allocated,\n * or -1 if allocation fails (e.g., out of space in the whole filesystem).\n */\nint large_file_alloc_block(struct ffs_large *lf, int file_id)\n{\n    int start_cg, cg, searched = 0;\n    struct large_file *f;\n\n    if (!lf)\n        return -1;\n    if (file_id < 0 || file_id >= lf->file_count)\n        return -1;\n\n    f = &lf->files[file_id];\n    cg = f->current_cg;\n\n    while (searched < NUM_CG) {\n        /* Can we allocate from this cg for this file? */\n        if (lf->cg[cg].free_blocks > 0 &&\n            f->blocks_in_current_cg < MAX_BLOCKS_PER_CG) {\n            /* Perform allocation */\n            lf->cg[cg].free_blocks--;\n            f->blocks_in_current_cg++;\n            f->total_blocks++;\n            f->current_cg = cg;   /* remember the cg we actually used */\n            return cg;\n        }\n        /* Move to next cg */\n        cg = (cg + 1) % NUM_CG;\n        searched++;\n        /* When we switch to a new cg for this file, reset its per\u2011cg counter */\n        if (cg != f->current_cg) {\n            f->blocks_in_current_cg = 0;\n            f->current_cg = cg;\n        }\n    }\n\n    /* No block group has free blocks */\n    return -1;\n}\n\n/* Return the current block\u2011group that the file would allocate from next.\n * This is simply the file's current_cg field.\n */\nint large_file_get_cg(struct ffs_large *lf, int file_id)\n{\n    if (!lf)\n        return -1;\n    if (file_id < 0 || file_id >= lf->file_count)\n        return -1;\n    return lf->files[file_id].current_cg;\n}\n\n/* Return the total number of blocks allocated to the file so far.\n */\nint large_file_blocks(struct ffs_large *lf, int file_id)\n{\n    if (!lf)\n        return -1;\n    if (file_id < 0 || file_id >= lf->file_count)\n        return -1;\n    return lf->files[file_id].total_blocks;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "passed": 4,
+    "total": 4,
+    "output": "Test 1 (create): PASS\nTest 2 (same cg): PASS\nTest 3 (span cg): PASS\nTest 4 (block count): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

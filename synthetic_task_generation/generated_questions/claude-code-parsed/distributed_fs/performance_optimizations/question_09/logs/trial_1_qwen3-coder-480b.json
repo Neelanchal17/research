@@ -1,0 +1,26 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T03:46:31.022547",
+  "model": "qwen3-coder-480b",
+  "question_path": "distributed_fs/performance_optimizations/question_09",
+  "input_tokens": 1030,
+  "output_tokens": 1216,
+  "llm_response": {
+    "code": "import time\nfrom typing import Dict, Optional, Set, Any\nfrom dataclasses import dataclass\nfrom enum import Enum\n\nclass AttributeGroup(Enum):\n    BASIC = {'size', 'mode', 'uid', 'gid'}\n    TIMESTAMPS = {'atime', 'mtime', 'ctime'}\n    METADATA = {'nlink', 'blocks'}\n\n@dataclass\nclass FullAttributes:\n    size: int\n    mode: int\n    uid: int\n    gid: int\n    atime: float\n    mtime: float\n    ctime: float\n    nlink: int\n    blocks: int\n\nclass LazyAttributeManager:\n    def __init__(self, server_latency_ms: float = 10.0,\n                 cache_timeout_sec: float = 30.0):\n        self.server_latency_ms = server_latency_ms\n        self.cache_timeout_sec = cache_timeout_sec\n        self.attr_fetch_count = 0\n        self._server_files: Dict[str, FullAttributes] = {}\n        self._cached_attrs: Dict[str, Dict[str, Any]] = {}\n        self._cache_timestamps: Dict[str, float] = {}\n        \n    def create_file(self, path: str):\n        \"\"\"Create a file with default attributes\"\"\"\n        now = time.time()\n        self._server_files[path] = FullAttributes(\n            size=0, mode=0o644, uid=1000, gid=1000,\n            atime=now, mtime=now, ctime=now, nlink=1, blocks=0\n        )\n        # Initialize cache for this file\n        self._cached_attrs[path] = {}\n        self._cache_timestamps[path] = now\n\n    def _is_cache_valid(self, path: str) -> bool:\n        \"\"\"Check if cached attributes are still valid\"\"\"\n        if path not in self._cache_timestamps:\n            return False\n        return (time.time() - self._cache_timestamps[path]) < self.cache_timeout_sec\n\n    def _fetch_attrs(self, path: str, attr_names: Set[str]) -> Optional[Dict[str, Any]]:\n        \"\"\"Fetch specific attributes from server\"\"\"\n        time.sleep(self.server_latency_ms / 1000.0)\n        self.attr_fetch_count += 1\n        \n        if path not in self._server_files:\n            return None\n            \n        server_attrs = self._server_files[path]\n        result = {}\n        for attr_name in attr_names:\n            if hasattr(server_attrs, attr_name):\n                result[attr_name] = getattr(server_attrs, attr_name)\n        return result\n\n    def _get_attr_group(self, attr_name: str) -> AttributeGroup:\n        \"\"\"Determine which group an attribute belongs to\"\"\"\n        for group in AttributeGroup:\n            if attr_name in group.value:\n                return group\n        # If not in any predefined group, create a singleton group\n        return AttributeGroup({attr_name})\n\n    def _ensure_attrs(self, path: str, attr_name: str) -> bool:\n        \"\"\"Ensure attribute is available in cache, fetching if necessary\"\"\"\n        # Check if cache is valid\n        if not self._is_cache_valid(path):\n            self._cached_attrs[path] = {}\n            self._cache_timestamps[path] = time.time()\n        \n        # If attribute already cached, we're done\n        if path in self._cached_attrs and attr_name in self._cached_attrs[path]:\n            return True\n            \n        # Determine which group this attribute belongs to\n        group = self._get_attr_group(attr_name)\n        \n        # Fetch all attributes in this group\n        attrs = self._fetch_attrs(path, group.value)\n        if attrs is None:\n            return False\n            \n        # Update cache\n        if path not in self._cached_attrs:\n            self._cached_attrs[path] = {}\n        self._cached_attrs[path].update(attrs)\n        self._cache_timestamps[path] = time.time()\n        return True\n\n    def get_size(self, path: str) -> Optional[int]:\n        if self._ensure_attrs(path, 'size'):\n            return self._cached_attrs[path]['size']\n        return None\n\n    def get_mode(self, path: str) -> Optional[int]:\n        if self._ensure_attrs(path, 'mode'):\n            return self._cached_attrs[path]['mode']\n        return None\n\n    def get_mtime(self, path: str) -> Optional[float]:\n        if self._ensure_attrs(path, 'mtime'):\n            return self._cached_attrs[path]['mtime']\n        return None\n\n    def get_atime(self, path: str) -> Optional[float]:\n        if self._ensure_attrs(path, 'atime'):\n            return self._cached_attrs[path]['atime']\n        return None\n\n    def invalidate(self, path: str):\n        \"\"\"Invalidate cached attributes for a file\"\"\"\n        if path in self._cached_attrs:\n            self._cached_attrs[path] = {}\n        if path in self._cache_timestamps:\n            self._cache_timestamps[path] = 0  # Mark as expired\n\n    def get_stats(self) -> Dict[str, int]:\n        return {\"attr_fetch_count\": self.attr_fetch_count}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "tests_passed": 5,
+    "total_tests": 5,
+    "test1_basic": "PASS",
+    "test2_lazy": "PASS: 10 fetches",
+    "test3_caching": "PASS: No refetch for cached",
+    "test4_invalidation": "PASS",
+    "test5_performance": "PASS: 50.0% reduction",
+    "score": 1.0
+  },
+  "error": null,
+  "prompt_length": 3931,
+  "total_tokens": 2246
+}

@@ -1,0 +1,105 @@
+# Inode Reference Counting Issue
+
+## Background
+The Linux VFS uses reference counting to track in-memory inode usage. The `iget_locked()` function acquires a reference, incrementing `i_count`. The `iput()` function releases it. Error handling paths must call `iput()` to avoid leaks. Proper reference management is essential to prevent inode exhaustion.
+
+**Linux Source Files Reference:**
+- `fs/inode.c` - `iget_locked()`, `iput()`, reference counting
+- `fs/ext4/inode.c` - `ext4_iget()`, error handling
+- `include/linux/fs.h` - `struct inode`, `i_count` field
+
+## Context
+After many file operations, the system runs out of inodes even though files are being closed. Reference counts never return to zero.
+
+
+## Buggy Code
+
+```c
+ 1  #include <linux/types.h>
+ 2  #include <linux/string.h>
+ 3  #define MAX_INODES 256
+ 4  struct inode {
+ 5      atomic_t i_count;
+ 6      bool i_allocated;
+ 7      __le32 i_size_lo;
+ 8  };
+ 9  static struct inode inodes[MAX_INODES];
+10  struct inode* ext4_iget(u32 ino) {
+11      if (ino >= MAX_INODES) return NULL;
+12      if (!inodes[ino].i_allocated) return NULL;
+13      atomic_inc(&inodes[ino].i_count);
+14      return &inodes[ino];
+15  }
+16  void ext4_iput(struct inode *ei) {
+17      if (ei) atomic_dec(&ei->i_count);
+18  }
+19  s32 file_open(u32 ino, s32 flags) {
+20      struct inode *ei = ext4_iget(ino);
+21      if (!ei) return -1;
+22      if (flags < 0) {
+23          return -1;
+24      }
+25      if (le32_to_cpu(ei->i_size_lo) > 1000000) {
+26          return -EFBIG;
+27      }
+28      return ino;
+29  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Reference increment wrong at line 13
+B) Reference not released on error at lines 19-29 - error paths return without calling ext4_iput
+C) Allocation check wrong at line 12
+D) Size comparison wrong at line 25
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_INODES 32
+
+struct inode {
+    int ref_count;
+    bool allocated;
+    uint32_t size;
+};
+
+/* Helper functions available */
+struct inode* inode_get(int inum);
+void inode_put(struct inode *inode);
+void setup_inode(int inum, uint32_t size);
+
+/* Function prototypes */
+
+/**
+ * Open a file by inode number, incrementing reference count on success.
+ * @param inum Inode number to open
+ * @param flags Open flags (must be non-negative)
+ * @return Inode number on success, -1 if not found, -1 if flags invalid, -EFBIG if file too large
+ */
+int file_open(int inum, int flags);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

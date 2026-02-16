@@ -1,0 +1,30 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-17T06:17:57.272873",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "hard_disk_drives/performance_optimizations/question_08",
+  "input_tokens": 1091,
+  "output_tokens": 6048,
+  "total_tokens": 7139,
+  "prompt_length": 4338,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\nvoid ncq_init(struct ncq_optimizer *ncq, int queue_depth, int rpm) {\n    if (!ncq) return;\n    \n    memset(ncq, 0, sizeof(*ncq));\n    ncq->queue_depth = (queue_depth < NCQ_DEPTH) ? queue_depth : NCQ_DEPTH;\n    ncq->rpm = rpm;\n    ncq->submission_counter = 0;\n    ncq->commands_reordered = 0;\n    ncq->total_seek_naive = 0;\n    ncq->total_seek_optimized = 0;\n    \n    for (int i = 0; i < NCQ_DEPTH; i++) {\n        ncq->queue[i].active = false;\n        ncq->queue[i].submission_order = 0;\n    }\n}\n\nint ncq_enqueue(struct ncq_optimizer *ncq, int lba, int num_sectors, bool is_read) {\n    if (!ncq) return -1;\n    \n    for (int i = 0; i < ncq->queue_depth; i++) {\n        if (!ncq->queue[i].active) {\n            ncq->queue[i].lba = lba;\n            ncq->queue[i].num_sectors = num_sectors;\n            ncq->queue[i].is_read = is_read;\n            ncq->queue[i].submission_order = ncq->submission_counter++;\n            ncq->queue[i].active = true;\n            return i;\n        }\n    }\n    return -1;\n}\n\nstatic int find_nearest_lba(struct ncq_optimizer *ncq, int current_lba, bool *visited) {\n    int min_distance = -1;\n    int min_index = -1;\n    \n    for (int i = 0; i < ncq->queue_depth; i++) {\n        if (!visited[i] && ncq->queue[i].active) {\n            int distance = abs(ncq->queue[i].lba - current_lba);\n            if (min_distance < 0 || distance < min_distance) {\n                min_distance = distance;\n                min_index = i;\n            }\n        }\n    }\n    return min_index;\n}\n\nstatic void compute_naive_order(struct ncq_optimizer *ncq, int current_lba, int *naive_tags, int active_count) {\n    for (int i = 0; i < active_count; i++) {\n        naive_tags[i] = i;\n    }\n    \n    for (int i = 0; i < active_count - 1; i++) {\n        for (int j = i + 1; j < active_count; j++) {\n            int tag_i = naive_tags[i];\n            int tag_j = naive_tags[j];\n            if (ncq->queue[tag_i].submission_order > ncq->queue[tag_j].submission_order) {\n                naive_tags[i] = tag_j;\n                naive_tags[j] = tag_i;\n            }\n        }\n    }\n}\n\nstatic void compute_optimized_order(struct ncq_optimizer *ncq, int current_lba, int *opt_tags, int active_count) {\n    bool visited[NCQ_DEPTH] = {false};\n    int head = current_lba;\n    \n    for (int i = 0; i < active_count; i++) {\n        int nearest = find_nearest_lba(ncq, head, visited);\n        if (nearest == -1) break;\n        \n        opt_tags[i] = nearest;\n        visited[nearest] = true;\n        head = ncq->queue[nearest].lba;\n    }\n}\n\nstatic int count_active_commands(struct ncq_optimizer *ncq) {\n    int count = 0;\n    for (int i = 0; i < ncq->queue_depth; i++) {\n        if (ncq->queue[i].active) count++;\n    }\n    return count;\n}\n\nint ncq_get_optimal_order(struct ncq_optimizer *ncq, int current_lba, int *out_tags, int max_tags) {\n    if (!ncq || !out_tags || max_tags <= 0) return 0;\n    \n    int active_count = count_active_commands(ncq);\n    if (active_count == 0) return 0;\n    \n    int naive_order[NCQ_DEPTH];\n    int opt_order[NCQ_DEPTH];\n    \n    compute_naive_order(ncq, current_lba, naive_order, active_count);\n    compute_optimized_order(ncq, current_lba, opt_order, active_count);\n    \n    int naive_seek = 0;\n    int optimized_seek = 0;\n    int head = current_lba;\n    \n    for (int i = 0; i < active_count; i++) {\n        naive_seek += abs(ncq->queue[naive_order[i]].lba - head);\n        head = ncq->queue[naive_order[i]].lba;\n    }\n    \n    head = current_lba;\n    for (int i = 0; i < active_count; i++) {\n        optimized_seek += abs(ncq->queue[opt_order[i]].lba - head);\n        head = ncq->queue[opt_order[i]].lba;\n    }\n    \n    ncq->total_seek_naive += naive_seek;\n    ncq->total_seek_optimized += optimized_seek;\n    \n    int reordered = 0;\n    for (int i = 0; i < active_count; i++) {\n        if (naive_order[i] != opt_order[i]) {\n            reordered++;\n        }\n    }\n    ncq->commands_reordered += reordered;\n    \n    int tags_to_return = (active_count < max_tags) ? active_count : max_tags;\n    for (int i = 0; i < tags_to_return; i++) {\n        out_tags[i] = opt_order[i];\n    }\n    \n    return tags_to_return;\n}\n\nvoid ncq_complete(struct ncq_optimizer *ncq, int tag) {\n    if (!ncq || tag < 0 || tag >= ncq->queue_depth) return;\n    \n    ncq->queue[tag].active = false;\n}\n\nint ncq_get_commands_reordered(struct ncq_optimizer *ncq) {\n    return ncq ? ncq->commands_reordered : 0;\n}\n\nint ncq_get_seek_savings(struct ncq_optimizer *ncq) {\n    return ncq ? (ncq->total_seek_naive - ncq->total_seek_optimized) : 0;\n}\n"
+  },
+  "score": 0.85,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.85,
+    "correctness_score": 1.0,
+    "performance_score": 0.5,
+    "passed": 3,
+    "total": 3,
+    "compiled": true,
+    "output": "Test 1 (near LBAs first): PASS\nTest 2 (reordered 4): PASS\nTest 3 (seek savings 2998400): PASS\nScore: 3/3\nPERF_TIME: 0.007654\n",
+    "student_time": 0.007654,
+    "reference_time": 0.003632,
+    "time_ratio": 2.107378854625551
+  },
+  "error": null,
+  "error_traceback": null
+}

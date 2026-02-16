@@ -1,0 +1,54 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T01:17:30.899703",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "data_integrity/new_feature_development/question_04",
+  "input_tokens": 1434,
+  "output_tokens": 6063,
+  "total_tokens": 7497,
+  "prompt_length": 5450,
+  "llm_response": {
+    "code": "/* Helper function to count set bits in a byte */\nstatic int bitcount(uint8_t x) {\n    x = x - ((x >> 1) & 0x55);\n    x = (x & 0x33) + ((x >> 2) & 0x33);\n    return (x + (x >> 4)) & 0x0F;\n}\n\n/* Check if buffer is all zeros */\nstatic bool is_all_zeros(const uint8_t *data, size_t len) {\n    for (size_t i = 0; i < len; i++) {\n        if (data[i] != 0) {\n            return false;\n        }\n    }\n    return true;\n}\n\n/* Check if data appears valid but belongs to different sector */\nstatic bool is_valid_but_wrong_sector(const uint8_t *expected,\n                                      const uint8_t *actual, size_t len) {\n    /* Simple heuristic: check if actual data has low entropy */\n    int byte_changes = 0;\n    int bit_changes = 0;\n    \n    for (size_t i = 0; i < len; i++) {\n        if (expected[i] != actual[i]) {\n            byte_changes++;\n            bit_changes += bitcount(expected[i] ^ actual[i]);\n        }\n    }\n    \n    /* Misdirected writes typically change many bytes but not all */\n    if (byte_changes > len / 4 && byte_changes < len * 3 / 4) {\n        /* Check if pattern suggests data from another valid sector */\n        uint32_t checksum = 0;\n        for (size_t i = 0; i < len; i++) {\n            checksum = (checksum << 3) ^ actual[i];\n        }\n        /* Valid data often has non-zero checksum */\n        return checksum != 0;\n    }\n    return false;\n}\n\n/* Check for torn writes (partial sector updates) */\nstatic bool has_partial_write_signature(const uint8_t *expected,\n                                        const uint8_t *actual, size_t len) {\n    if (len < 512) return false;\n    \n    /* Look for block boundaries where data changes */\n    int block_size = 128;  /* Typical write granularity */\n    int changed_blocks = 0;\n    \n    for (size_t i = 0; i < len; i += block_size) {\n        bool block_changed = false;\n        for (size_t j = i; j < i + block_size && j < len; j++) {\n            if (expected[j] != actual[j]) {\n                block_changed = true;\n                break;\n            }\n        }\n        if (block_changed) {\n            changed_blocks++;\n        }\n    }\n    \n    /* Torn writes typically affect contiguous blocks */\n    return changed_blocks > 0 && changed_blocks < 4;\n}\n\nvoid forensics_init(struct corruption_forensics *cf,\n                    const char *device_name) {\n    INIT_LIST_HEAD(&cf->events);\n    spin_lock_init(&cf->lock);\n    atomic_set(&cf->event_count, 0);\n    memset(cf->by_pattern, 0, sizeof(cf->by_pattern));\n    strscpy(cf->device_name, device_name, sizeof(cf->device_name));\n}\n\nstruct corruption_event *forensics_analyze(struct corruption_forensics *cf,\n                                           sector_t sector,\n                                           const uint8_t *expected,\n                                           const uint8_t *actual,\n                                           size_t len) {\n    struct corruption_event *event;\n    size_t i;\n    int bit_diff = 0;\n\n    event = kmalloc(sizeof(*event), GFP_ATOMIC);\n    if (!event) {\n        return NULL;\n    }\n\n    memset(event, 0, sizeof(*event));\n    event->sector = sector;\n    event->timestamp_jiffies = jiffies;\n\n    /* Count bit differences */\n    for (i = 0; i < len; i++) {\n        uint8_t xor = expected[i] ^ actual[i];\n        bit_diff += bitcount(xor);\n    }\n    event->bit_diff_count = bit_diff;\n\n    /* Identify pattern */\n    if (bit_diff == 0) {\n        kfree(event);\n        return NULL;  /* No corruption */\n    } else if (bit_diff <= 3) {\n        event->pattern = PATTERN_SINGLE_BIT_FLIP;\n        event->cause = CAUSE_COSMIC_RAY;\n    } else if (bit_diff <= 32) {\n        event->pattern = PATTERN_MULTI_BIT_FLIP;\n        event->cause = CAUSE_MEMORY_ERROR;\n    } else if (is_all_zeros(actual, len)) {\n        event->pattern = PATTERN_ZEROED_BLOCK;\n        event->cause = CAUSE_LOST_WRITE;\n    } else if (is_valid_but_wrong_sector(expected, actual, len)) {\n        event->pattern = PATTERN_MISDIRECTED_WRITE;\n        event->cause = CAUSE_CONTROLLER_BUG;\n    } else if (has_partial_write_signature(expected, actual, len)) {\n        event->pattern = PATTERN_TORN_WRITE;\n        event->cause = CAUSE_POWER_FAILURE;\n    } else {\n        event->pattern = PATTERN_RANDOM;\n        /* Check if it might be firmware bug */\n        if (bit_diff > len * 8 / 2) {\n            event->cause = CAUSE_FIRMWARE_BUG;\n        } else {\n            event->cause = CAUSE_UNKNOWN;\n        }\n    }\n\n    /* Store samples for later analysis */\n    size_t sample_len = (len < 64) ? len : 64;\n    memcpy(event->expected_sample, expected, sample_len);\n    memcpy(event->actual_sample, actual, sample_len);\n\n    /* Add to event list */\n    spin_lock(&cf->lock);\n    list_add_tail(&event->list, &cf->events);\n    atomic_inc(&cf->event_count);\n    atomic_inc(&cf->by_pattern[event->pattern]);\n    spin_unlock(&cf->lock);\n\n    pr_warn(\"dm-integrity: corruption at sector %llu, pattern=%d, cause=%d\\n\",\n            (unsigned long long)sector, event->pattern, event->cause);\n\n    return event;\n}\n"
+  },
+  "score": 0.9,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.9,
+    "pattern_covered": true,
+    "root_cause_covered": true,
+    "correlation_covered": true,
+    "reporting_covered": false,
+    "pattern_keywords_found": [
+      "pattern",
+      "zero",
+      "misdirect",
+      "torn",
+      "partial",
+      "xor",
+      "difference",
+      "analyze",
+      "identify"
+    ],
+    "root_cause_keywords_found": [
+      "cause",
+      "cosmic",
+      "memory",
+      "controller",
+      "power",
+      "bug",
+      "failure",
+      "error"
+    ],
+    "correlation_keywords_found": [
+      "event",
+      "time",
+      "sector"
+    ],
+    "reporting_keywords_found": [
+      "analysis"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

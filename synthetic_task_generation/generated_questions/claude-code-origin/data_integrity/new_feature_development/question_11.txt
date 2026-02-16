@@ -1,0 +1,76 @@
+# New Feature Development Question 11: Multi-Version Integrity
+**Type:** FEATURE_DESIGN
+**Difficulty:** Hard
+**Topics:** Versioning, Rollback
+
+**Feature Request:**
+Design an integrity system that maintains checksums for multiple versions of data to enable corruption point-in-time identification.
+
+**Requirements:**
+- Track integrity of historical versions
+- Identify when corruption occurred
+- Enable rollback to last known good version
+- Efficient storage of version metadata
+
+**Expected Design:**
+```python
+class MultiVersionIntegrity:
+    def __init__(self):
+        self.version_store = {}  # block_id -> [(version, timestamp, checksum)]
+        self.max_versions = 10
+
+    def record_version(self, block_id, data, timestamp=None):
+        """Record new version with integrity info"""
+        ts = timestamp or time.time()
+        checksum = compute_checksum(data)
+
+        if block_id not in self.version_store:
+            self.version_store[block_id] = []
+
+        self.version_store[block_id].append({
+            "version": len(self.version_store[block_id]),
+            "timestamp": ts,
+            "checksum": checksum,
+            "data_hash": sha256(data).hexdigest()  # For dedup
+        })
+
+        # Trim old versions
+        if len(self.version_store[block_id]) > self.max_versions:
+            self.version_store[block_id].pop(0)
+
+    def find_corruption_point(self, block_id, current_data):
+        """Find when block became corrupted"""
+        current_checksum = compute_checksum(current_data)
+        versions = self.version_store.get(block_id, [])
+
+        for v in reversed(versions):
+            if v["checksum"] == current_checksum:
+                return {
+                    "corrupted_since": v["timestamp"],
+                    "version": v["version"],
+                    "recoverable": False  # Current matches historical
+                }
+
+        # Current doesn't match any version - recently corrupted
+        if versions:
+            return {
+                "corrupted_since": versions[-1]["timestamp"],
+                "last_good_version": versions[-1]["version"],
+                "recoverable": True
+            }
+
+        return {"corrupted_since": "unknown", "recoverable": False}
+
+    def get_last_good_checksum(self, block_id):
+        """Get checksum of last known good version"""
+        versions = self.version_store.get(block_id, [])
+        if versions:
+            return versions[-1]["checksum"]
+        return None
+```
+
+**Evaluation Criteria:**
+- Version tracking design (30%)
+- Corruption timeline identification (30%)
+- Storage efficiency (20%)
+- Recovery capability (20%)

@@ -1,0 +1,46 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T00:47:33.377858",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_003558",
+  "question_path": "data_integrity/performance_optimizations/question_01",
+  "input_tokens": 747,
+  "output_tokens": 3865,
+  "total_tokens": 4612,
+  "prompt_length": 2792,
+  "llm_response": {
+    "code": "/*\n * This code demonstrates integration of hardware-accelerated CRC32C into dm-integrity\n * Simplified implementation focusing on algorithm selection and error handling\n */\n\n#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n#include <errno.h>\n\n/* Simulated kernel structures (simplified for this exercise) */\nstruct crypto_shash {\n    const char *alg_name;\n    bool hw_accelerated;\n    uint32_t (*compute)(const void *data, size_t len, uint32_t crc);\n};\n\nstruct shash_desc {\n    struct crypto_shash *tfm;\n    uint32_t ctx;\n};\n\n/* Simulated CPU feature detection */\nstatic bool cpu_has_sse42 = false;\nstatic bool crc32c_intel_registered = false;\n\n/* CRC32C polynomial: 0x1EDC6F41 */\nstatic uint32_t crc32c_table[256];\n\n/* Hardware-accelerated implementation (simulated) */\nstatic uint32_t crc32c_intel_compute(const void *data, size_t len, uint32_t crc) {\n    /* In reality, this would use SSE4.2 CRC32 instructions */\n    const uint8_t *buf = (const uint8_t *)data;\n    uint32_t result = crc;\n    \n    for (size_t i = 0; i < len; i++) {\n        /* Simulated hardware CRC instruction */\n        asm volatile(\"crc32b %1, %0\" : \"=r\"(result) : \"r\"(buf[i]), \"0\"(result));\n    }\n    return ~result;\n}\n\n/* Software fallback implementation */\nstatic uint32_t crc32c_generic_compute(const void *data, size_t len, uint32_t crc) {\n    const uint8_t *buf = (const uint8_t *)data;\n    uint32_t result = ~crc;\n    \n    for (size_t i = 0; i < len; i++) {\n        result = crc32c_table[(result ^ buf[i]) & 0xFF] ^ (result >> 8);\n    }\n    return ~result;\n}\n\n/* Check if hardware algorithm is available */\nstatic bool crypto_has_alg(const char *alg_name, uint32_t type, uint32_t mask) {\n    if (strcmp(alg_name, \"crc32c-intel\") == 0) {\n        return cpu_has_sse42 && crc32c_intel_registered;\n    }\n    return true; /* Generic algorithms always available */\n}\n\n/* Allocate crypto transform */\nstruct crypto_shash *crypto_alloc_shash(const char *alg_name, uint32_t type, uint32_t mask) {\n    struct crypto_shash *tfm = malloc(sizeof(struct crypto_shash));\n    if (!tfm) return NULL;\n    \n    if (strcmp(alg_name, \"crc32c-intel\") == 0) {\n        if (!crypto_has_alg(alg_name, type, mask)) {\n            free(tfm);\n            return NULL;\n        }\n        tfm->alg_name = \"crc32c-intel\";\n        tfm->hw_accelerated = true;\n        tfm->compute = crc32c_intel_compute;\n    } else if (strcmp(alg_name, \"crc32c\") == 0) {\n        tfm->alg_name = \"crc32c\";\n        tfm->hw_accelerated = false;\n        tfm->compute = crc32c_generic_compute;\n    } else {\n        free(tfm);\n        return NULL;\n    }\n    return tfm;\n}\n\n/* Initialize CRC32C for dm-integrity */\nint dm_integrity_init_crc32c(struct dm_integrity_c *ic) {\n    struct crypto_shash *tfm = NULL;\n    \n    /* Try hardware-accelerated CRC32C first */\n    if (crypto_has_alg(\"crc32c-intel\", 0, 0)) {\n        tfm = crypto_alloc_shash(\"crc32c-intel\", 0, 0);\n        if (tfm) {\n            ic->crc32c_tfm = tfm;\n            ic->hw_accelerated = true;\n            return 0;\n        }\n    }\n    \n    /* Fall back to software implementation */\n    tfm = crypto_alloc_shash(\"crc32c\", 0, 0);\n    if (!tfm) {\n        return -ENOENT; /* No CRC32C algorithm available */\n    }\n    \n    ic->crc32c_tfm = tfm;\n    ic->hw_accelerated = false;\n    return 0;\n}\n\n/* Compute CRC32C using selected algorithm */\nuint32_t dm_integrity_crc32c(struct dm_integrity_c *ic, const void *data, size_t len, uint32_t crc) {\n    if (!ic || !ic->crc32c_tfm) {\n        return 0xFFFFFFFF;\n    }\n    return ic->crc32c_tfm->compute(data, len, crc);\n}\n\n/* Cleanup */\nvoid dm_integrity_free_crc32c(struct dm_integrity_c *ic) {\n    if (ic && ic->crc32c_tfm) {\n        free(ic->crc32c_tfm);\n        ic->crc32c_tfm = NULL;\n    }\n}\n\n/* Setup function called during module initialization */\nvoid dm_integrity_crc32c_module_init(void) {\n    /* Initialize CRC32C table for software fallback */\n    uint32_t polynomial = 0x1EDC6F41;\n    for (int i = 0; i < 256; i++) {\n        uint32_t crc = i;\n        for (int j = 0; j < 8; j++) {\n            crc = (crc >> 1) ^ ((crc & 1) ? polynomial : 0);\n        }\n        crc32c_table[i] = crc;\n    }\n    \n    /* Detect CPU features */\n    uint32_t ecx = 0;\n    asm volatile(\"cpuid\" : \"=c\"(ecx) : \"a\"(1) : \"%ebx\", \"%edx\");\n    cpu_has_sse42 = (ecx & (1 << 20)) != 0;\n    \n    /* Register hardware algorithm if available */\n    if (cpu_has_sse42) {\n        crc32c_intel_registered = true;\n    }\n}\n\n/* Calculate new CPU overhead percentage */\nfloat calculate_cpu_overhead(void) {\n    /* Original: 5 GB/s = 5000 MB/s at 100% CPU for software */\n    /* Hardware: 30 GB/s = 30000 MB/s at 100% CPU */\n    /* Throughput: 500 MB/s */\n    \n    float software_cpu = (500.0f / 5000.0f) * 100.0f;  /* 10% */\n    float hardware_cpu = (500.0f / 30000.0f) * 100.0f; /* ~1.67% */\n    \n    return hardware_cpu; /* New overhead percentage */\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "integration_covered": true,
+    "calculation_covered": true,
+    "compatibility_covered": true,
+    "integration_keywords_found": [
+      "cpuid",
+      "sse4.2",
+      "crc32",
+      "fallback",
+      "software",
+      "hardware",
+      "detect"
+    ],
+    "calculation_keywords_found": [
+      "1.67%",
+      "1.67",
+      "30 gb/s",
+      "500 mb/s",
+      "cpu overhead"
+    ],
+    "compatibility_keywords_found": [
+      "polynomial",
+      "0x1edc6f41",
+      "crc32c",
+      "fallback"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

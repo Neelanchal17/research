@@ -1,0 +1,149 @@
+## Task: Ordered Write Batching
+**Language:** C
+**Difficulty:** Medium
+**Topics:** Ordered Writes, Batching, Barrier Optimization
+
+Implement ordered write batching to reduce barrier overhead while maintaining order.
+
+**Provided Code Structure:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#define MAX_BATCH 128
+#define BLOCK_SIZE 4096
+
+typedef struct {
+    uint64_t block_id;
+    uint8_t data[BLOCK_SIZE];
+    int order_group;  // Writes in same group can be reordered
+} OrderedWrite;
+
+typedef struct {
+    OrderedWrite batch[MAX_BATCH];
+    int batch_size;
+    int current_group;
+    int barriers_issued;
+    int barriers_saved;
+} OrderedBatcher;
+
+void ob_init(OrderedBatcher *ob);
+void ob_add_write(OrderedBatcher *ob, uint64_t block_id, const uint8_t *data, bool needs_barrier);
+int ob_flush(OrderedBatcher *ob);  // Returns barriers issued
+void ob_get_stats(OrderedBatcher *ob, int *total_writes, int *barriers_issued, int *barriers_saved);
+void ob_destroy(OrderedBatcher *ob);
+```
+
+**Baseline Metrics:**
+- Barrier after each write: 100 barriers for 100 writes
+- High sync overhead
+
+**Target Metrics:**
+- Group writes between barriers: >= 50% barrier reduction
+- Maintain ordering constraints
+- Latency improvement: >= 30%
+
+**Potential Optimization Methods:**
+1. Group writes that don't need ordering between them
+2. Single barrier per group
+3. Track dependencies for correctness
+4. Batch flushes to reduce syncs
+
+**Your Task:**
+
+```c
+__STUDENT_CODE__
+```
+
+**Test Harness:**
+
+```c
+int main() {
+    int passed = 0, total = 5;
+
+    printf("Test 1: Initialize ordered batcher... ");
+    {
+        OrderedBatcher ob;
+        ob_init(&ob);
+        if (ob.batch_size == 0 && ob.barriers_issued == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        ob_destroy(&ob);
+    }
+
+    printf("Test 2: Add writes without barrier... ");
+    {
+        OrderedBatcher ob;
+        ob_init(&ob);
+        uint8_t data[BLOCK_SIZE] = {0};
+        ob_add_write(&ob, 0, data, false);
+        ob_add_write(&ob, 1, data, false);
+        ob_add_write(&ob, 2, data, false);
+        if (ob.batch_size == 3 && ob.current_group == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        ob_destroy(&ob);
+    }
+
+    printf("Test 3: Barrier creates new group... ");
+    {
+        OrderedBatcher ob;
+        ob_init(&ob);
+        uint8_t data[BLOCK_SIZE] = {0};
+        ob_add_write(&ob, 0, data, false);
+        ob_add_write(&ob, 1, data, true);  // Needs barrier
+        ob_add_write(&ob, 2, data, false);
+        // Should have 2 groups now
+        if (ob.batch[2].order_group > ob.batch[0].order_group) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        ob_destroy(&ob);
+    }
+
+    printf("Test 4: Flush issues correct barriers... ");
+    {
+        OrderedBatcher ob;
+        ob_init(&ob);
+        uint8_t data[BLOCK_SIZE] = {0};
+        ob_add_write(&ob, 0, data, false);
+        ob_add_write(&ob, 1, data, false);
+        ob_add_write(&ob, 2, data, true);  // Barrier here
+        ob_add_write(&ob, 3, data, false);
+        int barriers = ob_flush(&ob);
+        // Should have barrier between groups
+        if (barriers >= 1) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        ob_destroy(&ob);
+    }
+
+    printf("Test 5: Barriers saved tracking... ");
+    {
+        OrderedBatcher ob;
+        ob_init(&ob);
+        uint8_t data[BLOCK_SIZE] = {0};
+        // 5 writes, only 1 barrier needed
+        for (int i = 0; i < 4; i++) {
+            ob_add_write(&ob, i, data, false);
+        }
+        ob_add_write(&ob, 4, data, true);
+        ob_flush(&ob);
+        int total, issued, saved;
+        ob_get_stats(&ob, &total, &issued, &saved);
+        // Saved 4 barriers (one per write) compared to naive approach
+        if (total == 5 && saved >= 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        ob_destroy(&ob);
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Scoring:** Total 5 points, Pass threshold 4/5 (80%)

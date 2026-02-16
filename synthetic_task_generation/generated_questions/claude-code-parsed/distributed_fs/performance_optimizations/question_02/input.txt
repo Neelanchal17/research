@@ -1,0 +1,166 @@
+# Batch Multiple Small NFS Writes
+
+## Background
+In NFS, each write operation typically results in a separate RPC call to the server. When an application performs many small writes (e.g., logging, appending records), the network round-trip overhead dominates the actual data transfer time.
+
+NFSv3 introduced the ability to batch multiple write requests together, and NFSv4.1's compound operations allow even more efficient batching. The key optimization is to coalesce adjacent or nearby small writes into larger write requests.
+
+## Problem
+The baseline implementation sends each write as a separate RPC call. Your task is to implement write batching that coalesces small writes to reduce RPC overhead.
+
+## Required Implementation
+
+Implement the following functions for an optimized NFS write manager:
+
+```c
+/**
+ * Initialize the write manager with configuration parameters.
+ * @param mgr Pointer to the write manager structure to initialize; must not be NULL
+ * @param server_latency_ms Server latency in milliseconds
+ * @param max_buffer_size Maximum total bytes to buffer before auto-flush
+ * @param small_write_threshold Writes smaller than this are buffered for coalescing
+ */
+void write_manager_init(write_manager_t *mgr, double server_latency_ms,
+                        size_t max_buffer_size, size_t small_write_threshold);
+
+/**
+ * Write data to a file at the given offset.
+ * @param mgr Pointer to the initialized write manager
+ * @param path File path to write to
+ * @param offset Byte offset within the file
+ * @param data Pointer to the data to write
+ * @param len Length of data in bytes
+ * @return 0 on success, -1 on failure
+ */
+int write_data(write_manager_t *mgr, const char *path, size_t offset,
+               const unsigned char *data, size_t len);
+
+/**
+ * Flush all pending writes to the server, coalescing adjacent writes.
+ * @param mgr Pointer to the initialized write manager
+ */
+void flush_writes(write_manager_t *mgr);
+
+/**
+ * Read data from a file, including buffered but unflushed data.
+ * @param mgr Pointer to the initialized write manager
+ * @param path File path to read from
+ * @param offset Byte offset to start reading from
+ * @param len Number of bytes to read
+ * @param out_data Output buffer for the data; must be at least len bytes
+ * @return Number of bytes actually read (may be less than len if file is shorter)
+ */
+size_t read_data(write_manager_t *mgr, const char *path, size_t offset,
+                 size_t len, unsigned char *out_data);
+
+/**
+ * Get write statistics.
+ * @param mgr Pointer to the initialized write manager
+ * @param stats Output parameter that receives write_rpc_count and bytes_written; must not be NULL
+ */
+void get_stats(write_manager_t *mgr, write_stats_t *stats);
+```
+
+## Requirements
+1. Buffer small writes (< small_write_threshold) instead of sending immediately
+2. Coalesce adjacent/overlapping writes to the same file when flushing
+3. Auto-flush when total buffer size reaches max_buffer_size
+4. Reads must see buffered but unflushed data
+5. Reduce write RPC count by at least 75% for workloads with many small writes
+
+## Scoring
+
+Total 5 points, Pass threshold 2.5/5 (50%)
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <unistd.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define MAX_FILES 8
+#define MAX_PATH 128
+#define MAX_FILE_SIZE 8192
+#define MAX_PENDING_WRITES 512
+#define MAX_SMALL_WRITE 256
+
+/* Statistics structure */
+typedef struct {
+    int write_rpc_count;
+    size_t bytes_written;
+} write_stats_t;
+
+/* A pending write operation */
+typedef struct {
+    int file_idx;           /* Index into file_buffers array, -1 if unused */
+    size_t offset;
+    size_t len;
+    unsigned char data[MAX_SMALL_WRITE];
+    bool in_use;
+} pending_write_t;
+
+/* Per-file buffer tracking */
+typedef struct {
+    char path[MAX_PATH];
+    int write_count;        /* Number of pending writes for this file */
+    bool in_use;
+} file_buffer_t;
+
+/* Server-side file storage */
+typedef struct {
+    char path[MAX_PATH];
+    unsigned char data[MAX_FILE_SIZE];
+    size_t size;
+    bool in_use;
+} server_file_t;
+
+/* Main write manager structure */
+typedef struct {
+    double server_latency_ms;
+    size_t max_buffer_size;
+    size_t small_write_threshold;
+    size_t current_buffer_size;
+    int write_rpc_count;
+    size_t bytes_written;
+    file_buffer_t file_buffers[MAX_FILES];
+    pending_write_t pending_writes[MAX_PENDING_WRITES];
+    server_file_t server_files[MAX_FILES];
+} write_manager_t;
+
+/**
+ * Provided API: Server write RPC - writes data to server file storage.
+ * This function incurs network latency and increments write_rpc_count and bytes_written.
+ * @param mgr Pointer to the write manager
+ * @param path File path to write to
+ * @param offset Byte offset within the file
+ * @param data Data to write
+ * @param len Length of data in bytes
+ */
+static void server_write(write_manager_t *mgr, const char *path,
+                         size_t offset, const unsigned char *data, size_t len);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<unistd.h>`.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+
+5. **Pending writes are stored in a flat array** - Use file_buffers to track which files have pending writes (by path), and pending_writes to store all pending write operations. Each pending_write has a file_idx field linking it to a file_buffer entry.
+

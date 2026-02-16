@@ -1,0 +1,29 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-20T12:34:19.171873",
+  "model": "gpt-5.2",
+  "run_timestamp": "20260120_123127",
+  "question_path": "raid/performance_optimizations/question_12",
+  "input_tokens": 897,
+  "output_tokens": 1108,
+  "total_tokens": 2005,
+  "llm_response": {
+    "code": "void locality_init(struct locality_optimizer *lo)\n{\n    int i;\n    if (!lo)\n        return;\n    memset(lo->queue, 0, sizeof(lo->queue));\n    lo->queue_size = 0;\n    for (i = 0; i < NUM_DISKS; i++)\n        lo->head_pos[i] = 0;\n    lo->total_movement = 0;\n    lo->ios_completed = 0;\n}\n\nint locality_submit(struct locality_optimizer *lo, int disk, int sector, bool is_write)\n{\n    if (!lo)\n        return -1;\n    if (lo->queue_size >= MAX_REQUESTS)\n        return -1;\n    if (disk < 0 || disk >= NUM_DISKS)\n        return -1;\n\n    lo->queue[lo->queue_size].disk = disk;\n    lo->queue[lo->queue_size].sector = sector;\n    lo->queue[lo->queue_size].is_write = is_write;\n    lo->queue_size++;\n    return 0;\n}\n\nstatic uint64_t abs_diff_int(int a, int b)\n{\n    return (a >= b) ? (uint64_t)(a - b) : (uint64_t)(b - a);\n}\n\nint locality_process_optimized(struct locality_optimizer *lo)\n{\n    int processed = 0;\n    int n, i;\n    bool done[MAX_REQUESTS];\n\n    if (!lo)\n        return 0;\n\n    n = lo->queue_size;\n    if (n <= 0)\n        return 0;\n\n    for (i = 0; i < n; i++)\n        done[i] = false;\n\n    /*\n     * Greedy locality optimization:\n     * Repeatedly select next request that minimizes immediate head movement\n     * on its target disk. Tie-breakers:\n     *  1) smaller movement\n     *  2) same disk as last serviced if it doesn't increase movement\n     *  3) lower sector\n     *  4) reads before writes (optional mild bias)\n     */\n    {\n        int last_disk = -1;\n        while (processed < n) {\n            int best = -1;\n            uint64_t best_cost = 0;\n\n            for (i = 0; i < n; i++) {\n                uint64_t cost;\n\n                if (done[i])\n                    continue;\n\n                cost = abs_diff_int(lo->head_pos[lo->queue[i].disk], lo->queue[i].sector);\n\n                if (best < 0) {\n                    best = i;\n                    best_cost = cost;\n                    continue;\n                }\n\n                if (cost < best_cost) {\n                    best = i;\n                    best_cost = cost;\n                    continue;\n                }\n\n                if (cost == best_cost) {\n                    /* Prefer continuing on same disk if possible */\n                    if (last_disk >= 0) {\n                        bool i_same = (lo->queue[i].disk == last_disk);\n                        bool best_same = (lo->queue[best].disk == last_disk);\n                        if (i_same != best_same) {\n                            if (i_same) {\n                                best = i;\n                                best_cost = cost;\n                            }\n                            continue;\n                        }\n                    }\n\n                    /* Prefer lower sector */\n                    if (lo->queue[i].sector < lo->queue[best].sector) {\n                        best = i;\n                        best_cost = cost;\n                        continue;\n                    }\n\n                    /* Prefer reads over writes as final tie-break */\n                    if (lo->queue[i].sector == lo->queue[best].sector) {\n                        if (!lo->queue[i].is_write && lo->queue[best].is_write) {\n                            best = i;\n                            best_cost = cost;\n                            continue;\n                        }\n                    }\n                }\n            }\n\n            if (best < 0)\n                break;\n\n            /* Service best request */\n            {\n                int d = lo->queue[best].disk;\n                int s = lo->queue[best].sector;\n                uint64_t mv = abs_diff_int(lo->head_pos[d], s);\n\n                lo->total_movement += mv;\n                lo->head_pos[d] = s;\n                lo->ios_completed++;\n                processed++;\n                done[best] = true;\n                last_disk = d;\n            }\n        }\n    }\n\n    /* Clear queue after processing */\n    lo->queue_size = 0;\n    return processed;\n}\n\nuint64_t get_total_movement(struct locality_optimizer *lo)\n{\n    if (!lo)\n        return 0;\n    return lo->total_movement;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "passed": 3,
+    "total": 3,
+    "compiled": true,
+    "output": "Test 1 (movement 23% of baseline): PASS\nTest 2 (IOs completed 50): PASS\nTest 3 (sequential optimal): PASS\nScore: 3/3\nPERF_TIME: 0.002707\n",
+    "student_time": 0.002707,
+    "ref_time": 0.021085,
+    "time_ratio": 0.12838510789660898
+  },
+  "error": null,
+  "error_traceback": null
+}

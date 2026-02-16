@@ -1,0 +1,133 @@
+# New Feature Development Question 10: Multi-Algorithm Checksum Manager
+
+## Background
+Disk scrubbing is a proactive maintenance technique used by storage systems to detect latent data corruption before it causes data loss. The Linux kernel's btrfs filesystem implements scrubbing (fs/btrfs/scrub.c) to periodically verify checksums and detect corruption. Since most data in storage systems is rarely accessed, corruption could go undetected for extended periods. The btrfs scrub mechanism walks through the filesystem, verifies checksums, and can repair corruption using redundant copies in RAID configurations.
+
+## Linux Source Files Reference
+- fs/btrfs/scrub.c - Btrfs scrub implementation
+- fs/btrfs/tree-checker.c - Tree verification functions
+- include/linux/types.h - Kernel type definitions
+
+## System Code
+
+```c
+/* From btrfs scrub.c - scrub context structure */
+struct scrub_ctx {
+	struct btrfs_fs_info *fs_info;
+	int is_dev_replace;
+	struct mutex lock;
+	atomic_t workers_pending;
+	wait_queue_head_t list_wait;
+	struct list_head stripe_workers;
+	/* statistics */
+	u64 stat_data_bytes_scrubbed;
+	u64 stat_tree_bytes_scrubbed;
+	int stat_data_errors;
+	int stat_csum_errors;
+};
+```
+Implement a disk scrubber that periodically verifies all blocks using kernel-compatible patterns.
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define SCRUB_STATUS_OK        0
+#define SCRUB_STATUS_CORRUPTED 1
+#define SCRUB_STATUS_ERROR     2
+
+struct scrub_result {
+    uint32_t block_id;
+    int status;
+    char details[64];
+};
+
+struct disk_scrubber {
+    uint8_t *(*read_block)(uint32_t block_id);
+    uint32_t (*get_checksum)(uint32_t block_id);
+    uint32_t total_scrubbed;
+    uint32_t corrupted_count;
+    uint32_t error_count;
+};
+
+```
+
+**Required Implementation:**
+```c
+/*
+ * scrubber_init - Initialize a disk scrubber for background integrity verification.
+ * @scrubber: Pointer to disk_scrubber structure to initialize. Must not be NULL.
+ *            Counters (total_scrubbed, corrupted_count, error_count) will be zeroed.
+ * @read_func: Function pointer for reading block data by ID. Takes u32 block_id,
+ *             returns pointer to block data or NULL on error.
+ * @checksum_func: Function pointer for getting stored checksum by block ID.
+ *                 Takes u32 block_id, returns stored u32 checksum.
+ */
+void scrubber_init(struct disk_scrubber *scrubber,
+                   u8 *(*read_func)(u32),
+                   u32 (*checksum_func)(u32));
+
+/*
+ * scrubber_scrub_block - Scrub a single block by verifying its checksum.
+ * @scrubber: Pointer to initialized disk_scrubber structure. Must not be NULL.
+ * @block_id: ID of the block to scrub and verify.
+ *
+ * Return: scrub_result struct with status field set to:
+ *         SCRUB_STATUS_OK (0) if checksum verification passes,
+ *         SCRUB_STATUS_CORRUPTED (1) if checksum mismatch detected,
+ *         SCRUB_STATUS_ERROR (2) if read error occurred.
+ *         Details field contains descriptive message about the result.
+ */
+struct scrub_result scrubber_scrub_block(struct disk_scrubber *scrubber, u32 block_id);
+
+/*
+ * scrubber_scrub_range - Scrub a contiguous range of blocks.
+ * @scrubber: Pointer to initialized disk_scrubber structure. Must not be NULL.
+ * @start: First block ID to scrub (inclusive).
+ * @end: One past the last block ID to scrub (exclusive). Range is [start, end).
+ * @results: Output array to store scrub results. Must have at least (end-start) elements.
+ */
+void scrubber_scrub_range(struct disk_scrubber *scrubber, u32 start, u32 end, struct scrub_result *results);
+
+/*
+ * scrubber_get_report - Get cumulative scrub statistics.
+ * @scrubber: Pointer to disk_scrubber structure. Must not be NULL.
+ * @total: Output pointer for total blocks scrubbed. Must not be NULL.
+ * @corrupted: Output pointer for count of blocks with checksum mismatches. Must not be NULL.
+ * @errors: Output pointer for count of blocks with read errors. Must not be NULL.
+ */
+void scrubber_get_report(struct disk_scrubber *scrubber, u32 *total, u32 *corrupted, u32 *errors);
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, checksums computed correctly
+2. **Detection (30%)**: Catches corruption accurately
+3. **Efficiency (30%)**: Computation overhead, space usage
+
+Different checksum/integrity algorithms may achieve different efficiency scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

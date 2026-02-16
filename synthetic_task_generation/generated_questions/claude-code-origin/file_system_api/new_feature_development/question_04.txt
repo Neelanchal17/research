@@ -1,0 +1,182 @@
+# New Feature Development Question 4: File Lease Support
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** File System API, File Leases, Delegation
+**Language:** C
+
+**Task:**
+Implement file lease support that allows processes to request exclusive or
+read leases on files, with break notifications when conflicts arise.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_LEASES 256
+#define LEASE_NONE   0
+#define LEASE_READ   1
+#define LEASE_WRITE  2
+
+typedef struct {
+    int inode;
+    int holder_pid;
+    int lease_type;
+    bool breaking;      /* Lease break in progress */
+    int break_to;       /* Type to break to (for read downgrade) */
+} lease_entry_t;
+
+typedef struct {
+    lease_entry_t leases[MAX_LEASES];
+    int count;
+} lease_system_t;
+
+/* Initialize lease system */
+void lease_init(lease_system_t *ls);
+
+/* Request lease on file.
+ * Returns 0 if granted, -1 if conflict (would block).
+ */
+int lease_request(lease_system_t *ls, int inode, int pid, int lease_type);
+
+/* Release lease on file.
+ * Returns 0 on success, -1 if no lease held.
+ */
+int lease_release(lease_system_t *ls, int inode, int pid);
+
+/* Check if access would conflict with existing lease.
+ * Returns holder_pid if conflict, 0 if no conflict.
+ */
+int lease_check_conflict(lease_system_t *ls, int inode, int access_type);
+
+/* Initiate lease break for conflicting access.
+ * Returns 0 if break initiated, -1 if no lease to break.
+ */
+int lease_break(lease_system_t *ls, int inode, int break_to);
+
+/* Complete lease break (holder acknowledges).
+ * Returns 0 on success.
+ */
+int lease_break_complete(lease_system_t *ls, int inode, int pid);
+
+/* Get current lease type on file, or LEASE_NONE */
+int lease_get_type(lease_system_t *ls, int inode, int pid);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#define MAX_LEASES 256
+#define LEASE_NONE   0
+#define LEASE_READ   1
+#define LEASE_WRITE  2
+
+typedef struct {
+    int inode;
+    int holder_pid;
+    int lease_type;
+    bool breaking;
+    int break_to;
+} lease_entry_t;
+
+typedef struct {
+    lease_entry_t leases[MAX_LEASES];
+    int count;
+} lease_system_t;
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    lease_system_t ls;
+
+    /* Test 1: Request write lease */
+    lease_init(&ls);
+    int ret = lease_request(&ls, 100, 1, LEASE_WRITE);
+    if (ret == 0 && lease_get_type(&ls, 100, 1) == LEASE_WRITE) {
+        printf("Test 1 (write lease): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (write lease): FAIL\n");
+    }
+
+    /* Test 2: Conflict detection */
+    int conflict = lease_check_conflict(&ls, 100, LEASE_WRITE);
+    if (conflict == 1) {  /* pid 1 holds conflicting lease */
+        printf("Test 2 (conflict detect): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (conflict detect): FAIL\n");
+    }
+
+    /* Test 3: Second process blocked */
+    ret = lease_request(&ls, 100, 2, LEASE_WRITE);
+    if (ret == -1) {
+        printf("Test 3 (blocked): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (blocked): FAIL\n");
+    }
+
+    /* Test 4: Release and re-grant */
+    lease_release(&ls, 100, 1);
+    ret = lease_request(&ls, 100, 2, LEASE_WRITE);
+    if (ret == 0) {
+        printf("Test 4 (release/re-grant): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (release/re-grant): FAIL\n");
+    }
+
+    /* Test 5: Multiple read leases allowed */
+    lease_release(&ls, 100, 2);
+    lease_request(&ls, 100, 1, LEASE_READ);
+    ret = lease_request(&ls, 100, 2, LEASE_READ);
+    if (ret == 0) {
+        printf("Test 5 (multiple reads): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (multiple reads): FAIL\n");
+    }
+
+    /* Test 6: Write conflicts with read */
+    ret = lease_request(&ls, 100, 3, LEASE_WRITE);
+    if (ret == -1) {
+        printf("Test 6 (write vs read): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (write vs read): FAIL\n");
+    }
+
+    /* Test 7: Lease break mechanism */
+    lease_init(&ls);
+    lease_request(&ls, 100, 1, LEASE_WRITE);
+    ret = lease_break(&ls, 100, LEASE_READ);
+    if (ret == 0) {
+        printf("Test 7 (lease break): PASS\n");
+        passed++;
+    } else {
+        printf("Test 7 (lease break): FAIL\n");
+    }
+
+    printf("Score: %d/7\n", passed);
+    return passed == 7 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 7, "passed": result.passed, "total": 7}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 7 points
+- Pass threshold: 7/7 (100%)

@@ -1,0 +1,119 @@
+# Disk Cache Write-Back Issue
+
+## Background
+Disk caches using write-back policy must handle write failures carefully to prevent data loss. The Linux kernel's page cache (mm/filemap.c) and buffer cache (fs/buffer.c) implement careful error handling during writeback. When evicting a dirty page, the data must be written to disk successfully before marking it clean. Proper error handling is essential.
+
+**Linux Source Files Reference:**
+- mm/filemap.c - Page cache writeback
+- fs/buffer.c - Buffer head dirty tracking
+- mm/page-writeback.c - Writeback error handling
+
+## Context
+Cache eviction sometimes loses data. Write failures are silently ignored, leading to data corruption.
+
+
+## Buggy Code
+
+```c
+ 1  #include <linux/types.h>
+ 2
+ 3  #define CACHE_SIZE 16
+ 4
+ 5  struct cache_entry {
+ 6      sector_t sector;
+ 7      u32 data;
+ 8      bool dirty;
+ 9      bool valid;
+10  };
+11
+12  struct disk_cache {
+13      struct cache_entry entries[CACHE_SIZE];
+14      int (*write_disk)(sector_t sector, u32 data);
+15  };
+16
+17  int evict_entry(DiskCache *c, u32 idx) {
+18      if (c->entries[idx].valid && c->entries[idx].dirty) {
+19          c->write_disk(c->entries[idx].sector, c->entries[idx].data);
+20      }
+21      c->entries[idx].valid = 0;
+22      c->entries[idx].dirty = 0;
+23      return 0;
+24  }
+25
+26  int flush_cache(DiskCache *c) {
+27      for (u32 i = 0; i < CACHE_SIZE; i++) {
+28          if (c->entries[i].valid && c->entries[i].dirty) {
+29              c->write_disk(c->entries[i].sector, c->entries[i].data);
+30          }
+31      }
+32      return 0;
+33  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Cache size too small at line 3
+B) Write error not checked at lines 19 and 29 - write_disk return value ignored, dirty data marked clean even on failure
+C) Valid flag not checked at line 18
+D) Dirty flag cleared unconditionally at line 22
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define CACHE_SIZE 16
+
+struct cache_entry {
+int track; int data; int dirty; int valid; };
+
+struct disk_cache {
+struct cache_entry entries[CACHE_SIZE]; int (*write_disk)(int, int); };
+
+/* Helper functions available */
+void init_cache(struct disk_cache *c);
+
+/* Function prototypes */
+
+/**
+ * Initializes the disk cache to an empty state.
+ * @param c Pointer to the disk cache structure to initialize
+ */
+void init_cache(struct disk_cache *c);
+
+/**
+ * Evicts a cache entry, writing dirty data to disk if necessary.
+ * @param c Pointer to the disk cache structure
+ * @param idx Index of the cache entry to evict
+ * @return 0 on success, -1 if write_disk fails
+ */
+int evict_entry(struct disk_cache *c, int idx);
+
+/**
+ * Flushes all dirty cache entries to disk.
+ * @param c Pointer to the disk cache structure
+ * @return 0 on success, or count of failed writes
+ */
+int flush_cache(struct disk_cache *c);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.

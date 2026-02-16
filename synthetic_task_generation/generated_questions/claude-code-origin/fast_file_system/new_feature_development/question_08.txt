@@ -1,0 +1,67 @@
+# New Feature Development Question 8: Predictive Pre-allocation
+**Type:** DESIGN_OPTIMIZATION
+**Difficulty:** Hard
+**Topics:** Fast File System, Feature Development, Predictive Pre-allocation
+
+**Problem Statement:**
+Design a predictive pre-allocation system for FFS that anticipates file growth patterns and pre-allocates blocks to reduce fragmentation and allocation overhead.
+
+**Requirements:**
+1. Predict file final size based on file type and application patterns
+2. Pre-allocate contiguous blocks based on predictions
+3. Handle prediction errors gracefully (both over and under-prediction)
+4. Learn and adapt predictions based on actual outcomes
+5. Minimize wasted space from over-prediction
+
+**Expected Design:**
+```python
+class PredictivePreallocation:
+    def __init__(self, filesystem):
+        self.fs = filesystem
+        self.extension_models = {}  # ext -> (mean_size, std_dev, count)
+        self.app_models = {}
+        self.pending_preallocations = {}
+        self.confidence_threshold = 0.7
+        self.max_prealloc_mb = 64
+
+    def predict_file_size(self, filename, app_id, parent_dir):
+        predictions = []
+        ext = self._get_extension(filename)
+        if ext in self.extension_models:
+            mean, std, count = self.extension_models[ext]
+            if count >= 10:
+                confidence = min(1.0, count / 100) * (1 - std / (mean + 1))
+                predictions.append((mean, confidence))
+        if not predictions:
+            return (0, 0.0)
+        total_weight = sum(p[1] for p in predictions)
+        weighted_size = sum(p[0] * p[1] for p in predictions) / total_weight
+        return (int(weighted_size), total_weight / len(predictions))
+
+    def on_file_create(self, inode, filename, app_id, parent_dir):
+        predicted_size, confidence = self.predict_file_size(filename, app_id, parent_dir)
+        if confidence < self.confidence_threshold:
+            return self._default_create(inode)
+        blocks_needed = (predicted_size + self.fs.block_size - 1) // self.fs.block_size
+        return self.fs.allocate_contiguous(inode, min(blocks_needed, self.max_prealloc_mb * 256))
+
+    def on_file_close(self, inode):
+        info = self.pending_preallocations.get(inode)
+        if info:
+            blocks_used = (info.actual_written + self.fs.block_size - 1) // self.fs.block_size
+            if blocks_used < len(info.blocks):
+                self.fs.free_blocks(info.blocks[blocks_used:])
+            self._update_model(info)
+```
+
+**Evaluation Script:**
+```python
+def evaluate(response: str) -> dict:
+    concepts = ["prediction", "pre-allocation", "contiguous", "file size", "extension", "confidence", "learning", "fragmentation"]
+    response_lower = response.lower()
+    score = sum(1 for c in concepts if c in response_lower) / len(concepts)
+    return {"score": score}
+```
+
+**Answer Derivation:**
+Predictive pre-allocation uses multi-signal prediction with confidence scoring. Unused blocks are reclaimed on file close, and continuous model updates improve accuracy.

@@ -1,0 +1,25 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T23:06:07.525879",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "fast_file_system/basic_implementation/question_04",
+  "input_tokens": 743,
+  "output_tokens": 1783,
+  "total_tokens": 2526,
+  "prompt_length": 2840,
+  "llm_response": {
+    "code": "/*\n * Track allocator implementation for sequential block allocation.\n * Each track contains BLOCKS_PER_TRACK blocks (32). The allocator\n * maintains a bitmap of allocated blocks, a \"next_optimal\" hint\n * (the preferred block to allocate next), and a count of free blocks.\n *\n * Allocation strategies:\n *   - track_alloc_sequential: try to allocate as close as possible to\n *     the current optimal hint, wrapping around the track if needed.\n *   - track_alloc_any: allocate the first free block regardless of the\n *     hint.\n *   - track_free: release a previously allocated block.\n *\n * The \"optimal\" next block is defined by ROTOR_ADVANCE (2) \u2013 i.e. the\n * next block after a successful allocation is the current block plus\n * ROTOR_ADVANCE modulo BLOCKS_PER_TRACK.\n */\n\n#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <string.h>\n#include <errno.h>\n\n/* Struct and constants are provided by the test harness */\n\n/* Initialise the allocator: all blocks are free, optimal hint starts\n * at block 0, and the free count reflects the full track size.\n */\nvoid track_init(struct track_allocator *ta)\n{\n    if (!ta)\n        return; // Defensive, though the harness never passes NULL.\n    ta->track_bitmap = 0U;            // 0 = free, 1 = allocated\n    ta->next_optimal = 0;             // start searching from the first block\n    ta->free_count = BLOCKS_PER_TRACK;\n}\n\n/* Compute the next optimal block index given a current block. The\n * result wraps around the track size and follows the ROTOR_ADVANCE\n * rule. Returns -1 if the supplied block is out of range.\n */\nint track_optimal_next(int current_block)\n{\n    if (current_block < 0 || current_block >= BLOCKS_PER_TRACK)\n        return -1;\n    return (current_block + ROTOR_ADVANCE) % BLOCKS_PER_TRACK;\n}\n\n/* Allocate a block sequentially using the next_optimal hint. The function\n * searches from the hint forward (wrapping around) for a free block.\n * On success it marks the block as allocated, updates the hint to the\n * optimal next block, decrements the free count and returns the block\n * number. If no blocks are free, -1 is returned.\n */\nint track_alloc_sequential(struct track_allocator *ta)\n{\n    if (!ta || ta->free_count == 0)\n        return -1;\n\n    int start = ta->next_optimal;\n    for (int i = 0; i < BLOCKS_PER_TRACK; ++i) {\n        int idx = (start + i) % BLOCKS_PER_TRACK;\n        uint32_t mask = 1U << idx;\n        if ((ta->track_bitmap & mask) == 0) { // free block found\n            ta->track_bitmap |= mask;        // allocate it\n            ta->free_count--;\n            // Update the optimal hint for the next allocation\n            int nxt = track_optimal_next(idx);\n            ta->next_optimal = (nxt >= 0) ? nxt : idx; // fallback should never happen\n            return idx;\n        }\n    }\n    // No free block discovered (should not happen because free_count > 0)\n    return -1;\n}\n\n/* Allocate any free block, ignoring the current optimal hint. The first\n * free block (starting from 0) is selected. After allocation the hint is\n * updated using the same ROTOR_ADVANCE rule.\n */\nint track_alloc_any(struct track_allocator *ta)\n{\n    if (!ta || ta->free_count == 0)\n        return -1;\n\n    for (int idx = 0; idx < BLOCKS_PER_TRACK; ++idx) {\n        uint32_t mask = 1U << idx;\n        if ((ta->track_bitmap & mask) == 0) {\n            ta->track_bitmap |= mask;\n            ta->free_count--;\n            int nxt = track_optimal_next(idx);\n            ta->next_optimal = (nxt >= 0) ? nxt : idx;\n            return idx;\n        }\n    }\n    return -1; // No free block \u2013 should not happen\n}\n\n/* Free a previously allocated block. If the block index is invalid or\n * the block is already free, the function does nothing (the harness\n * expects graceful handling).\n */\nvoid track_free(struct track_allocator *ta, int block)\n{\n    if (!ta)\n        return;\n    if (block < 0 || block >= BLOCKS_PER_TRACK)\n        return; // invalid block number \u2013 ignore\n    uint32_t mask = 1U << block;\n    if (ta->track_bitmap & mask) {\n        ta->track_bitmap &= ~mask; // mark as free\n        ta->free_count++;\n        // The next_optimal hint is left unchanged; it will be recomputed\n        // on the next allocation based on the block that gets allocated.\n    }\n    // If the block was already free, silently ignore.\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "passed": 4,
+    "total": 4,
+    "output": "Test 1 (init): PASS\nTest 2 (rotation skip): PASS\nTest 3 (optimal calc): PASS\nTest 4 (fallback): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,25 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-14T14:45:56.002506",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "crash_consistency/basic_implementation/question_04",
+  "input_tokens": 835,
+  "output_tokens": 943,
+  "total_tokens": 1778,
+  "prompt_length": 3509,
+  "llm_response": {
+    "code": "void recovery_init(RecoveryManager *rm)\n{\n\trm->record_count = 0;\n\trm->committed_count = 0;\n\trm->aborted_count = 0;\n}\n\nvoid recovery_add_record(RecoveryManager *rm, RecordType type, int txn_id, int block_id, const uint8_t *data, int data_len)\n{\n\tif (rm->record_count >= MAX_LOG_RECORDS)\n\t\treturn;\n\n\tLogRecord *record = &rm->records[rm->record_count++];\n\trecord->type = type;\n\trecord->txn_id = txn_id;\n\trecord->block_id = block_id;\n\trecord->data_len = (data_len > MAX_DATA_SIZE) ? MAX_DATA_SIZE : data_len;\n\tif (data != NULL && record->data_len > 0)\n\t\tmemcpy(record->data, data, record->data_len);\n}\n\nbool recovery_is_committed(RecoveryManager *rm, int txn_id)\n{\n\tfor (int i = 0; i < rm->committed_count; i++) {\n\t\tif (rm->committed_txns[i] == txn_id)\n\t\t\treturn true;\n\t}\n\treturn false;\n}\n\nbool recovery_is_aborted(RecoveryManager *rm, int txn_id)\n{\n\tfor (int i = 0; i < rm->aborted_count; i++) {\n\t\tif (rm->aborted_txns[i] == txn_id)\n\t\t\treturn true;\n\t}\n\treturn false;\n}\n\nint recovery_recover(RecoveryManager *rm, ReplayWrite *out_writes, int max_writes)\n{\n\tint write_count = 0;\n\n\t/* First pass: find committed transactions */\n\tfor (int i = 0; i < rm->record_count; i++) {\n\t\tLogRecord *rec = &rm->records[i];\n\t\tif (rec->type == REC_COMMIT && !recovery_is_committed(rm, rec->txn_id)) {\n\t\t\trm->committed_txns[rm->committed_count++] = rec->txn_id;\n\t\t}\n\t\tif (rec->type == REC_ABORT && !recovery_is_aborted(rm, rec->txn_id)) {\n\t\t\trm->aborted_txns[rm->aborted_count++] = rec->txn_id;\n\t\t}\n\t}\n\n\t/* Second pass: replay writes for committed transactions only */\n\tfor (int i = 0; i < rm->record_count; i++) {\n\t\tLogRecord *rec = &rm->records[i];\n\t\tif (rec->type == REC_WRITE &&\n\t\t\trecovery_is_committed(rm, rec->txn_id) &&\n\t\t\t!recovery_is_aborted(rm, rec->txn_id)) {\n\t\t\t/* Check if this block was already updated by a later transaction */\n\t\t\tbool overwritten = false;\n\t\t\tfor (int j = i + 1; j < rm->record_count; j++) {\n\t\t\t\tLogRecord *later = &rm->records[j];\n\t\t\t\tif (later->type == REC_WRITE &&\n\t\t\t\t\t\tlater->block_id == rec->block_id &&\n\t\t\t\t\t\trecovery_is_committed(rm, later->txn_id) &&\n\t\t\t\t\t\t!recovery_is_aborted(rm, later->txn_id)) {\n\t\t\t\t\toverwritten = true;\n\t\t\t\t\tbreak;\n\t\t\t\t}\n\t\t\t}\n\n\t\t\tif (!overwritten && write_count < max_writes) {\n\t\t\t\tReplayWrite *w = &out_writes[write_count++];\n\t\t\t\tw->block_id = rec->block_id;\n\t\t\t\tw->data_len = rec->data_len;\n\t\t\t\tmemcpy(w->data, rec->data, rec->data_len);\n\t\t\t}\n\t\t}\n\t}\n\n\treturn write_count;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Committed transaction replayed... PASS\nTest 2: Committed txn in set... PASS\nTest 3: Aborted not replayed... PASS\nTest 4: Aborted in set... PASS\nTest 5: Uncommitted not replayed... PASS\n\nScore: 5/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

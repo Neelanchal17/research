@@ -1,0 +1,38 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-16T04:23:33.544537",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "data_integrity/performance_optimizations/question_09",
+  "input_tokens": 1005,
+  "output_tokens": 3642,
+  "total_tokens": 4647,
+  "prompt_length": 4197,
+  "llm_response": {
+    "code": "/* Lazy checksum verification implementation for dm-integrity */\n#include <stdint.h>\n#include <stdbool.h>\n#include <string.h>\n#include <stdlib.h>\n\ntypedef struct page {\n    void *data;\n} page_t;\n\ntypedef unsigned long spinlock_t;\ntypedef struct {\n    unsigned long flags;\n} spinlock_irqsave_t;\n\ntypedef uint32_t u32;\ntypedef struct bio bio_t;\ntypedef struct dm_integrity_c dm_integrity_c_t;\ntypedef void (*bio_end_io_t)(bio_t *bio);\n\ntypedef struct lazy_verified_block {\n    page_t *page;\n    u32 stored_checksum;\n    bool verified;\n    bool valid;\n    spinlock_t lock;\n} lazy_verified_block_t;\n\ntypedef struct lazy_read_ctx {\n    dm_integrity_c_t *ic;\n    bio_t *bio;\n    lazy_verified_block_t *block;\n    bio_end_io_t original_bi_end_io;\n    void *original_bi_private;\n} lazy_read_ctx_t;\n\n/* Simulated spinlock functions for user-space testing */\nstatic void spin_lock_irqsave(spinlock_t *lock, spinlock_irqsave_t *flags) {\n    (void)lock;\n    (void)flags;\n    /* Lock implementation would be platform-specific */\n}\n\nstatic void spin_unlock_irqrestore(spinlock_t *lock, spinlock_irqsave_t *flags) {\n    (void)lock;\n    (void)flags;\n    /* Unlock implementation */\n}\n\n/* Simplified crc32 for demonstration */\nstatic u32 crc32(u32 crc, const void *buf, size_t size) {\n    const unsigned char *p = buf;\n    crc = crc ^ ~0U;\n    while (size--) {\n        crc ^= *p++;\n        for (int i = 0; i < 8; i++) {\n            crc = (crc >> 1) ^ (0xEDB88320 & -(crc & 1));\n        }\n    }\n    return crc ^ ~0U;\n}\n\nstatic lazy_verified_block_t *lazy_block_alloc(page_t *page, u32 checksum) {\n    lazy_verified_block_t *block;\n    \n    block = malloc(sizeof(*block));\n    if (!block)\n        return NULL;\n    \n    block->page = page;\n    block->stored_checksum = checksum;\n    block->verified = false;\n    block->valid = false;\n    /* spin_lock_init would be called in kernel */\n    memset(&block->lock, 0, sizeof(block->lock));\n    \n    return block;\n}\n\nstatic bool lazy_block_verify(lazy_verified_block_t *block) {\n    spinlock_irqsave_t flags;\n    bool result;\n    \n    spin_lock_irqsave(&block->lock, &flags);\n    \n    if (!block->verified) {\n        /* In kernel: void *data = kmap_atomic(block->page); */\n        void *data = block->page->data;\n        u32 computed = crc32(0, data, 4096);  /* PAGE_SIZE */\n        /* In kernel: kunmap_atomic(data); */\n        \n        block->valid = (computed == block->stored_checksum);\n        block->verified = true;\n    }\n    result = block->valid;\n    \n    spin_unlock_irqrestore(&block->lock, &flags);\n    return result;\n}\n\nstatic page_t *lazy_block_get_data(lazy_verified_block_t *block, bool force_verify) {\n    if (force_verify && !block->verified) {\n        if (!lazy_block_verify(block))\n            return NULL;\n    }\n    return block->page;\n}\n\n/* dm-integrity integration functions */\nstatic void lazy_read_complete(bio_t *bio) {\n    lazy_read_ctx_t *ctx = bio->bi_private;\n    \n    /* Restore original bio parameters */\n    bio->bi_end_io = ctx->original_bi_end_io;\n    bio->bi_private = ctx->original_bi_private;\n    \n    /* Verify if needed before completing */\n    if (ctx->block && !ctx->block->verified) {\n        /* Verify before data leaves trusted boundary */\n        lazy_block_verify(ctx->block);\n    }\n    \n    /* Complete original bio */\n    if (bio->bi_end_io)\n        bio->bi_end_io(bio);\n    \n    free(ctx);\n}\n\nstatic void dm_integrity_read_lazy(dm_integrity_c_t *ic, bio_t *bio,\n                                   page_t *page, u32 checksum) {\n    lazy_read_ctx_t *ctx;\n    lazy_verified_block_t *block;\n    \n    /* Allocate lazy block */\n    block = lazy_block_alloc(page, checksum);\n    if (!block) {\n        /* Fallback to immediate verification */\n        if (crc32(0, page->data, 4096) != checksum) {\n            bio->bi_error = -EIO;\n        }\n        bio_endio(bio);\n        return;\n    }\n    \n    /* Setup lazy context */\n    ctx = malloc(sizeof(*ctx));\n    if (!ctx) {\n        free(block);\n        bio->bi_error = -ENOMEM;\n        bio_endio(bio);\n        return;\n    }\n    \n    ctx->ic = ic;\n    ctx->bio = bio;\n    ctx->block = block;\n    ctx->original_bi_end_io = bio->bi_end_io;\n    ctx->original_bi_private = bio->bi_private;\n    \n    /* Hook our completion handler */\n    bio->bi_end_io = lazy_read_complete;\n    bio->bi_private = ctx;\n    \n    /* Submit bio without verification */\n    generic_make_request(bio);\n}\n\n/* Trust boundary verification point */\nstatic int copy_to_user_lazy(void *user_buf, lazy_verified_block_t *block,\n                             size_t len, size_t offset) {\n    page_t *page;\n    \n    /* Force verification before copying to userspace */\n    page = lazy_block_get_data(block, true);\n    if (!page)\n        return -EIO;\n    \n    memcpy(user_buf, (char *)page->data + offset, len);\n    return 0;\n}"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "lazy_pattern_covered": true,
+    "security_covered": true,
+    "performance_covered": false,
+    "lazy_keywords_found": [
+      "lazy",
+      "verify",
+      "_verified",
+      "get_data"
+    ],
+    "security_keywords_found": [
+      "trust",
+      "boundary",
+      "before",
+      "leave",
+      "use"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

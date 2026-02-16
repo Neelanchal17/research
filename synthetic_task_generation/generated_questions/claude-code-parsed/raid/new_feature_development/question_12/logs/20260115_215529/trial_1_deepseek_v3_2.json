@@ -1,0 +1,21 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T22:56:30.514974",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_215529",
+  "question_path": "raid/new_feature_development/question_12",
+  "input_tokens": 834,
+  "output_tokens": 6318,
+  "total_tokens": 7152,
+  "prompt_length": 3379,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n\nvoid deferred_init(DeferredRAID *array) {\n    memset(array, 0, sizeof(DeferredRAID));\n}\n\nint deferred_write(DeferredRAID *array, int stripe, int disk, uint8_t *data) {\n    if (stripe < 0 || stripe >= NUM_STRIPES) return -1;\n    if (disk < 0 || disk >= NUM_DISKS) return -1;\n    if (array->pending_count >= MAX_PENDING) return -1;\n\n    PendingWrite *pw = &array->pending[array->pending_count++];\n    pw->stripe = stripe;\n    pw->disk = disk;\n    memcpy(pw->data, data, BLOCK_SIZE);\n    array->stripe_dirty[stripe] = true;\n    array->total_writes++;\n    return 0;\n}\n\nstatic void compute_parity(DeferredRAID *array, int stripe) {\n    int parity_disk = stripe % NUM_DISKS;\n    uint8_t parity[BLOCK_SIZE];\n    memset(parity, 0, BLOCK_SIZE);\n\n    for (int d = 0; d < NUM_DISKS; d++) {\n        if (d == parity_disk) continue;\n        for (int b = 0; b < BLOCK_SIZE; b++) {\n            parity[b] ^= array->disks[d][stripe][b];\n        }\n    }\n    memcpy(array->disks[parity_disk][stripe], parity, BLOCK_SIZE);\n}\n\nint deferred_flush_stripe(DeferredRAID *array, int stripe) {\n    if (stripe < 0 || stripe >= NUM_STRIPES) return -1;\n    if (!array->stripe_dirty[stripe]) return 0;\n\n    int data_writes = 0;\n    for (int i = 0; i < array->pending_count; i++) {\n        if (array->pending[i].stripe == stripe) {\n            int disk = array->pending[i].disk;\n            memcpy(array->disks[disk][stripe], array->pending[i].data, BLOCK_SIZE);\n            data_writes++;\n        }\n    }\n\n    compute_parity(array, stripe);\n    array->stripe_dirty[stripe] = false;\n    \n    if (data_writes > 1) {\n        array->parity_updates_saved += data_writes - 1;\n    }\n\n    int new_count = 0;\n    for (int i = 0; i < array->pending_count; i++) {\n        if (array->pending[i].stripe != stripe) {\n            array->pending[new_count++] = array->pending[i];\n        }\n    }\n    array->pending_count = new_count;\n    return 0;\n}\n\nint deferred_pending_count(DeferredRAID *array, int stripe) {\n    if (stripe < 0 || stripe >= NUM_STRIPES) return -1;\n    int count = 0;\n    for (int i = 0; i < array->pending_count; i++) {\n        if (array->pending[i].stripe == stripe) count++;\n    }\n    return count;\n}\n\nint deferred_updates_saved(DeferredRAID *array) {\n    return array->parity_updates_saved;\n}\n\nbool deferred_parity_valid(DeferredRAID *array, int stripe) {\n    if (stripe < 0 || stripe >= NUM_STRIPES) return false;\n    \n    int parity_disk = stripe % NUM_DISKS;\n    uint8_t computed[BLOCK_SIZE];\n    memset(computed, 0, BLOCK_SIZE);\n\n    for (int d = 0; d < NUM_DISKS; d++) {\n        if (d == parity_disk) continue;\n        for (int b = 0; b < BLOCK_SIZE; b++) {\n            computed[b] ^= array->disks[d][stripe][b];\n        }\n    }\n\n    return memcmp(array->disks[parity_disk][stripe], computed, BLOCK_SIZE) == 0;\n}"
+  },
+  "score": 0.75,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.75
+  },
+  "error": null,
+  "error_traceback": null
+}

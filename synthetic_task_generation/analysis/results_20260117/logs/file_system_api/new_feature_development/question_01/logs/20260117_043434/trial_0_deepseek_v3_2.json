@@ -1,0 +1,48 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-17T06:40:00.946400",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "file_system_api/new_feature_development/question_01",
+  "input_tokens": 1428,
+  "output_tokens": 3485,
+  "total_tokens": 4913,
+  "prompt_length": 5572,
+  "llm_response": {
+    "code": "#include <errno.h>\n#include <string.h>\n\n/**\n * Initializes the watch system to an empty state with no watches or pending events.\n */\nvoid watch_init(watch_system_t *ws) {\n    if (!ws) return;\n    \n    // Initialize all watch entries as unused\n    for (int i = 0; i < MAX_WATCHES; i++) {\n        ws->watches[i].in_use = false;\n        ws->watches[i].wd = -1;\n        ws->watches[i].path[0] = '\\0';\n        ws->watches[i].mask = 0;\n    }\n    \n    // Initialize event queue\n    ws->event_head = 0;\n    ws->event_tail = 0;\n    ws->watch_count = 0;\n    \n    // Clear event buffer (optional, but clean)\n    for (int i = 0; i < 256; i++) {\n        ws->events[i].wd = -1;\n        ws->events[i].event_type = 0;\n        ws->events[i].name[0] = '\\0';\n    }\n}\n\n/**\n * Adds a watch on a path for specified event types.\n */\ns32 watch_add(watch_system_t *ws, const char *path, u32 mask) {\n    if (!ws || !path) return -EINVAL;\n    \n    // Check if we have space for new watch\n    if (ws->watch_count >= MAX_WATCHES) {\n        return -ENOSPC;\n    }\n    \n    // Validate path length\n    size_t path_len = strlen(path);\n    if (path_len >= MAX_PATH) {\n        return -ENAMETOOLONG;\n    }\n    \n    // Find an unused watch entry\n    int wd = -1;\n    for (int i = 0; i < MAX_WATCHES; i++) {\n        if (!ws->watches[i].in_use) {\n            wd = i;\n            break;\n        }\n    }\n    \n    if (wd == -1) {\n        return -ENOSPC;\n    }\n    \n    // Check for duplicate watch on same path (optional, but good practice)\n    for (int i = 0; i < MAX_WATCHES; i++) {\n        if (ws->watches[i].in_use && strcmp(ws->watches[i].path, path) == 0) {\n            // Return existing watch descriptor\n            return ws->watches[i].wd;\n        }\n    }\n    \n    // Set up the watch entry\n    ws->watches[wd].in_use = true;\n    ws->watches[wd].wd = wd;\n    strncpy(ws->watches[wd].path, path, MAX_PATH - 1);\n    ws->watches[wd].path[MAX_PATH - 1] = '\\0';\n    ws->watches[wd].mask = mask;\n    \n    ws->watch_count++;\n    \n    return wd;\n}\n\n/**\n * Removes a watch by its descriptor.\n */\ns32 watch_remove(watch_system_t *ws, int wd) {\n    if (!ws) return -EINVAL;\n    \n    // Validate watch descriptor\n    if (wd < 0 || wd >= MAX_WATCHES || !ws->watches[wd].in_use) {\n        return -EINVAL;\n    }\n    \n    // Mark the watch as unused\n    ws->watches[wd].in_use = false;\n    ws->watches[wd].wd = -1;\n    ws->watches[wd].path[0] = '\\0';\n    ws->watches[wd].mask = 0;\n    \n    ws->watch_count--;\n    \n    return 0;\n}\n\n/**\n * Helper function to check if event queue is full\n */\nstatic bool is_event_queue_full(watch_system_t *ws) {\n    return ((ws->event_head + 1) % 256) == ws->event_tail;\n}\n\n/**\n * Helper function to add event to queue\n */\nstatic void add_event_to_queue(watch_system_t *ws, int wd, u32 event_type, const char *path) {\n    // If queue is full, we need to drop the oldest event to make room\n    if (is_event_queue_full(ws)) {\n        // Drop event at tail (oldest)\n        ws->event_tail = (ws->event_tail + 1) % 256;\n    }\n    \n    // Add event at head\n    file_event_t *event = &ws->events[ws->event_head];\n    event->wd = wd;\n    event->event_type = event_type;\n    strncpy(event->name, path, MAX_PATH - 1);\n    event->name[MAX_PATH - 1] = '\\0';\n    \n    // Advance head\n    ws->event_head = (ws->event_head + 1) % 256;\n}\n\n/**\n * Simulates a file event occurring at the specified path.\n */\nvoid watch_trigger_event(watch_system_t *ws, const char *path, u32 event_type) {\n    if (!ws || !path) return;\n    \n    // Check all watches to see which ones match this path\n    for (int i = 0; i < MAX_WATCHES; i++) {\n        if (!ws->watches[i].in_use) continue;\n        \n        watch_entry_t *watch = &ws->watches[i];\n        \n        // Check if this watch is monitoring the event type\n        if (!(watch->mask & event_type)) continue;\n        \n        // Check if the path matches (simple string comparison)\n        // In a real implementation, we might need to handle directory watching\n        // and path prefix matching, but for simplicity we do exact match\n        if (strcmp(watch->path, path) == 0) {\n            // Found a matching watch, add event to queue\n            add_event_to_queue(ws, watch->wd, event_type, path);\n        }\n    }\n}\n\n/**\n * Retrieves the next pending event from the queue.\n */\nbool watch_get_event(watch_system_t *ws, file_event_t *event) {\n    if (!ws || !event) return false;\n    \n    // Check if queue is empty\n    if (ws->event_head == ws->event_tail) {\n        return false;\n    }\n    \n    // Copy event from tail (oldest)\n    *event = ws->events[ws->event_tail];\n    \n    // Advance tail\n    ws->event_tail = (ws->event_tail + 1) % 256;\n    \n    return true;\n}\n\n/**\n * Returns the number of pending events in the queue.\n */\nu32 watch_pending_count(watch_system_t *ws) {\n    if (!ws) return 0;\n    \n    // Calculate number of events in circular queue\n    int count = ws->event_head - ws->event_tail;\n    if (count < 0) {\n        count += 256;\n    }\n    \n    return count;\n}\n"
+  },
+  "score": 0.6,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6,
+    "compiled": true,
+    "tests_passed": 6,
+    "tests_total": 14,
+    "passed_tests": [
+      "add watch",
+      "event filtering",
+      "remove watch",
+      "remove invalid wd",
+      "unrelated path",
+      "boundary - empty path"
+    ],
+    "failed_tests": [
+      "trigger event",
+      "multiple watches",
+      "event queue",
+      "stress 500 ops",
+      "queue wraparound",
+      "state consistency",
+      "wd reuse",
+      "nested paths"
+    ],
+    "correctness_score": 0.42857142857142855,
+    "performance_score": 1.0,
+    "student_time": 0.035396,
+    "reference_time": 0.051094,
+    "performance_ratio": 0.6927623595725525,
+    "output": "Test 1 (add watch): PASS\nTest 2 (trigger event): FAIL\nTest 3 (event filtering): PASS\nTest 4 (multiple watches): FAIL\nTest 5 (remove watch): PASS\nTest 6 (event queue): FAIL (count=0)\nTest 7 (remove invalid wd): PASS\nTest 8 (unrelated path): PASS\nTest 9 (boundary - empty path): PASS\nTest 10 (stress 500 ops): FAIL\nTest 11 (queue wraparound): FAIL (count=0)\nTest 12 (state consistency): FAIL\nTest 13 (wd reuse): FAIL\nTest 14 (nested paths): FAIL (count=0)\nScore: 6/14\nPERF_TIME: 0.035396\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

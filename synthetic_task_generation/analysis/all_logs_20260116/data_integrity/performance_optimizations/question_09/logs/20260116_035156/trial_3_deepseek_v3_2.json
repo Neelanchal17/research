@@ -1,0 +1,32 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-16T04:24:14.300111",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "data_integrity/performance_optimizations/question_09",
+  "input_tokens": 1005,
+  "output_tokens": 3558,
+  "total_tokens": 4563,
+  "prompt_length": 4197,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdbool.h>\n#include <stdlib.h>\n#include <string.h>\n#include <errno.h>\n\nstruct page;\nu32 crc32(u32 crc, const void *buf, size_t len);\n\nstruct lazy_verified_block {\n    struct page *page;\n    u32 stored_checksum;\n    bool verified;\n    bool valid;\n    spinlock_t lock;\n};\n\nstruct lazy_read_ctx {\n    struct dm_integrity_c *ic;\n    struct bio *bio;\n    struct lazy_verified_block *block;\n    bio_end_io_t *original_bi_end_io;\n    void *original_bi_private;\n};\n\nstatic struct lazy_verified_block *lazy_block_alloc(struct page *page, u32 checksum)\n{\n    struct lazy_verified_block *block = malloc(sizeof(*block));\n    if (!block)\n        return NULL;\n    block->page = page;\n    block->stored_checksum = checksum;\n    block->verified = false;\n    block->valid = false;\n    spin_lock_init(&block->lock);\n    return block;\n}\n\nstatic bool lazy_block_verify(struct lazy_verified_block *block)\n{\n    unsigned long flags;\n    bool result;\n    spin_lock_irqsave(&block->lock, flags);\n    if (!block->verified) {\n        void *data = kmap_atomic(block->page);\n        u32 computed = crc32(0, data, PAGE_SIZE);\n        kunmap_atomic(data);\n        block->valid = (computed == block->stored_checksum);\n        block->verified = true;\n    }\n    result = block->valid;\n    spin_unlock_irqrestore(&block->lock, flags);\n    return result;\n}\n\nstatic struct page *lazy_block_get_data(struct lazy_verified_block *block, bool force_verify)\n{\n    if (force_verify && !block->verified) {\n        if (!lazy_block_verify(block))\n            return NULL;\n    }\n    return block->page;\n}\n\nstatic void lazy_completion_callback(struct bio *bio)\n{\n    struct lazy_read_ctx *ctx = bio->bi_private;\n    struct dm_integrity_c *ic = ctx->ic;\n    struct lazy_verified_block *block = ctx->block;\n    \n    if (bio->bi_status) {\n        block->verified = true;\n        block->valid = false;\n    }\n    \n    if (block->verified && !block->valid) {\n        dm_integrity_io_error(ic, \"checksum verification failed\", -EIO);\n    }\n    \n    bio->bi_end_io = ctx->original_bi_end_io;\n    bio->bi_private = ctx->original_bi_private;\n    kfree(ctx);\n    bio_endio(bio);\n}\n\nstatic void dm_integrity_lazy_read(struct dm_integrity_c *ic, struct bio *bio)\n{\n    sector_t sector = bio->bi_iter.bi_sector;\n    unsigned int sectors = bio_sectors(bio);\n    u32 checksum;\n    struct page *page;\n    struct lazy_verified_block *block;\n    struct lazy_read_ctx *ctx;\n    \n    if (bio_data_dir(bio) != READ)\n        return dm_integrity_normal_read(ic, bio);\n    \n    if (sectors != ic->sectors_per_block)\n        return dm_integrity_normal_read(ic, bio);\n    \n    dm_integrity_get_checksum(ic, sector, &checksum);\n    page = alloc_page(GFP_NOIO);\n    if (!page)\n        return dm_integrity_normal_read(ic, bio);\n    \n    block = lazy_block_alloc(page, checksum);\n    if (!block) {\n        __free_page(page);\n        return dm_integrity_normal_read(ic, bio);\n    }\n    \n    ctx = kmalloc(sizeof(*ctx), GFP_NOIO);\n    if (!ctx) {\n        kfree(block);\n        __free_page(page);\n        return dm_integrity_normal_read(ic, bio);\n    }\n    \n    ctx->ic = ic;\n    ctx->bio = bio;\n    ctx->block = block;\n    ctx->original_bi_end_io = bio->bi_end_io;\n    ctx->original_bi_private = bio->bi_private;\n    \n    bio->bi_end_io = lazy_completion_callback;\n    bio->bi_private = ctx;\n    \n    submit_bio(bio);\n}\n\nstatic void dm_integrity_force_verify(struct bio *bio)\n{\n    struct lazy_read_ctx *ctx = bio->bi_private;\n    struct lazy_verified_block *block = ctx->block;\n    \n    if (!lazy_block_verify(block)) {\n        bio->bi_status = BLK_STS_IOERR;\n        bio_endio(bio);\n        return;\n    }\n    \n    bio->bi_end_io = ctx->original_bi_end_io;\n    bio->bi_private = ctx->original_bi_private;\n    kfree(ctx);\n    bio_endio(bio);\n}\n\nstatic void dm_integrity_lazy_flush(struct dm_integrity_c *ic)\n{\n    struct list_head *pos, *tmp;\n    struct lazy_verified_block *block;\n    \n    list_for_each_safe(pos, tmp, &ic->lazy_blocks) {\n        block = list_entry(pos, struct lazy_verified_block, list);\n        if (!block->verified) {\n            lazy_block_verify(block);\n        }\n        if (!block->valid) {\n            dm_integrity_io_error(ic, \"lazy verification failed\", -EIO);\n        }\n        list_del(&block->list);\n        kfree(block);\n    }\n}"
+  },
+  "score": 0.4,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.4,
+    "lazy_pattern_covered": true,
+    "security_covered": false,
+    "performance_covered": false,
+    "lazy_keywords_found": [
+      "lazy",
+      "verify",
+      "_verified",
+      "get_data"
+    ],
+    "security_keywords_found": [],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

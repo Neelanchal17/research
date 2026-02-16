@@ -1,0 +1,21 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T12:33:38.309789",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "file_system_api/performance_optimizations/question_02",
+  "input_tokens": 703,
+  "output_tokens": 3115,
+  "total_tokens": 3818,
+  "prompt_length": 2766,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <dirent.h>\n#include <fcntl.h>\n#include <unistd.h>\n#include <sys/stat.h>\n#include <sys/syscall.h>\n\n/* Directory type constants - matches kernel DT_* values */\n#define DT_UNKNOWN 0\n#define DT_REG     8   /* Regular file */\n#define DT_DIR     4   /* Directory */\n\nstruct index_stats {\n    u32 files_indexed;\n    u32 dirs_indexed;\n    u32 stat_calls;      /* Number of stat/fstatat syscalls */\n    u32 total_entries;\n};\n\n/* Initialize stats */\nvoid stats_init(struct index_stats *stats) {\n    if (!stats) return;\n    stats->files_indexed = 0;\n    stats->dirs_indexed = 0;\n    stats->stat_calls = 0;\n    stats->total_entries = 0;\n}\n\n/* Helper function to recursively index directory */\nstatic void index_directory_recursive(int dirfd, const char *path, struct index_stats *stats) {\n    DIR *dir;\n    struct dirent *entry;\n    int fd = -1;\n    \n    /* Open directory using openat with provided dirfd */\n    if (dirfd == AT_FDCWD) {\n        dir = opendir(path);\n        if (!dir) return;\n        fd = dirfd(dir);  /* Get fd from DIR* */\n    } else {\n        fd = openat(dirfd, path, O_RDONLY | O_DIRECTORY);\n        if (fd < 0) return;\n        dir = fdopendir(fd);\n        if (!dir) {\n            close(fd);\n            return;\n        }\n    }\n    \n    /* Iterate through directory entries */\n    while ((entry = readdir(dir)) != NULL) {\n        if (strcmp(entry->d_name, \".\") == 0 || strcmp(entry->d_name, \"..\") == 0) {\n            continue;\n        }\n        \n        stats->total_entries++;\n        \n        /* Determine file type using d_type when available */\n        int type = entry->d_type;\n        bool need_stat = false;\n        \n        if (type == DT_UNKNOWN) {\n            /* Unknown type, need to stat */\n            need_stat = true;\n        } else if (type == DT_REG) {\n            stats->files_indexed++;\n        } else if (type == DT_DIR) {\n            stats->dirs_indexed++;\n        } else {\n            /* Other types (symlinks, devices, etc.) - skip */\n            continue;\n        }\n        \n        /* Perform stat only when necessary */\n        if (need_stat) {\n            struct stat st;\n            if (fstatat(fd, entry->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0) {\n                stats->stat_calls++;\n                if (S_ISREG(st.st_mode)) {\n                    stats->files_indexed++;\n                } else if (S_ISDIR(st.st_mode)) {\n                    stats->dirs_indexed++;\n                } else {\n                    /* Not regular file or directory */\n                    continue;\n                }\n            }\n        }\n        \n        /* Recursively process subdirectories */\n        if (type == DT_DIR || (need_stat && S_ISDIR(st.st_mode))) {\n            index_directory_recursive(fd, entry->d_name, stats);\n        }\n    }\n    \n    closedir(dir);  /* This also closes fd if we used fdopendir */\n    /* If dirfd was AT_FDCWD and we opened with opendir, fd was from dirfd(dir) and is closed by closedir */\n}\n\n/* Index directory with optimized traversal */\nvoid index_directory_fast(int dirfd, const char *path, struct index_stats *stats) {\n    if (!stats || !path) return;\n    \n    /* Initialize stats if not already done */\n    if (stats->total_entries == 0 && stats->files_indexed == 0 && \n        stats->dirs_indexed == 0 && stats->stat_calls == 0) {\n        stats_init(stats);\n    }\n    \n    index_directory_recursive(dirfd, path, stats);\n}\n\n/* Get stat call ratio */\ndouble get_stat_ratio(struct index_stats *stats) {\n    if (!stats || stats->total_entries == 0) {\n        return 0.0;\n    }\n    return (double)stats->stat_calls / (double)stats->total_entries;\n}"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0
+  },
+  "error": null,
+  "error_traceback": null
+}

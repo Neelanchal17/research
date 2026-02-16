@@ -1,0 +1,43 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-14T12:12:35.054448",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "data_integrity/basic_implementation/question_06",
+  "input_tokens": 1360,
+  "output_tokens": 1121,
+  "total_tokens": 2481,
+  "prompt_length": 5751,
+  "llm_response": {
+    "code": "/*\n * File: fs/btrfs/file-item.c\n * Function: mvi_record_version\n */\nint mvi_record_version(struct multi_version_integrity *mvi,\n                         u64 block_id, const void *data, size_t len,\n                         u64 generation)\n{\n    struct versioned_block *vb;\n    struct checksum_version *cv;\n    struct rb_node **p = &mvi->blocks.rb_node;\n    struct rb_node *parent = NULL;\n    \n    cv = kmem_cache_alloc(mvi->version_cache, GFP_KERNEL);\n    if (!cv)\n        return -ENOMEM;\n\n    cv->generation = generation;\n    cv->timestamp_jiffies = jiffies;\n    cv->checksum = crc32(0, data, len);\n    crypto_sha256(cv->data_hash, data, len);\n\n    write_lock(&mvi->tree_lock);\n    \n    while (*p) {\n        parent = *p;\n        vb = rb_entry(parent, struct versioned_block, node);\n        \n        if (block_id < vb->block_id)\n            p = &(*p)->rb_left;\n        else if (block_id > vb->block_id)\n            p = &(*p)->rb_right;\n        else {\n            write_unlock(&mvi->tree_lock);\n            spin_lock(&vb->lock);\n            goto add_version;\n        }\n    }\n\n    vb = kmalloc(sizeof(*vb), GFP_KERNEL);\n    if (!vb) {\n        write_unlock(&mvi->tree_lock);\n        kmem_cache_free(mvi->version_cache, cv);\n        return -ENOMEM;\n    }\n\n    vb->block_id = block_id;\n    INIT_LIST_HEAD(&vb->versions);\n    vb->version_count = 0;\n    spin_lock_init(&vb->lock);\n\n    rb_link_node(&vb->node, parent, p);\n    rb_insert_color(&vb->node, &mvi->blocks);\n    write_unlock(&mvi->tree_lock);\n\n    spin_lock(&vb->lock);\n\nadd_version:\n    list_add_tail(&cv->list, &vb->versions);\n    vb->version_count++;\n\n    if (vb->version_count > mvi->max_versions) {\n        struct checksum_version *old = list_first_entry(&vb->versions,\n                                                      struct checksum_version, list);\n        list_del(&old->list);\n        kmem_cache_free(mvi->version_cache, old);\n        vb->version_count--;\n    }\n\n    spin_unlock(&vb->lock);\n    return 0;\n}\n\n/*\n * File: fs/btrfs/file-item.c\n * Function: mvi_find_corruption_point\n */\nint mvi_find_corruption_point(struct multi_version_integrity *mvi,\n                              u64 block_id,\n                              const void *current_data, size_t len,\n                              struct corruption_timeline *result)\n{\n    struct versioned_block *vb;\n    struct checksum_version *cv;\n    u32 current_cs = crc32(0, current_data, len);\n    struct rb_node *node;\n\n    memset(result, 0, sizeof(*struct corruption_timeline));\n    result->recoverable = false;\n\n    read_lock(&mvi->tree_lock);\n\n    node = mvi->blocks.rb_node;\n    while (node) {\n        vb = rb_entry(node, struct versioned_block, node);\n        \n        if (block_id < vb->block_id)\n            node = node->rb_left;\n        else if (block_id > vb->block_id)\n            node = node->rb_right;\n        else\n            break;\n    }\n\n    if (!node) {\n        read_unlock(&mvi->tree_lock);\n        return -ENOENT;\n    }\n\n    spin_lock(&vb->lock);\n    read_unlock(&mvi->tree_lock);\n\n    if (list_empty(&vb->versions)) {\n        spin_unlock(&vb->lock);\n        return -ENOENT;\n    }\n\n    list_for_each_entry_reverse(cv, &vb->versions, list) {\n        if (cv->checksum == current_cs) {\n            result->corrupted_since_gen = cv->generation;\n            result->corrupted_since_jiffies = cv->timestamp_jiffies;\n            spin_unlock(&vb->lock);\n            return 0;\n        }\n    }\n\n    cv = list_first_entry(&vb->versions, struct checksum_version, list);\n    result->corrupted_since_gen = cv->generation;\n    result->corrupted_since_jiffies = cv->timestamp_jiffies;\n    \n    if (!list_is_singular(&vb->versions)) {\n        cv = list_next_entry(cv, list);\n        result->last_good_gen = cv->generation;\n        result->recoverable = true;\n    }\n\n    spin_unlock(&vb->lock);\n    return 0;\n}"
+  },
+  "score": 0.8999999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8999999999999999,
+    "version_covered": true,
+    "timeline_covered": true,
+    "storage_covered": false,
+    "recovery_covered": true,
+    "version_keywords_found": [
+      "version",
+      "record",
+      "timestamp"
+    ],
+    "timeline_keywords_found": [
+      "corruption",
+      "timeline",
+      "point",
+      "find",
+      "since"
+    ],
+    "storage_keywords_found": [
+      "max"
+    ],
+    "recovery_keywords_found": [
+      "recover"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,35 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T00:48:54.566263",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_003558",
+  "question_path": "data_integrity/performance_optimizations/question_04",
+  "input_tokens": 846,
+  "output_tokens": 4843,
+  "total_tokens": 5689,
+  "prompt_length": 3264,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdbool.h>\n#include <string.h>\n\n#define SECTOR_SIZE 512\n#define SB_FLAG_INLINE 0x20\n\nstatic int verify_tag_inline(struct dm_integrity_c *ic, struct bio *bio, sector_t sector)\n{\n    /* Calculate data position and tag position in the buffer */\n    unsigned int sectors_per_block = ic->sectors_per_block;\n    unsigned int data_size = sectors_per_block * SECTOR_SIZE - ic->tag_size;\n    \n    /* The tag is stored at the end of the block */\n    void *data_ptr = bio->bi_private; /* Simplified - actual bio data access varies */\n    void *tag_ptr = (char *)data_ptr + data_size;\n    \n    /* Verify the tag against calculated checksum */\n    char calculated_tag[ic->tag_size];\n    calculate_checksum(ic, data_ptr, data_size, calculated_tag);\n    \n    if (memcmp(tag_ptr, calculated_tag, ic->tag_size) != 0) {\n        return -EIO; /* Integrity check failed */\n    }\n    \n    return 0; /* Success */\n}\n\nstatic int integrity_read_inline(struct dm_integrity_c *ic, struct bio *bio)\n{\n    sector_t sector = bio->bi_iter.bi_sector;\n    unsigned int sectors_per_block = ic->sectors_per_block;\n    \n    /* Align to block boundary */\n    sector_t aligned_sector = sector - (sector % sectors_per_block);\n    \n    /* Adjust bio to read entire block (data + tag) */\n    unsigned int total_size = sectors_per_block * SECTOR_SIZE;\n    bio->bi_iter.bi_size = total_size;\n    bio->bi_iter.bi_sector = aligned_sector;\n    \n    /* Single I/O to read data + tag */\n    int ret = submit_bio_noacct(bio);\n    if (ret) {\n        return ret;\n    }\n    \n    /* Wait for I/O completion */\n    wait_for_bio_completion(bio);\n    \n    /* Verify integrity */\n    return verify_tag_inline(ic, bio, aligned_sector);\n}\n\nstatic int configure_inline_mode(struct dm_integrity_c *ic)\n{\n    if (ic->sb->flags & cpu_to_le32(SB_FLAG_INLINE)) {\n        ic->inline_mode = true;\n        ic->metadata_run = 0; /* No separate metadata region */\n        \n        /* Calculate sectors per block including tag */\n        unsigned int block_size = ic->data_block_size + ic->tag_size;\n        ic->sectors_per_block = (block_size + SECTOR_SIZE - 1) / SECTOR_SIZE;\n        \n        /* Ensure alignment */\n        if ((block_size % SECTOR_SIZE) != 0) {\n            ic->sectors_per_block += 1; /* Pad to next sector */\n        }\n        \n        /* Recalculate journal and other structures */\n        recalculate_layout(ic);\n        return 0;\n    }\n    \n    ic->inline_mode = false;\n    return 0;\n}\n\n/* Helper function to calculate checksum */\nstatic void calculate_checksum(struct dm_integrity_c *ic, void *data, size_t len, char *tag)\n{\n    /* Simplified checksum calculation */\n    uint64_t checksum = 0;\n    char *ptr = (char *)data;\n    for (size_t i = 0; i < len; i++) {\n        checksum = (checksum * 31) + ptr[i];\n    }\n    memcpy(tag, &checksum, ic->tag_size);\n}\n\n/* Helper to wait for bio completion */\nstatic void wait_for_bio_completion(struct bio *bio)\n{\n    /* Simplified - actual implementation uses completion variables */\n    while (!bio_flagged(bio, BIO_ENDIO_DONE)) {\n        cpu_relax();\n    }\n}"
+  },
+  "score": 0.7000000000000001,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7000000000000001,
+    "layout_covered": true,
+    "io_reduction_covered": false,
+    "tradeoff_covered": false,
+    "layout_keywords_found": [
+      "inline",
+      "layout",
+      "sector"
+    ],
+    "io_keywords_found": [
+      "single i/o"
+    ],
+    "tradeoff_keywords_found": [
+      "alignment"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

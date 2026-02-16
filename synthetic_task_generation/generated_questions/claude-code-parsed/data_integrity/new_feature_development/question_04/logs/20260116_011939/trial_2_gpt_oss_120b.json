@@ -1,0 +1,51 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-16T01:20:31.255764",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_011939",
+  "question_path": "data_integrity/new_feature_development/question_04",
+  "input_tokens": 1403,
+  "output_tokens": 2660,
+  "total_tokens": 4063,
+  "prompt_length": 5450,
+  "llm_response": {
+    "code": "/*\n * dm-integrity corruption forensics implementation (user-space compatible)\n *\n * This file provides the core logic for analysing corruption events, classifying\n * patterns and likely causes. It uses only standard C library facilities and\n * assumes that kernel types/utility macros (list_head, spinlock_t, atomic_t,\n * list_add_tail, spin_lock/spin_unlock, atomic_set/atomic_inc, etc.) are\n * supplied by the test harness.\n */\n\n#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <stdbool.h>\n\n/* Helper macros */\n#ifndef min\n#  define min(a,b) ((a) < (b) ? (a) : (b))\n#endif\n\n/* Forward declarations of kernel-like helpers \u2013 assumed to be provided by the\n * test environment.  They are declared here only to avoid compilation warnings.\n */\nstruct list_head;\nstruct list_head {\n    struct list_head *next, *prev;\n};\n\nvoid list_add_tail(struct list_head *new, struct list_head *head);\n\ntypedef struct { int counter; } atomic_t;\nvoid atomic_set(atomic_t *v, int i);\nvoid atomic_inc(atomic_t *v);\nint atomic_read(const atomic_t *v);\n\ntypedef struct { long counter; } atomic64_t;\n\ntypedef struct { int dummy; } spinlock_t;\nvoid spin_lock_init(spinlock_t *lock);\nvoid spin_lock(spinlock_t *lock);\nvoid spin_unlock(spinlock_t *lock);\n\n/* Kernel-like types used in the forensics structures */\ntypedef unsigned long long sector_t;\nextern unsigned long jiffies;   /* current time in jiffies \u2013 provided by harness */\n\n/* Enums and structs are defined in the test harness; we only implement the\n * functions.\n */\n\n/* --------------------------------------------------------------------- */\n/* Helper functions for pattern detection                                 */\n\n/* Return true if the buffer of length 'len' consists entirely of zero bytes */\nstatic bool is_all_zeros(const uint8_t *buf, size_t len)\n{\n    size_t i;\n    for (i = 0; i < len; ++i) {\n        if (buf[i] != 0)\n            return false;\n    }\n    return true;\n}\n\n/* Very naive check for a mis\u2011directed write. In a real implementation we would\n * compare against a cache of sector signatures. Here we simply look for a\n * situation where the data matches the expected pattern of *another* sector.\n * As we have no such cache, we return false \u2013 the caller will fall back to the\n * generic \"random\" classification.\n */\nstatic bool is_valid_but_wrong_sector(const uint8_t *expected,\n                                      const uint8_t *actual,\n                                      size_t len)\n{\n    /* Placeholder heuristic: if the first 8 bytes are identical but the rest\n     * differs, we might be looking at a shifted write. This is a very weak\n     * signal and is used only to illustrate the concept.\n     */\n    if (len < 8)\n        return false;\n    if (memcmp(expected, actual, 8) == 0 && memcmp(expected + 8, actual + 8, len - 8) != 0)\n        return true;\n    return false;\n}\n\n/* Detect a torn write (partial write) signature. A common pattern is that the\n * first half of the block matches the expected data while the second half is\n * zeroed (or vice\u2011versa). We check both possibilities.\n */\nstatic bool has_partial_write_signature(const uint8_t *expected,\n                                         const uint8_t *actual,\n                                         size_t len)\n{\n    if (len % 2 != 0)\n        return false;   /* Require even length for a clean half split */\n    size_t half = len / 2;\n\n    /* first half correct, second half zero */\n    if (memcmp(expected, actual, half) == 0 && is_all_zeros(actual + half, half))\n        return true;\n    /* first half zero, second half correct */\n    if (is_all_zeros(actual, half) && memcmp(expected + half, actual + half, half) == 0)\n        return true;\n    return false;\n}\n\n/* --------------------------------------------------------------------- */\n/* Core forensics API implementation                                      */\n\nstatic void forensics_init(struct corruption_forensics *cf,\n                            const char *device_name)\n{\n    INIT_LIST_HEAD(&cf->events);\n    spin_lock_init(&cf->lock);\n    atomic_set(&cf->event_count, 0);\n    /* Initialise per\u2011pattern counters */\n    for (int i = 0; i < 8; ++i)\n        atomic_set(&cf->by_pattern[i], 0);\n    /* Safe copy of the device name */\n    strncpy(cf->device_name, device_name, sizeof(cf->device_name) - 1);\n    cf->device_name[sizeof(cf->device_name) - 1] = '\\0';\n}\n\nstatic struct corruption_event *forensics_analyze(\n    struct corruption_forensics *cf,\n    sector_t sector,\n    const uint8_t *expected,\n    const uint8_t *actual,\n    size_t len)\n{\n    struct corruption_event *event;\n    size_t i;\n    unsigned int bit_diff = 0;   /* total differing bits */\n\n    event = (struct corruption_event *)kmalloc(sizeof(*event), GFP_ATOMIC);\n    if (!event)\n        return NULL;\n\n    event->sector = sector;\n    event->timestamp_jiffies = jiffies;\n\n    /* Count differing bits using a popcount on the XOR of each byte */\n    for (i = 0; i < len; ++i) {\n        uint8_t xor = expected[i] ^ actual[i];\n        bit_diff += __builtin_popcount(xor);\n    }\n    event->bit_diff_count = bit_diff;\n\n    /* Pattern classification */\n    if (bit_diff <= 3) {\n        event->pattern = PATTERN_SINGLE_BIT_FLIP;\n        event->cause = CAUSE_COSMIC_RAY;\n    } else if (is_all_zeros(actual, len)) {\n        event->pattern = PATTERN_ZEROED_BLOCK;\n        event->cause = CAUSE_LOST_WRITE;\n    } else if (is_valid_but_wrong_sector(expected, actual, len)) {\n        event->pattern = PATTERN_MISDIRECTED_WRITE;\n        event->cause = CAUSE_CONTROLLER_BUG;\n    } else if (has_partial_write_signature(expected, actual, len)) {\n        event->pattern = PATTERN_TORN_WRITE;\n        event->cause = CAUSE_POWER_FAILURE;\n    } else {\n        event->pattern = PATTERN_RANDOM;\n        event->cause = CAUSE_UNKNOWN;\n    }\n\n    /* Store up to 64\u2011byte samples for later offline analysis */\n    memcpy(event->expected_sample, expected, min(len, (size_t)64));\n    memcpy(event->actual_sample, actual, min(len, (size_t)64));\n\n    /* Insert the event into the forensic list */\n    spin_lock(&cf->lock);\n    list_add_tail(&event->list, &cf->events);\n    atomic_inc(&cf->event_count);\n    atomic_inc(&cf->by_pattern[event->pattern]);\n    spin_unlock(&cf->lock);\n\n    pr_warn(\"dm-integrity: corruption at sector %llu, pattern=%d, cause=%d\\n\",\n            (unsigned long long)sector, event->pattern, event->cause);\n\n    return event;\n}\n\n/* The following stub definitions are provided so the source can be compiled\n * as a stand\u2011alone C file for the evaluation harness. In the real kernel they\n * are supplied by the kernel headers.\n */\n\nstatic inline void *kmalloc(size_t size, int flags)\n{\n    (void)flags;   /* unused in user\u2011space stub */\n    return malloc(size);\n}\n\n#define GFP_ATOMIC 0\n\nstatic inline void pr_warn(const char *fmt, ...)\n{\n    va_list args;\n    va_start(args, fmt);\n    vfprintf(stderr, fmt, args);\n    va_end(args);\n}\n\n"
+  },
+  "score": 0.9,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.9,
+    "pattern_covered": true,
+    "root_cause_covered": true,
+    "correlation_covered": true,
+    "reporting_covered": false,
+    "pattern_keywords_found": [
+      "pattern",
+      "zero",
+      "misdirect",
+      "torn",
+      "partial",
+      "xor",
+      "analyze"
+    ],
+    "root_cause_keywords_found": [
+      "cause",
+      "cosmic",
+      "controller",
+      "power",
+      "bug",
+      "failure"
+    ],
+    "correlation_keywords_found": [
+      "event",
+      "log",
+      "time",
+      "sector"
+    ],
+    "reporting_keywords_found": [
+      "analysis"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

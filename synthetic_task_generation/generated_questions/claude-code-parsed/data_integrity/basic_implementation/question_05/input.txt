@@ -1,0 +1,189 @@
+# Basic Implementation Question 5: Integrity Dashboard for sysfs
+
+## Background
+Modern storage systems require comprehensive data integrity monitoring. The Linux kernel exposes device statistics through sysfs (/sys/) and provides interfaces for real-time monitoring. Btrfs exposes scrub statistics and device info through its sysfs interface. An integrity dashboard aggregates these metrics for storage administrators.
+
+## Linux Source Files Reference
+- fs/sysfs/file.c - Sysfs file operations
+- fs/btrfs/sysfs.c - Btrfs sysfs interface
+- drivers/md/dm-sysfs.c - Device mapper sysfs
+
+## Feature Request
+Design an integrity monitoring dashboard for storage administrators via sysfs.
+
+## Requirements
+- Real-time corruption detection alerts
+- Historical trends and statistics
+- Per-disk and per-file integrity status
+- Actionable recommendations
+
+## Expected Design
+```c
+/* Kernel-compatible integrity dashboard via sysfs */
+#include <linux/kobject.h>
+#include <linux/sysfs.h>
+
+struct integrity_stats {
+    atomic64_t total_blocks_verified;
+    atomic64_t corruptions_detected;
+    atomic64_t corruptions_repaired;
+    atomic64_t lses_detected;
+    unsigned long last_scrub_jiffies;
+    int scrub_progress_percent;
+    int health_score;  /* 0-100 */
+};
+
+struct integrity_dashboard {
+    struct kobject kobj;
+    struct integrity_stats stats;
+    struct list_head devices;
+    spinlock_t lock;
+};
+
+/* Sysfs attribute for health score */
+static ssize_t health_score_show(struct kobject *kobj,
+                                  struct kobj_attribute *attr,
+                                  char *buf)
+{
+    struct integrity_dashboard *dash =
+        container_of(kobj, struct integrity_dashboard, kobj);
+    return sprintf(buf, "%d\n", dash->stats.health_score);
+}
+
+/* Sysfs attribute for corruption count */
+static ssize_t corruptions_show(struct kobject *kobj,
+                                 struct kobj_attribute *attr,
+                                 char *buf)
+{
+    struct integrity_dashboard *dash =
+        container_of(kobj, struct integrity_dashboard, kobj);
+    return sprintf(buf, "%lld\n",
+                   atomic64_read(&dash->stats.corruptions_detected));
+}
+
+/* Sysfs attribute for overview */
+static ssize_t overview_show(struct kobject *kobj,
+                              struct kobj_attribute *attr,
+                              char *buf)
+{
+    struct integrity_dashboard *dash =
+        container_of(kobj, struct integrity_dashboard, kobj);
+    int len = 0;
+
+    len += sprintf(buf + len, "health_score: %d\n",
+                   dash->stats.health_score);
+    len += sprintf(buf + len, "blocks_verified: %lld\n",
+                   atomic64_read(&dash->stats.total_blocks_verified));
+    len += sprintf(buf + len, "corruptions_24h: %lld\n",
+                   atomic64_read(&dash->stats.corruptions_detected));
+    len += sprintf(buf + len, "scrub_progress: %d%%\n",
+                   dash->stats.scrub_progress_percent);
+
+    return len;
+}
+
+static struct kobj_attribute health_attr =
+    __ATTR_RO(health_score);
+static struct kobj_attribute corruptions_attr =
+    __ATTR_RO(corruptions);
+static struct kobj_attribute overview_attr =
+    __ATTR_RO(overview);
+
+static struct attribute *dashboard_attrs[] = {
+    &health_attr.attr,
+    &corruptions_attr.attr,
+    &overview_attr.attr,
+    NULL,
+};
+
+static struct attribute_group dashboard_attr_group = {
+    .attrs = dashboard_attrs,
+};
+
+/*
+ * dashboard_calculate_health - Calculate health score
+ * @dash: dashboard structure
+ *
+ * Health factors:
+ * - Recent corruptions (0-30 points)
+ * - Scrub currency (0-25 points)
+ * - LSE rate (0-25 points)
+ * - SMART status (0-20 points)
+ */
+static void dashboard_calculate_health(struct integrity_dashboard *dash)
+{
+    int score = 0;
+    s64 corruptions = atomic64_read(&dash->stats.corruptions_detected);
+    s64 lses = atomic64_read(&dash->stats.lses_detected);
+
+    /* Recent corruptions factor */
+    score += max(0, 30 - (int)(corruptions / 10));
+
+    /* Scrub currency factor */
+    if (dash->stats.scrub_progress_percent == 100 ||
+        time_before(jiffies, dash->stats.last_scrub_jiffies + 7 * 24 * HZ * 3600))
+        score += 25;
+
+    /* LSE rate factor */
+    score += max(0, 25 - (int)(lses * 5));
+
+    /* Base healthy score */
+    score += 20;
+
+    dash->stats.health_score = min(score, 100);
+}
+
+/*
+ * dashboard_init - Initialize integrity dashboard
+ * @dash: dashboard structure
+ * @parent: parent kobject
+ *
+ * Return: 0 on success. Negative error code on failure:
+ *         returns error from kobject_init_and_add() if kobject creation fails,
+ *         returns error from sysfs_create_group() if attribute creation fails.
+ */
+static int dashboard_init(struct integrity_dashboard *dash,
+                           struct kobject *parent)
+{
+    int ret;
+
+    memset(&dash->stats, 0, sizeof(dash->stats));
+    INIT_LIST_HEAD(&dash->devices);
+    spin_lock_init(&dash->lock);
+
+    ret = kobject_init_and_add(&dash->kobj, &ktype_default,
+                                parent, "integrity_dashboard");
+    if (ret)
+        return ret;
+
+    ret = sysfs_create_group(&dash->kobj, &dashboard_attr_group);
+    if (ret) {
+        kobject_put(&dash->kobj);
+        return ret;
+    }
+
+    return 0;
+}
+```
+
+## Linux Source Files to Modify
+- fs/btrfs/sysfs.c (add integrity dashboard for btrfs)
+- drivers/md/dm-sysfs.c (add dashboard for dm-integrity)
+
+## Evaluation Criteria
+- Comprehensive metrics (30%)
+- Actionable insights (30%)
+- Health scoring (20%)
+- Alert management (20%)
+
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

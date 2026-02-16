@@ -1,0 +1,150 @@
+## Task: Log-Structured Journal
+**Language:** C
+**Difficulty:** Hard
+**Topics:** Log-Structured, Sequential I/O, Append-Only
+
+Implement log-structured journaling to maximize sequential write performance.
+
+**Provided Code Structure:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#define SEGMENT_SIZE (1024 * 1024)  // 1MB segments
+#define BLOCK_SIZE 4096
+#define MAX_SEGMENTS 64
+
+typedef struct {
+    uint64_t segment_id;
+    uint64_t write_offset;
+    uint8_t *data;
+    bool sealed;
+} Segment;
+
+typedef struct {
+    Segment segments[MAX_SEGMENTS];
+    int segment_count;
+    int active_segment;
+    uint64_t total_written;
+    uint64_t sequential_writes;
+    uint64_t random_writes_avoided;
+} LogStructuredJournal;
+
+void lsj_init(LogStructuredJournal *lsj);
+uint64_t lsj_append(LogStructuredJournal *lsj, const uint8_t *data, size_t len);  // Returns offset
+bool lsj_seal_segment(LogStructuredJournal *lsj);  // Seal current, start new
+bool lsj_read(LogStructuredJournal *lsj, uint64_t offset, uint8_t *out, size_t len);
+void lsj_get_stats(LogStructuredJournal *lsj, uint64_t *written, uint64_t *sequential, double *efficiency);
+void lsj_destroy(LogStructuredJournal *lsj);
+```
+
+**Baseline Metrics:**
+- Random writes: Scattered across journal
+- Low sequential throughput
+
+**Target Metrics:**
+- Sequential write ratio: >= 95%
+- Throughput: >= 80% of disk sequential bandwidth
+- Segment utilization: >= 90%
+
+**Potential Optimization Methods:**
+1. Append-only writes within segments
+2. Seal full segments atomically
+3. Allocate new segments on demand
+4. Track write patterns for stats
+
+**Your Task:**
+
+```c
+__STUDENT_CODE__
+```
+
+**Test Harness:**
+
+```c
+int main() {
+    int passed = 0, total = 5;
+
+    printf("Test 1: Initialize log-structured journal... ");
+    {
+        LogStructuredJournal lsj;
+        lsj_init(&lsj);
+        if (lsj.segment_count >= 1 && lsj.active_segment == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        lsj_destroy(&lsj);
+    }
+
+    printf("Test 2: Append data returns offset... ");
+    {
+        LogStructuredJournal lsj;
+        lsj_init(&lsj);
+        uint8_t data[BLOCK_SIZE] = "test data";
+        uint64_t off1 = lsj_append(&lsj, data, BLOCK_SIZE);
+        uint64_t off2 = lsj_append(&lsj, data, BLOCK_SIZE);
+        if (off2 > off1) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        lsj_destroy(&lsj);
+    }
+
+    printf("Test 3: Read back appended data... ");
+    {
+        LogStructuredJournal lsj;
+        lsj_init(&lsj);
+        uint8_t data[BLOCK_SIZE] = "hello journal";
+        uint8_t read_buf[BLOCK_SIZE] = {0};
+        uint64_t off = lsj_append(&lsj, data, BLOCK_SIZE);
+        bool ok = lsj_read(&lsj, off, read_buf, BLOCK_SIZE);
+        if (ok && memcmp(data, read_buf, 13) == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        lsj_destroy(&lsj);
+    }
+
+    printf("Test 4: Seal segment and continue... ");
+    {
+        LogStructuredJournal lsj;
+        lsj_init(&lsj);
+        uint8_t data[BLOCK_SIZE] = {0};
+        // Fill up and seal
+        for (int i = 0; i < 100; i++) {
+            lsj_append(&lsj, data, BLOCK_SIZE);
+        }
+        int before = lsj.active_segment;
+        lsj_seal_segment(&lsj);
+        // Should have new active segment
+        if (lsj.segments[before].sealed) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        lsj_destroy(&lsj);
+    }
+
+    printf("Test 5: Sequential write efficiency... ");
+    {
+        LogStructuredJournal lsj;
+        lsj_init(&lsj);
+        uint8_t data[BLOCK_SIZE] = {0};
+        for (int i = 0; i < 50; i++) {
+            lsj_append(&lsj, data, BLOCK_SIZE);
+        }
+        uint64_t written, sequential;
+        double efficiency;
+        lsj_get_stats(&lsj, &written, &sequential, &efficiency);
+        // All writes should be sequential
+        if (efficiency >= 0.9) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        lsj_destroy(&lsj);
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Scoring:** Total 5 points, Pass threshold 4/5 (80%)

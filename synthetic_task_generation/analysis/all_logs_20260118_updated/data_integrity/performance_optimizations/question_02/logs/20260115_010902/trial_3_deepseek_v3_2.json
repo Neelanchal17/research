@@ -1,0 +1,36 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-15T11:31:57.820773",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "data_integrity/performance_optimizations/question_02",
+  "input_tokens": 785,
+  "output_tokens": 4845,
+  "total_tokens": 5630,
+  "prompt_length": 3098,
+  "llm_response": {
+    "code": "#include <time.h>\n#include <stdatomic.h>\n\n#define MAX_DEVICES 128\n#define BUSINESS_HOURS_START 8\n#define BUSINESS_HOURS_END 18\n\nstruct btrfs_device;\nstruct btrfs_fs_info;\nstruct workqueue_struct;\nstruct list_head;\nstruct spinlock;\n\nstruct device_error_info {\n    struct btrfs_device *dev;\n    u32 error_count;\n    unsigned long last_error_jiffies;\n};\n\nstruct parallel_scrub_ctx {\n    struct btrfs_fs_info *fs_info;\n    struct workqueue_struct *scrub_wq;\n    atomic_int active_workers;\n    int max_parallel;\n    struct list_head disk_list;\n    struct spinlock lock;\n    struct device_error_info device_errors[MAX_DEVICES];\n    int device_count;\n};\n\nstatic int compare_error_count(const void *a, const void *b) {\n    const struct device_error_info *info_a = a;\n    const struct device_error_info *info_b = b;\n    \n    if (info_b->error_count > info_a->error_count) return 1;\n    if (info_b->error_count < info_a->error_count) return -1;\n    \n    if (info_b->last_error_jiffies > info_a->last_error_jiffies) return 1;\n    if (info_b->last_error_jiffies < info_a->last_error_jiffies) return -1;\n    \n    return 0;\n}\n\nstatic int get_current_parallelism(struct parallel_scrub_ctx *ctx) {\n    time_t now = time(NULL);\n    struct tm *tm_info = localtime(&now);\n    \n    if (!tm_info) {\n        return ctx->max_parallel;\n    }\n    \n    int hour = tm_info->tm_hour;\n    \n    if (hour >= BUSINESS_HOURS_START && hour < BUSINESS_HOURS_END) {\n        return ctx->max_parallel / 2;\n    }\n    \n    return ctx->max_parallel;\n}\n\nstatic void process_disk_work(void *data) {\n    struct btrfs_device *dev = data;\n    \n    atomic_fetch_sub(&((struct parallel_scrub_ctx *)dev->scrub_ctx)->active_workers, 1);\n}\n\nstatic void schedule_parallel_scrub(struct parallel_scrub_ctx *ctx) {\n    int parallelism = get_current_parallelism(ctx);\n    int queued = 0;\n    \n    for (int i = 0; i < ctx->device_count; i++) {\n        if (queued >= parallelism) {\n            break;\n        }\n        \n        if (atomic_load(&ctx->active_workers) >= parallelism) {\n            break;\n        }\n        \n        struct btrfs_device *dev = ctx->device_errors[i].dev;\n        if (!dev || dev->scrub_in_progress) {\n            continue;\n        }\n        \n        atomic_fetch_add(&ctx->active_workers, 1);\n        dev->scrub_in_progress = 1;\n        dev->scrub_ctx = ctx;\n        \n        if (ctx->scrub_wq) {\n            struct work_struct *work = malloc(sizeof(struct work_struct));\n            if (work) {\n                INIT_WORK(work, process_disk_work, dev);\n                queue_work(ctx->scrub_wq, work);\n                queued++;\n            }\n        }\n    }\n}\n\nstatic void update_error_count(struct parallel_scrub_ctx *ctx, \n                               struct btrfs_device *dev, \n                               u32 errors) {\n    for (int i = 0; i < ctx->device_count; i++) {\n        if (ctx->device_errors[i].dev == dev) {\n            ctx->device_errors[i].error_count += errors;\n            ctx->device_errors[i].last_error_jiffies = (unsigned long)time(NULL);\n            break;\n        }\n    }\n}\n\nstatic void prioritize_disks(struct parallel_scrub_ctx *ctx) {\n    qsort(ctx->device_errors, ctx->device_count, \n          sizeof(struct device_error_info), compare_error_count);\n}\n\nstatic void scrub_completion_callback(struct btrfs_device *dev, int errors) {\n    struct parallel_scrub_ctx *ctx = dev->scrub_ctx;\n    \n    if (!ctx) {\n        return;\n    }\n    \n    dev->scrub_in_progress = 0;\n    \n    if (errors > 0) {\n        update_error_count(ctx, dev, errors);\n        prioritize_disks(ctx);\n    }\n    \n    schedule_parallel_scrub(ctx);\n}\n\nstatic int calculate_time_savings(struct parallel_scrub_ctx *ctx) {\n    int total_devices = ctx->device_count;\n    int base_time_per_device = 7;\n    int total_sequential_time = total_devices * base_time_per_device;\n    \n    int avg_parallelism = (ctx->max_parallel + (ctx->max_parallel / 2)) / 2;\n    int parallel_time = (total_devices * base_time_per_device) / avg_parallelism;\n    \n    return total_sequential_time - parallel_time;\n}"
+  },
+  "score": 0.85,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.85,
+    "parallelization_covered": true,
+    "throttling_covered": false,
+    "calculation_covered": true,
+    "parallelization_keywords_found": [
+      "parallel",
+      "max_parallel",
+      "worker"
+    ],
+    "throttling_keywords_found": [
+      "schedule"
+    ],
+    "calculation_keywords_found": [
+      "priorit",
+      "error"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

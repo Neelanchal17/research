@@ -1,0 +1,156 @@
+# Debugging Question 10: Truncate Doesn't Free Blocks
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** File System Implementation, Truncate, Block Management
+**Language:** C
+
+**Context:**
+After truncating files, disk space is not reclaimed. The free block count
+stays the same even though file sizes decrease.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3  #include <string.h>
+  4
+  5  #define MAX_BLOCKS 64
+  6  #define BLOCK_SIZE 512
+  7
+  8  struct file {
+  9      uint32_t size;
+ 10      uint32_t blocks[MAX_BLOCKS];
+ 11      int block_count;
+ 12  };
+ 13
+ 14  static int free_blocks = 1000;
+ 15
+ 16  void block_free(uint32_t block) {
+ 17      free_blocks++;
+ 18  }
+ 19
+ 20  int file_truncate(struct file *f, uint32_t new_size) {
+ 21      if (new_size >= f->size) {
+ 22          /* Extending or same size - nothing to do */
+ 23          f->size = new_size;
+ 24          return 0;
+ 25      }
+ 26
+ 27      /* Calculate new block count */
+ 28      int new_block_count = (new_size + BLOCK_SIZE - 1) / BLOCK_SIZE;
+ 29      if (new_size == 0) new_block_count = 0;
+ 30
+ 31      /* Bug: Size updated but blocks not freed */
+ 32      f->size = new_size;
+ 33      f->block_count = new_block_count;
+ 34
+ 35      return 0;
+ 36  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 32-33 (blocks beyond new_block_count should be freed before updating block_count)
+
+**Question 2:** Provide the corrected code.
+
+**Expected Fix:**
+```c
+ 20  int file_truncate(struct file *f, uint32_t new_size) {
+ 21      if (new_size >= f->size) {
+ 22          f->size = new_size;
+ 23          return 0;
+ 24      }
+ 25
+ 26      int new_block_count = (new_size + BLOCK_SIZE - 1) / BLOCK_SIZE;
+ 27      if (new_size == 0) new_block_count = 0;
+ 28
+ 29      /* Fix: Free blocks that are no longer needed */
+ 30      for (int i = new_block_count; i < f->block_count; i++) {
+ 31          if (f->blocks[i] != 0) {
+ 32              block_free(f->blocks[i]);
+ 33              f->blocks[i] = 0;
+ 34          }
+ 35      }
+ 36
+ 37      f->size = new_size;
+ 38      f->block_count = new_block_count;
+ 39
+ 40      return 0;
+ 41  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_BLOCKS 16
+#define BLOCK_SIZE 64
+
+struct file {
+    uint32_t size;
+    uint32_t blocks[MAX_BLOCKS];
+    int block_count;
+};
+
+static int free_blocks = 100;
+
+void block_free(uint32_t block) {
+    free_blocks++;
+}
+
+__STUDENT_CODE__
+
+int main() {
+    struct file f;
+    int passed = 0;
+
+    /* Test 1: Truncate frees blocks */
+    f.size = 1024;
+    f.block_count = 16;
+    for (int i = 0; i < 16; i++) f.blocks[i] = 100 + i;
+    free_blocks = 100;
+
+    file_truncate(&f, 256);  /* Keep 4 blocks */
+    if (free_blocks == 112) {  /* 12 blocks freed */
+        printf("Test 1 (blocks freed): PASS\n"); passed++;
+    } else { printf("Test 1 (free_blocks %d): FAIL\n", free_blocks); }
+
+    /* Test 2: Size updated correctly */
+    if (f.size == 256 && f.block_count == 4) {
+        printf("Test 2 (size/count): PASS\n"); passed++;
+    } else { printf("Test 2 (size %d count %d): FAIL\n", f.size, f.block_count); }
+
+    /* Test 3: Truncate to zero frees all */
+    f.size = 512;
+    f.block_count = 8;
+    for (int i = 0; i < 8; i++) f.blocks[i] = 200 + i;
+    free_blocks = 100;
+
+    file_truncate(&f, 0);
+    if (free_blocks == 108 && f.block_count == 0) {
+        printf("Test 3 (truncate zero): PASS\n"); passed++;
+    } else { printf("Test 3 (truncate zero): FAIL\n"); }
+
+    /* Test 4: Extend doesn't free */
+    f.size = 128;
+    f.block_count = 2;
+    free_blocks = 100;
+
+    file_truncate(&f, 256);
+    if (free_blocks == 100) {
+        printf("Test 4 (extend no free): PASS\n"); passed++;
+    } else { printf("Test 4 (extend no free): FAIL\n"); }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

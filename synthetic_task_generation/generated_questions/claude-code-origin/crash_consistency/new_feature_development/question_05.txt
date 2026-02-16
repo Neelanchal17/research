@@ -1,0 +1,147 @@
+## Task: Write-Ahead Log with Truncation
+**Language:** C
+**Difficulty:** Medium
+**Topics:** Write-Ahead Logging, Log Truncation, Space Management
+
+Implement a write-ahead log with safe truncation support.
+
+**Provided Code Structure:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#define MAX_ENTRIES 1024
+#define BLOCK_SIZE 4096
+
+typedef struct {
+    uint64_t lsn;
+    int block_id;
+    uint8_t data[BLOCK_SIZE];
+    bool persistent;
+} WALEntry;
+
+typedef struct {
+    WALEntry entries[MAX_ENTRIES];
+    int entry_count;
+    uint64_t next_lsn;
+    uint64_t truncate_lsn;  // Everything below is safe to remove
+    uint64_t flush_lsn;     // Everything below is on disk
+    int truncated_count;
+} WriteAheadLog;
+
+void wal_init(WriteAheadLog *wal);
+uint64_t wal_append(WriteAheadLog *wal, int block_id, const uint8_t *data);  // Returns LSN
+bool wal_flush(WriteAheadLog *wal, uint64_t up_to_lsn);
+void wal_mark_safe(WriteAheadLog *wal, uint64_t lsn);  // Mark as safe to truncate
+int wal_truncate(WriteAheadLog *wal);  // Remove safe entries, return count removed
+bool wal_replay(WriteAheadLog *wal, uint64_t from_lsn, void (*callback)(int, const uint8_t*));
+void wal_get_stats(WriteAheadLog *wal, uint64_t *current_lsn, uint64_t *flush_lsn, int *active);
+```
+
+**Your Task:**
+
+```c
+__STUDENT_CODE__
+```
+
+**Test Harness:**
+
+```c
+static int replay_count = 0;
+static int last_block_id = -1;
+
+void replay_callback(int block_id, const uint8_t *data) {
+    replay_count++;
+    last_block_id = block_id;
+}
+
+int main() {
+    int passed = 0, total = 6;
+
+    printf("Test 1: Initialize WAL... ");
+    {
+        WriteAheadLog wal;
+        wal_init(&wal);
+        if (wal.entry_count == 0 && wal.next_lsn == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 2: Append entries... ");
+    {
+        WriteAheadLog wal;
+        wal_init(&wal);
+        uint8_t data[BLOCK_SIZE] = {0};
+        uint64_t lsn1 = wal_append(&wal, 0, data);
+        uint64_t lsn2 = wal_append(&wal, 1, data);
+        if (lsn2 > lsn1 && wal.entry_count == 2) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 3: Flush updates flush_lsn... ");
+    {
+        WriteAheadLog wal;
+        wal_init(&wal);
+        uint8_t data[BLOCK_SIZE] = {0};
+        uint64_t lsn = wal_append(&wal, 0, data);
+        wal_flush(&wal, lsn);
+        if (wal.flush_lsn >= lsn) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 4: Truncate removes safe entries... ");
+    {
+        WriteAheadLog wal;
+        wal_init(&wal);
+        uint8_t data[BLOCK_SIZE] = {0};
+        uint64_t lsn1 = wal_append(&wal, 0, data);
+        wal_append(&wal, 1, data);
+        wal_mark_safe(&wal, lsn1);
+        int removed = wal_truncate(&wal);
+        if (removed >= 1) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 5: Replay from LSN... ");
+    {
+        WriteAheadLog wal;
+        wal_init(&wal);
+        uint8_t data[BLOCK_SIZE] = {0};
+        uint64_t lsn1 = wal_append(&wal, 10, data);
+        wal_append(&wal, 20, data);
+        wal_append(&wal, 30, data);
+        replay_count = 0;
+        wal_replay(&wal, lsn1, replay_callback);
+        if (replay_count >= 2) {  // Should replay entries >= lsn1
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 6: Stats tracking... ");
+    {
+        WriteAheadLog wal;
+        wal_init(&wal);
+        uint8_t data[BLOCK_SIZE] = {0};
+        wal_append(&wal, 0, data);
+        wal_append(&wal, 1, data);
+        uint64_t current, flush;
+        int active;
+        wal_get_stats(&wal, &current, &flush, &active);
+        if (active == 2 && current > 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Scoring:** Total 6 points, Pass threshold 5/6 (83%)

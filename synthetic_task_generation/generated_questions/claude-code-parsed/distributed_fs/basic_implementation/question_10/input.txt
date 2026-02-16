@@ -1,0 +1,120 @@
+# Timeout/Retry Handler for RPC
+
+## Background
+In distributed systems, network failures and server crashes are common. RPC systems handle these failures through timeout and retry mechanisms. When a client sends a request and doesn't receive a response within a timeout period, it retries the request. The system must track pending requests, implement exponential backoff (doubling timeout on each retry), and limit retry attempts.
+
+This mechanism is fundamental to NFS's reliability - clients simply retry failed requests, and because operations are idempotent, retries are safe.
+
+## Required Implementation
+
+Implement a timeout/retry handler:
+
+```c
+/**
+ * Initialize the retry handler with no pending requests.
+ * @param handler Pointer to the retry handler structure to initialize; must not be NULL
+ */
+void retry_init(retry_handler_t *handler);
+
+/**
+ * Start tracking a new RPC request for timeout/retry management.
+ * @param handler Pointer to the initialized retry handler
+ * @param request_id Unique identifier for this request
+ * @return Request slot index (0 to MAX_REQUESTS-1) on success, -1 if handler is full
+ */
+int retry_start_request(retry_handler_t *handler, uint32_t request_id);
+
+/**
+ * Check all pending requests for timeouts based on current_time.
+ * @param handler Pointer to the initialized retry handler
+ * @return Count of requests that timed out (state changed from REQ_SENT to REQ_TIMEOUT)
+ */
+int retry_check_timeouts(retry_handler_t *handler);
+
+/**
+ * Retry a timed-out request with exponential backoff (doubled timeout).
+ * @param handler Pointer to the initialized retry handler
+ * @param req_idx Index of the request to retry (returned by retry_start_request); valid range: 0 to MAX_REQUESTS-1
+ * @return New timeout value (doubled) on success, -1 if max retries exceeded (retry_count >= MAX_RETRIES)
+ */
+int retry_request(retry_handler_t *handler, int req_idx);
+
+/**
+ * Mark a request as successfully completed (response received).
+ * @param handler Pointer to the initialized retry handler
+ * @param req_idx Index of the request to complete
+ * @return 0 on success, -1 if req_idx is invalid or out of range
+ */
+int retry_complete(retry_handler_t *handler, int req_idx);
+
+/**
+ * Get the current state of a request.
+ * @param handler Pointer to the initialized retry handler
+ * @param req_idx Index of the request to query
+ * @return Request state (REQ_NONE, REQ_SENT, REQ_TIMEOUT, or REQ_COMPLETED); REQ_NONE if invalid
+ */
+req_state_t retry_get_state(retry_handler_t *handler, int req_idx);
+```
+
+## Requirements
+1. `retry_init`: Initialize handler with current_time=0, no pending requests
+2. `retry_start_request`: Add request with state=REQ_SENT, timeout=INITIAL_TIMEOUT_MS, retry_count=0
+3. `retry_check_timeouts`: For each SENT request, if current_time >= send_time + timeout_ms, set state to TIMEOUT
+4. `retry_request`: Double timeout (exponential backoff), increment retry_count, set state to SENT, return -1 if retry_count >= MAX_RETRIES
+5. `retry_complete`: Set state to COMPLETED
+
+## Scoring
+
+Total 6 points, Pass threshold 4/6 (67%)
+
+Provide your implementation of the six functions.
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define MAX_REQUESTS 32
+#define INITIAL_TIMEOUT_MS 1000
+#define MAX_RETRIES 5
+
+typedef enum { REQ_NONE, REQ_SENT, REQ_TIMEOUT, REQ_COMPLETED } req_state_t;
+
+typedef struct {
+    uint32_t request_id;
+    req_state_t state;
+    uint64_t send_time;
+    uint32_t timeout_ms;
+    int retry_count;
+} request_entry_t;
+
+typedef struct {
+    request_entry_t requests[MAX_REQUESTS];
+    int request_count;
+    uint64_t current_time;
+} retry_handler_t;
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

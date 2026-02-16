@@ -1,0 +1,25 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T22:44:26.655006",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "crash_consistency/basic_implementation/question_04",
+  "input_tokens": 846,
+  "output_tokens": 1888,
+  "total_tokens": 2734,
+  "prompt_length": 3349,
+  "llm_response": {
+    "code": "/*\n * Recovery Manager implementation \u2013 simplified version of JBD2 replay logic.\n * The functions operate on the pre\u2011declared structures provided by the test harness.\n */\n\n#include <string.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n/* Add a log record to the recovery manager. */\nvoid recovery_add_record(RecoveryManager *rm, RecordType type, int txn_id,\n                         int block_id, const uint8_t *data, size_t len)\n{\n    if (!rm || rm->record_count >= MAX_LOG_RECORDS)\n        return; /* silently ignore overflow */\n\n    LogRecord *rec = &rm->records[rm->record_count];\n    rec->type = type;\n    rec->txn_id = txn_id;\n    rec->block_id = block_id;\n    if (data && len > 0) {\n        size_t copy_len = len > MAX_DATA_SIZE ? MAX_DATA_SIZE : len;\n        memcpy(rec->data, data, copy_len);\n        rec->data_len = copy_len;\n    } else {\n        rec->data_len = 0;\n    }\n    rm->record_count++;\n}\n\n/* Initialise a RecoveryManager instance. */\nvoid recovery_init(RecoveryManager *rm)\n{\n    if (!rm)\n        return;\n    rm->record_count = 0;\n    rm->committed_count = 0;\n    rm->aborted_count = 0;\n    /* Zero the arrays for good measure. */\n    memset(rm->records, 0, sizeof(rm->records));\n    memset(rm->committed_txns, 0, sizeof(rm->committed_txns));\n    memset(rm->aborted_txns, 0, sizeof(rm->aborted_txns));\n}\n\n/* Helper: check whether a transaction ID is present in the aborted list. */\nbool recovery_is_aborted(RecoveryManager *rm, int txn_id)\n{\n    if (!rm)\n        return false;\n    for (int i = 0; i < rm->aborted_count; ++i) {\n        if (rm->aborted_txns[i] == txn_id)\n            return true;\n    }\n    return false;\n}\n\n/* Helper: check whether a transaction ID is present in the committed list. */\nbool recovery_is_committed(RecoveryManager *rm, int txn_id)\n{\n    if (!rm)\n        return false;\n    for (int i = 0; i < rm->committed_count; ++i) {\n        if (rm->committed_txns[i] == txn_id)\n            return true;\n    }\n    return false;\n}\n\n/* Perform recovery: replay writes belonging to committed transactions.\n * Returns the number of ReplayWrite entries filled in 'out_writes',\n * or -1 on error (e.g., null pointers). */\nint recovery_recover(RecoveryManager *rm, ReplayWrite *out_writes, int max_writes)\n{\n    if (!rm || !out_writes || max_writes <= 0)\n        return -1;\n\n    /* First pass: build committed and aborted transaction tables. */\n    rm->committed_count = 0;\n    rm->aborted_count = 0;\n    for (int i = 0; i < rm->record_count; ++i) {\n        const LogRecord *rec = &rm->records[i];\n        if (rec->type == REC_COMMIT) {\n            /* Add if not already present. */\n            bool seen = false;\n            for (int j = 0; j < rm->committed_count; ++j) {\n                if (rm->committed_txns[j] == rec->txn_id) { seen = true; break; }\n            }\n            if (!seen && rm->committed_count < 64)\n                rm->committed_txns[rm->committed_count++] = rec->txn_id;\n        } else if (rec->type == REC_ABORT) {\n            bool seen = false;\n            for (int j = 0; j < rm->aborted_count; ++j) {\n                if (rm->aborted_txns[j] == rec->txn_id) { seen = true; break; }\n            }\n            if (!seen && rm->aborted_count < 64)\n                rm->aborted_txns[rm->aborted_count++] = rec->txn_id;\n        }\n    }\n\n    int writes_filled = 0;\n    for (int i = 0; i < rm->record_count && writes_filled < max_writes; ++i) {\n        const LogRecord *rec = &rm->records[i];\n        if (rec->type != REC_WRITE)\n            continue;\n        /* A write participates only if its transaction is committed and not aborted. */\n        if (recovery_is_committed(rm, rec->txn_id) &&\n            !recovery_is_aborted(rm, rec->txn_id)) {\n            ReplayWrite *rw = &out_writes[writes_filled];\n            rw->block_id = rec->block_id;\n            rw->data_len = rec->data_len;\n            if (rec->data_len > 0)\n                memcpy(rw->data, rec->data, rec->data_len);\n            writes_filled++;\n        }\n    }\n    return writes_filled;\n}\n"
+  },
+  "score": 0.2,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.2,
+    "passed": 1,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Committed transaction replayed... PASS\nTest 2: Committed txn in set... FAIL\nTest 3: Aborted not replayed... FAIL\nTest 4: Aborted in set... FAIL\nTest 5: Uncommitted not replayed... FAIL\n\nScore: 1/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

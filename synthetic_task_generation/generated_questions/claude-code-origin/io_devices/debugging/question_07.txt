@@ -1,0 +1,240 @@
+# Debugging Question 7: Lost Interrupt Due to Premature Enable
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** I/O Devices, Interrupts, Initialization
+**Language:** C
+
+**Context:**
+This device initialization code enables interrupts before registering the interrupt
+handler, which can cause interrupts to be lost or the system to crash if an
+interrupt fires before the handler is ready.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2
+  3  #define CONTROL_REG    0x00
+  4  #define INT_ENABLE_REG 0x04
+  5  #define RESET          0x01
+  6  #define START          0x02
+  7  #define INT_ALL        0xFF
+  8
+  9  struct device {
+ 10      volatile uint32_t *base;
+ 11      int irq;
+ 12  };
+ 13
+ 14  void write_reg(struct device *dev, int offset, uint32_t val);
+ 15  void wait_ms(int ms);
+ 16  void register_irq_handler(int irq, void (*handler)(void*), void *arg);
+ 17  void device_handler(void *arg);
+ 18
+ 19  int init_device(struct device *dev) {
+ 20      /* Reset device */
+ 21      write_reg(dev, CONTROL_REG, RESET);
+ 22      wait_ms(100);
+ 23
+ 24      /* BUG: Enable interrupts before handler registered */
+ 25      write_reg(dev, INT_ENABLE_REG, INT_ALL);
+ 26
+ 27      /* Register handler - but interrupts already enabled! */
+ 28      register_irq_handler(dev->irq, device_handler, dev);
+ 29
+ 30      /* Start device */
+ 31      write_reg(dev, CONTROL_REG, START);
+ 32
+ 33      return 0;
+ 34  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 25 and 28 (interrupt enable at line 25 happens before
+handler registration at line 28; the correct order is: register handler first,
+then enable interrupts, then start device)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 19  int init_device(struct device *dev) {
+ 20      /* Reset device */
+ 21      write_reg(dev, CONTROL_REG, RESET);
+ 22      wait_ms(100);
+ 23
+ 24      /* First register handler */
+ 25      register_irq_handler(dev->irq, device_handler, dev);
+ 26
+ 27      /* Then enable interrupts */
+ 28      write_reg(dev, INT_ENABLE_REG, INT_ALL);
+ 29
+ 30      /* Finally start device */
+ 31      write_reg(dev, CONTROL_REG, START);
+ 32
+ 33      return 0;
+ 34  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define CONTROL_REG    0x00
+#define INT_ENABLE_REG 0x04
+#define RESET          0x01
+#define START          0x02
+#define INT_ALL        0xFF
+
+struct device {
+    volatile uint32_t *base;
+    int irq;
+};
+
+/* Track operation order */
+#define OP_RESET      1
+#define OP_WAIT       2
+#define OP_ENABLE_INT 3
+#define OP_REGISTER   4
+#define OP_START      5
+
+static int operations[10];
+static int op_count = 0;
+static uint32_t fake_regs[4];
+
+void write_reg(struct device *dev, int offset, uint32_t val) {
+    fake_regs[offset / sizeof(uint32_t)] = val;
+    if (offset == CONTROL_REG && val == RESET) {
+        operations[op_count++] = OP_RESET;
+    } else if (offset == INT_ENABLE_REG && val == INT_ALL) {
+        operations[op_count++] = OP_ENABLE_INT;
+    } else if (offset == CONTROL_REG && val == START) {
+        operations[op_count++] = OP_START;
+    }
+}
+
+void wait_ms(int ms) {
+    operations[op_count++] = OP_WAIT;
+}
+
+void register_irq_handler(int irq, void (*handler)(void*), void *arg) {
+    operations[op_count++] = OP_REGISTER;
+}
+
+void device_handler(void *arg) {
+    /* Handler implementation */
+}
+
+void reset_test(void) {
+    memset(operations, 0, sizeof(operations));
+    memset(fake_regs, 0, sizeof(fake_regs));
+    op_count = 0;
+}
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+/* Find position of operation */
+int find_op(int op) {
+    for (int i = 0; i < op_count; i++) {
+        if (operations[i] == op) return i;
+    }
+    return -1;
+}
+
+int main() {
+    struct device dev = {fake_regs, 5};
+    int passed = 0;
+
+    /* Test 1: Handler registered before interrupts enabled */
+    reset_test();
+    init_device(&dev);
+    int reg_pos = find_op(OP_REGISTER);
+    int enable_pos = find_op(OP_ENABLE_INT);
+    if (reg_pos >= 0 && enable_pos >= 0 && reg_pos < enable_pos) {
+        printf("Test 1 (register before enable): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (register before enable): FAIL (reg=%d, enable=%d)\n",
+               reg_pos, enable_pos);
+    }
+
+    /* Test 2: Interrupts enabled before start */
+    reset_test();
+    init_device(&dev);
+    enable_pos = find_op(OP_ENABLE_INT);
+    int start_pos = find_op(OP_START);
+    if (enable_pos >= 0 && start_pos >= 0 && enable_pos < start_pos) {
+        printf("Test 2 (enable before start): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (enable before start): FAIL\n");
+    }
+
+    /* Test 3: Reset happens first */
+    reset_test();
+    init_device(&dev);
+    int reset_pos = find_op(OP_RESET);
+    reg_pos = find_op(OP_REGISTER);
+    if (reset_pos == 0 || (reset_pos >= 0 && reset_pos < reg_pos)) {
+        printf("Test 3 (reset first): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (reset first): FAIL\n");
+    }
+
+    /* Test 4: All operations present */
+    reset_test();
+    init_device(&dev);
+    if (find_op(OP_RESET) >= 0 && find_op(OP_REGISTER) >= 0 &&
+        find_op(OP_ENABLE_INT) >= 0 && find_op(OP_START) >= 0) {
+        printf("Test 4 (all operations): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (all operations): FAIL\n");
+    }
+
+    /* Test 5: Function returns 0 on success */
+    reset_test();
+    int ret = init_device(&dev);
+    if (ret == 0) {
+        printf("Test 5 (return value): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (return value): FAIL (ret=%d)\n", ret);
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed == 5 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+
+    # Check line identification (30%)
+    if any(x in line_answer for x in ["25", "28"]):
+        score += 0.3
+
+    # Compile and run (70%)
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2  # Compilation bonus
+        score += 0.5 * (result.passed / result.total)
+
+    return {
+        "score": score,
+        "line_correct": any(x in line_answer for x in ["25", "28"]),
+        "compiled": result.success,
+        "tests_passed": result.passed,
+        "tests_total": result.total
+    }
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

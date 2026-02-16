@@ -1,0 +1,177 @@
+# Debugging Question 11: Recovery Skips First Segment
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** LFS, Crash Recovery, Roll Forward
+**Language:** C
+
+**Context:**
+Roll-forward recovery should start scanning from the checkpoint position. This code starts one segment too late.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3
+  4  typedef struct {
+  5      uint32_t log_position;
+  6      uint32_t next_seq;
+  7  } Checkpoint;
+  8
+  9  typedef struct {
+ 10      uint32_t magic;
+ 11      uint32_t seq_num;
+ 12  } SegmentHeader;
+ 13
+ 14  #define SEGMENT_MAGIC 0x4C465330
+ 15
+ 16  bool validate_segment(const uint8_t *segment, uint32_t expected_seq);
+ 17
+ 18  int recover_from_checkpoint(Checkpoint *cp, uint8_t *disk, size_t seg_size) {
+ 19      int recovered = 0;
+ 20      uint32_t pos = cp->log_position;
+ 21      uint32_t seq = cp->next_seq;
+ 22
+ 23      /* BUG: Skips first segment by incrementing before checking */
+ 24      pos++;
+ 25      seq++;
+ 26
+ 27      while (validate_segment(disk + pos * seg_size, seq)) {
+ 28          recovered++;
+ 29          pos++;
+ 30          seq++;
+ 31      }
+ 32
+ 33      return recovered;
+ 34  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 24-25 (should not increment before first check)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 18  int recover_from_checkpoint(Checkpoint *cp, uint8_t *disk, size_t seg_size) {
+ 19      int recovered = 0;
+ 20      uint32_t pos = cp->log_position;
+ 21      uint32_t seq = cp->next_seq;
+ 22
+ 23      /* FIX: Start checking from current position, increment after */
+ 24      while (validate_segment(disk + pos * seg_size, seq)) {
+ 25          recovered++;
+ 26          pos++;
+ 27          seq++;
+ 28      }
+ 29
+ 30      return recovered;
+ 31  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+typedef struct {
+    uint32_t log_position;
+    uint32_t next_seq;
+} Checkpoint;
+
+typedef struct {
+    uint32_t magic;
+    uint32_t seq_num;
+} SegmentHeader;
+
+#define SEGMENT_MAGIC 0x4C465330
+#define SEG_SIZE 512
+
+static uint8_t disk[4096];
+
+bool validate_segment(const uint8_t *segment, uint32_t expected_seq) {
+    SegmentHeader *hdr = (SegmentHeader*)segment;
+    return hdr->magic == SEGMENT_MAGIC && hdr->seq_num == expected_seq;
+}
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+
+    /* Test 1: Recover single segment starting at checkpoint */
+    memset(disk, 0, sizeof(disk));
+    SegmentHeader *hdr0 = (SegmentHeader*)(disk + 0 * SEG_SIZE);
+    hdr0->magic = SEGMENT_MAGIC;
+    hdr0->seq_num = 100;
+
+    Checkpoint cp = {0, 100};
+    int recovered = recover_from_checkpoint(&cp, disk, SEG_SIZE);
+    if (recovered == 1) {
+        printf("Test 1 (first segment): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (first segment): FAIL (recovered=%d)\n", recovered);
+    }
+
+    /* Test 2: Recover multiple consecutive segments */
+    SegmentHeader *hdr1 = (SegmentHeader*)(disk + 1 * SEG_SIZE);
+    hdr1->magic = SEGMENT_MAGIC;
+    hdr1->seq_num = 101;
+    SegmentHeader *hdr2 = (SegmentHeader*)(disk + 2 * SEG_SIZE);
+    hdr2->magic = SEGMENT_MAGIC;
+    hdr2->seq_num = 102;
+
+    recovered = recover_from_checkpoint(&cp, disk, SEG_SIZE);
+    if (recovered == 3) {
+        printf("Test 2 (multiple segments): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (multiple segments): FAIL (recovered=%d)\n", recovered);
+    }
+
+    /* Test 3: Stop at invalid segment */
+    hdr2->magic = 0xBAD;  /* Corrupt segment 2 */
+    recovered = recover_from_checkpoint(&cp, disk, SEG_SIZE);
+    if (recovered == 2) {
+        printf("Test 3 (stop at invalid): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (stop at invalid): FAIL\n");
+    }
+
+    /* Test 4: No segments to recover */
+    hdr0->magic = 0xBAD;
+    recovered = recover_from_checkpoint(&cp, disk, SEG_SIZE);
+    if (recovered == 0) {
+        printf("Test 4 (none to recover): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (none to recover): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+    if "24" in line_answer or "25" in line_answer:
+        score += 0.3
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+    return {"score": score}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

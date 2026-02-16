@@ -1,0 +1,23 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T15:13:44.246365",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "raid/performance_optimizations/question_08",
+  "input_tokens": 1016,
+  "output_tokens": 1792,
+  "total_tokens": 2808,
+  "prompt_length": 4199,
+  "llm_response": {
+    "code": "/*\n * Degraded mode read cache implementation\n */\n#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <string.h>\n\n#define NUM_DISKS 5\n#define BLOCK_SIZE 64\n#define CACHE_SIZE 16\n\nstruct cache_entry {\n    int stripe;\n    uint8_t data[BLOCK_SIZE];\n    bool valid;\n    int age;\n};\n\nstruct degraded_cache {\n    struct cache_entry cache[CACHE_SIZE];\n    int failed_disk;\n    int disk_reads;\n    int cache_hits;\n    int total_reads;\n};\n\n/* Initialize a degraded mode read cache */\nvoid dcache_init(struct degraded_cache *dc, int failed_disk)\n{\n    int i;\n    if (!dc)\n        return; // Defensive, per contract caller provides non\u2011NULL\n    dc->failed_disk = failed_disk;\n    dc->disk_reads = 0;\n    dc->cache_hits = 0;\n    dc->total_reads = 0;\n    for (i = 0; i < CACHE_SIZE; i++) {\n        dc->cache[i].valid = false;\n        dc->cache[i].age = 0;\n        dc->cache[i].stripe = -1;\n    }\n}\n\n/* Read a block with caching for reconstructed data */\nint dcache_read(struct degraded_cache *dc,\n                uint8_t disks[][100][BLOCK_SIZE],\n                int stripe,\n                uint8_t *output)\n{\n    int i, idx = -1;\n    int current_tick;\n    uint8_t temp[BLOCK_SIZE];\n\n    if (!dc || !output)\n        return -1; // Invalid arguments\n\n    dc->total_reads++;\n    current_tick = dc->total_reads; // simple monotonic counter for LRU\n\n    /* Check cache hit */\n    for (i = 0; i < CACHE_SIZE; i++) {\n        if (dc->cache[i].valid && dc->cache[i].stripe == stripe) {\n            memcpy(output, dc->cache[i].data, BLOCK_SIZE);\n            dc->cache_hits++;\n            dc->cache[i].age = current_tick; // update LRU age\n            return 0; // hit, no disk reads needed\n        }\n    }\n\n    /* Cache miss \u2013 reconstruct by XOR of all surviving disks */\n    memset(temp, 0, BLOCK_SIZE);\n    for (i = 0; i < NUM_DISKS; i++) {\n        if (i == dc->failed_disk)\n            continue; // skip failed disk\n        const uint8_t *src = disks[i][stripe];\n        int j;\n        for (j = 0; j < BLOCK_SIZE; j++)\n            temp[j] ^= src[j];\n    }\n    dc->disk_reads += (NUM_DISKS - 1); // one read per surviving disk\n    memcpy(output, temp, BLOCK_SIZE);\n\n    /* Insert reconstructed block into cache (LRU replacement) */\n    /* First look for an empty slot */\n    for (i = 0; i < CACHE_SIZE; i++) {\n        if (!dc->cache[i].valid) {\n            idx = i;\n            break;\n        }\n    }\n    /* If cache is full, replace the oldest entry */\n    if (idx == -1) {\n        int oldest = dc->cache[0].age;\n        idx = 0;\n        for (i = 1; i < CACHE_SIZE; i++) {\n            if (dc->cache[i].age < oldest) {\n                oldest = dc->cache[i].age;\n                idx = i;\n            }\n        }\n    }\n    dc->cache[idx].stripe = stripe;\n    memcpy(dc->cache[idx].data, temp, BLOCK_SIZE);\n    dc->cache[idx].valid = true;\n    dc->cache[idx].age = current_tick;\n\n    return 0;\n}\n\n/* Calculate the cache hit rate as a percentage */\ndouble get_cache_hit_rate(struct degraded_cache *dc)\n{\n    if (!dc || dc->total_reads == 0)\n        return 0.0;\n    return ((double)dc->cache_hits / (double)dc->total_reads) * 100.0;\n}\n\n/* Calculate average disk reads per logical read */\ndouble get_reads_per_block(struct degraded_cache *dc)\n{\n    if (!dc || dc->total_reads == 0)\n        return 0.0;\n    return (double)dc->disk_reads / (double)dc->total_reads;\n}\n"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0,
+    "compiled": false,
+    "error": "/tmp/tmpe4blv95y/solution_student.c:39:8: error: redefinition of \u2018struct cache_entry\u2019\n   39 | struct cache_entry {\n      |        ^~~~~~~~~~~\n/tmp/tmpe4blv95y/solution_student.c:12:8: note: originally defined here\n   12 | struct cache_entry {\n      |        ^~~~~~~~~~~\n/tmp/tmpe4blv95y/solution_student.c:46:8: error: redefinition of \u2018struct degraded_cache\u2019\n   46 | struct degraded_cache {\n      |        ^~~~~~~~~~~~~~\n/tmp/tmpe4blv95y/solution_student.c:19:8: note: originally defined here\n   19 | struct degraded_cache {\n      |        ^~~~~~~~~~~~~~\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,25 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-15T23:01:09.378240",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "fast_file_system/debugging/question_08",
+  "input_tokens": 998,
+  "output_tokens": 2059,
+  "total_tokens": 3057,
+  "prompt_length": 3525,
+  "llm_response": {
+    "answer": "The bug is caused by an incorrect offset calculation. Line\u202f15 computes the offset as `ino / EXT2_INODES_PER_GROUP`, but it should be `(ino - 1) % EXT2_INODES_PER_GROUP`. Using the wrong formula makes the code index the wrong position in the inode table, which can lead to reading/writing the wrong inode and the observed performance problems.",
+    "code": "/*\n * Directory manipulation helpers used by the test harness.\n *\n * The directory is represented as a linear blob of memory that contains\n * a sequence of `struct dirent` entries, exactly as they are laid out on\n * disk in ext2/ext4.  For simplicity the implementation stores each entry\n * with a fixed length equal to `sizeof(struct dirent)` and sets the\n * `rec_len` field accordingly.  This makes the implementation straightforward\n * while still exercising the logic that the test expects.\n */\n\n#include <errno.h>\n#include <string.h>\n#include <stdlib.h>\n\n/* The structs and type definitions are provided by the harness \u2013 we only\n * implement the three required functions.\n */\n\n/* Find the inode number for a given name in the directory. */\nint dir_find_entry(struct directory *dir, const char *name)\n{\n    if (!dir || !dir->data || !name)\n        return 0; /* Not found */\n\n    size_t name_len = strlen(name);\n    size_t offset = 0;\n    while (offset + sizeof(struct dirent) <= dir->size) {\n        struct dirent *de = (struct dirent *)(dir->data + offset);\n        if (de->name_len == name_len &&\n            memcmp(de->name, name, name_len) == 0) {\n            return de->inode;\n        }\n        offset += de->rec_len;\n    }\n    return 0; /* not found */\n}\n\n/* Remove a directory entry identified by name. */\nint dir_remove_entry(struct directory *dir, const char *name)\n{\n    if (!dir || !dir->data || !name)\n        return -EINVAL;\n\n    size_t name_len = strlen(name);\n    size_t offset = 0;\n    size_t prev_offset = 0;      /* offset of the previous entry */\n    struct dirent *prev = NULL; /* pointer to previous entry */\n\n    while (offset + sizeof(struct dirent) <= dir->size) {\n        struct dirent *de = (struct dirent *)(dir->data + offset);\n        if (de->name_len == name_len &&\n            memcmp(de->name, name, name_len) == 0) {\n            /* Found the entry to delete */\n            size_t tail_len = dir->size - (offset + de->rec_len);\n            if (tail_len > 0) {\n                memmove(dir->data + offset,\n                        dir->data + offset + de->rec_len,\n                        tail_len);\n            }\n            dir->size -= de->rec_len;\n            dir->data = realloc(dir->data, dir->size);\n            if (dir->size && !dir->data) {\n                /* OOM \u2013 the directory is now in an undefined state;\n                 * return an error but keep the size unchanged so the caller\n                 * can handle it. */\n                return -ENOMEM;\n            }\n            return 0; /* success */\n        }\n        prev_offset = offset;\n        prev = de;\n        offset += de->rec_len;\n    }\n    return -ENOENT; /* entry not found */\n}\n\n/* Add a new entry to the directory. */\nint dir_add_entry(struct directory *dir, const char *name, uint32_t inode, uint8_t file_type)\n{\n    if (!dir || !name)\n        return -EINVAL;\n\n    size_t name_len = strlen(name);\n    if (name_len > 255)\n        return -EINVAL; /* name too long for ext2 dirent */\n\n    /* Check for duplicate \u2013 ext2 would reject duplicate names. */\n    if (dir_find_entry(dir, name) != 0)\n        return -EEXIST;\n\n    size_t new_rec_len = sizeof(struct dirent);\n    size_t new_size = dir->size + new_rec_len;\n\n    char *new_data = realloc(dir->data, new_size);\n    if (!new_data)\n        return -ENOMEM;\n\n    dir->data = new_data;\n\n    struct dirent *new_de = (struct dirent *)(dir->data + dir->size);\n    new_de->inode = inode;\n    new_de->rec_len = (uint16_t)new_rec_len;\n    new_de->name_len = (uint8_t)name_len;\n    new_de->file_type = file_type;\n    memcpy(new_de->name, name, name_len);\n    /* Zero\u2011fill the rest of the name field for cleanliness. */\n    if (name_len < sizeof(new_de->name))\n        memset(new_de->name + name_len, 0, sizeof(new_de->name) - name_len);\n\n    dir->size = new_size;\n    return 0; /* success */\n}\n"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0,
+    "error": "Execution timed out",
+    "mcq_correct": false,
+    "code_compiled": true
+  },
+  "error": null,
+  "error_traceback": null
+}

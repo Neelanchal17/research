@@ -1,0 +1,137 @@
+Linux md RAID-6 Double Parity Support
+
+## Background
+RAID-6 extends RAID-5 by adding a second independent parity block, enabling the array to survive any two simultaneous disk failures. The first parity (P) uses simple XOR, while the second parity (Q) employs Galois Field arithmetic, typically Reed-Solomon coding, to provide mathematically independent redundancy. This dual-parity approach is critical for large arrays where the probability of a second disk failure during rebuild becomes significant. While RAID-6 provides enhanced reliability, it requires more complex parity calculations and reduces usable capacity by two disks rather than one.
+
+In the Linux kernel, RAID-6 is implemented in `drivers/md/raid5.c` (shared with RAID-5) with Q syndrome calculations in `lib/raid6/`. The `raid6_call` structure provides optimized implementations for different CPU architectures. The `compute_parity6()` function handles dual parity computation, and `raid6_datap_recov()` and `raid6_2data_recov()` handle recovery scenarios.
+
+**Language:** C (Linux Kernel Module Style)
+**Difficulty:** Hard
+**Topics:** RAID, RAID-6, Double Parity, Reed-Solomon, Fault Tolerance, Linux md
+
+**Linux Source Files to Reference:**
+- `drivers/md/raid5.c` - RAID-5/6 implementation
+- `lib/raid6/raid6.h` - RAID-6 syndrome calculation headers
+- `lib/raid6/recov.c` - RAID-6 data recovery algorithms
+- `include/linux/raid/pq.h` - P and Q parity interfaces
+
+## Your Task
+
+Implement the functions declared in the provided code structure. Add RAID-6 support using XOR for P parity and Galois Field multiplication for Q parity to tolerate any two disk failures.
+
+
+**Output:** Provide complete C code implementing all required functions. Do not include explanations, only output the C function implementations.
+
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, data integrity maintained
+2. **Efficiency (30%)**: Read/write performance, space utilization
+3. **Reliability (30%)**: Fault tolerance, degraded mode operation
+
+Different RAID implementations may achieve different efficiency scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define NUM_DATA_DISKS 4
+#define BLOCK_SIZE 8
+#define NUM_STRIPES 10
+
+typedef struct {
+    uint8_t data[NUM_DATA_DISKS][NUM_STRIPES][BLOCK_SIZE];
+    uint8_t p_parity[NUM_STRIPES][BLOCK_SIZE];
+    uint8_t q_parity[NUM_STRIPES][BLOCK_SIZE];
+    int failed_disks[2];
+    int num_failed;
+} RAID6Array;
+
+/* Function prototypes */
+
+/**
+ * raid6_init - Initialize a RAID-6 array with double parity support.
+ * @param array: Pointer to the RAID6Array structure to initialize; must not be NULL
+ */
+void raid6_init(RAID6Array *array);
+
+/**
+ * raid6_compute_p - Compute P parity (XOR) for a stripe.
+ * @param array: Pointer to an initialized RAID6Array structure; must not be NULL
+ * @param stripe: Stripe number to compute P parity for; valid range is 0 to (NUM_STRIPES - 1)
+ */
+void raid6_compute_p(RAID6Array *array, int stripe);
+
+/**
+ * raid6_compute_q - Compute Q parity (Galois Field) for a stripe.
+ * @param array: Pointer to an initialized RAID6Array structure; must not be NULL
+ * @param stripe: Stripe number to compute Q parity for; valid range is 0 to (NUM_STRIPES - 1)
+ */
+void raid6_compute_q(RAID6Array *array, int stripe);
+
+/**
+ * raid6_write - Write data to a specific disk position and update both parities.
+ * @param array: Pointer to an initialized RAID6Array structure; must not be NULL
+ * @param stripe: Stripe number to write to; valid range is 0 to (NUM_STRIPES - 1)
+ * @param disk: Disk number to write to; valid range is 0 to (NUM_DATA_DISKS - 1)
+ * @param data: Pointer to input data to write; must not be NULL and sized to BLOCK_SIZE
+ * Returns: 0 on success
+ */
+int raid6_write(RAID6Array *array, int stripe, int disk, uint8_t *data);
+
+/**
+ * raid6_fail_disk - Mark a disk as failed in the RAID-6 array.
+ * @param array: Pointer to an initialized RAID6Array structure; must not be NULL
+ * @param disk: Disk number to mark as failed; valid range is 0 to (NUM_DATA_DISKS - 1)
+ * Returns: 0 on success, -1 if already at max failures (2)
+ */
+int raid6_fail_disk(RAID6Array *array, int disk);
+
+/**
+ * raid6_reconstruct_single - Reconstruct a single failed disk's data using P parity.
+ * @param array: Pointer to an initialized RAID6Array structure; must not be NULL
+ * @param stripe: Stripe number to reconstruct; valid range is 0 to (NUM_STRIPES - 1)
+ * @param failed: Disk number that failed; valid range is 0 to (NUM_DATA_DISKS - 1)
+ * @param output: Pointer to output buffer for reconstructed data; must not be NULL and sized to BLOCK_SIZE
+ * Returns: 0 on success
+ */
+int raid6_reconstruct_single(RAID6Array *array, int stripe, int failed, uint8_t *output);
+
+/**
+ * raid6_reconstruct_double - Reconstruct two failed disks' data using both P and Q parity.
+ * @param array: Pointer to an initialized RAID6Array structure; must not be NULL
+ * @param stripe: Stripe number to reconstruct; valid range is 0 to (NUM_STRIPES - 1)
+ * @param f1: First failed disk number; valid range is 0 to (NUM_DATA_DISKS - 1)
+ * @param f2: Second failed disk number; valid range is 0 to (NUM_DATA_DISKS - 1), must differ from f1
+ * @param out1: Pointer to output buffer for first disk's reconstructed data; must not be NULL
+ * @param out2: Pointer to output buffer for second disk's reconstructed data; must not be NULL
+ * Returns: 0 on success, reconstructs both failed disks using P and Q parity
+ */
+int raid6_reconstruct_double(RAID6Array *array, int stripe, int f1, int f2, uint8_t *out1, uint8_t *out2);
+
+/**
+ * raid6_verify_stripe - Verify both P and Q parity consistency for a stripe.
+ * @param array: Pointer to an initialized RAID6Array structure; must not be NULL
+ * @param stripe: Stripe number to verify; valid range is 0 to (NUM_STRIPES - 1)
+ * Returns: true if both P and Q parity are consistent, false if corruption detected
+ */
+bool raid6_verify_stripe(RAID6Array *array, int stripe);
+```

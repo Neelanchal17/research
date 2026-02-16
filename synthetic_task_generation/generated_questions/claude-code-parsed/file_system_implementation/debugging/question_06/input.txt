@@ -1,0 +1,113 @@
+# Buffer Cache Eviction Issue
+
+## Background
+The Linux buffer cache reduces disk I/O by keeping frequently accessed blocks in memory. Dirty buffers must be flushed to disk before their cache slot can be reused. When evicting a dirty cache entry, the order of operations is critical: the old data must be written to disk before the slot is overwritten with new data.
+
+**Linux Source Files Reference:**
+- `fs/buffer.c` - Buffer cache management, `sync_dirty_buffer()`
+- `include/linux/buffer_head.h` - `struct buffer_head`, `BH_Dirty` flag
+- `fs/ext4/inode.c` - Buffer usage in ext4
+
+## Context
+Data written to disk sometimes disappears after cache eviction. Rebooting shows missing data even though writes completed successfully.
+
+
+## Buggy Code
+
+```c
+ 1  #include <linux/types.h>
+ 2  #include <linux/string.h>
+ 3  #define CACHE_SIZE 16
+ 4  #define BLOCK_SIZE 512
+ 5  struct buffer_head {
+ 6      u32 b_blocknr;
+ 7      u8 b_data[BLOCK_SIZE];
+ 8      bool b_valid;
+ 9      bool b_dirty;
+10  };
+11  static struct buffer_head bh_cache[CACHE_SIZE];
+12  static u8 disk[1000][BLOCK_SIZE];
+13  static u32 write_count = 0;
+14  void ext4_write_block(u32 block, u8 *data) {
+15      memcpy(disk[block], data, BLOCK_SIZE);
+16      write_count++;
+17  }
+18  s32 cache_write(u32 block_num, u8 *data) {
+19      s32 slot = -1;
+20      u32 i;
+21      for (i = 0; i < CACHE_SIZE; i++) {
+22          if (bh_cache[i].b_valid && bh_cache[i].b_blocknr == block_num) {
+23              slot = i;
+24              break;
+25          }
+26          if (!bh_cache[i].b_valid && slot < 0) slot = i;
+27      }
+28      if (slot < 0) slot = 0;
+29      bh_cache[slot].b_blocknr = block_num;
+30      memcpy(bh_cache[slot].b_data, data, BLOCK_SIZE);
+31      bh_cache[slot].b_valid = true;
+32      if (bh_cache[slot].b_dirty) {
+33          ext4_write_block(bh_cache[slot].b_blocknr, bh_cache[slot].b_data);
+34      }
+35      bh_cache[slot].b_dirty = true;
+36      return 0;
+37  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Cache slot selection wrong at line 28
+B) Dirty data written too late at lines 29-35 - new data overwrites before checking if old dirty data needs flushing
+C) Directory block split threshold at line 22
+D) Write ordering wrong at line 33
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define CACHE_SIZE 4
+#define BLOCK_SIZE 64
+
+struct cache_entry {
+    int block_num;
+    uint8_t data[BLOCK_SIZE];
+    bool valid;
+    bool dirty;
+};
+
+/* Helper functions available */
+void disk_write(int block, uint8_t *data);
+
+/* Function prototypes */
+
+/**
+ * Write data to the buffer cache, handling eviction of dirty entries.
+ * @param block_num Block number to write to cache
+ * @param data Pointer to BLOCK_SIZE bytes of data to cache
+ * @return 0 on success
+ */
+int cache_write(int block_num, uint8_t *data);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

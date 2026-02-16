@@ -1,0 +1,44 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-12T13:46:04.385967",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "data_integrity/basic_implementation/question_06",
+  "input_tokens": 1498,
+  "output_tokens": 1868,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <errno.h>\n#include <time.h>\n\n/*\n * Simple userspace simulation of the multi\u2011version integrity design\n * described in the question.  The real kernel implementation would use\n * kernel primitives (rbtree, spinlocks, kmem_cache, jiffies \u2026) but the\n * test harness expects only pure C code that can compile with the\n * standard library.\n */\n\n#define MAX_CHECKSUM_VERSIONS 10\n\n/* Helper \u2013 compute a 32\u2011bit CRC (placeholder using simple sum).\n * In the kernel the crc32() helper is used; here we provide a very\n * lightweight replacement that is sufficient for functional testing.\n */\nstatic uint32_t simple_crc32(const void *data, size_t len)\n{\n    const unsigned char *p = data;\n    uint32_t crc = 0;\n    while (len--) {\n        crc = (crc << 5) ^ (crc >> 27) ^ *p++;\n    }\n    return crc;\n}\n\n/* Helper \u2013 compute a SHA\u2011256 like hash.  We do not implement a real\n * cryptographic hash; a deterministic 32\u2011byte pattern is enough for the\n * simulation.\n */\nstatic void compute_sha256(const void *data, size_t len, unsigned char out[32])\n{\n    const unsigned char *p = data;\n    size_t i;\n\n    /* initialise with a simple pattern */\n    for (i = 0; i < 32; ++i)\n        out[i] = (unsigned char)i;\n\n    while (len--) {\n        out[*p % 32] ^= *p;\n        ++p;\n    }\n}\n\n/* ------------------------------------------------------------------\n *  Data structures \u2013 they mirror the kernel structs but use only\n *  standard C types.\n * ------------------------------------------------------------------ */\n\ntypedef struct checksum_version {\n    struct checksum_version *next;\n    uint64_t generation;            /* transaction generation */\n    time_t   timestamp;              /* seconds since epoch \u2013 replaces jiffies */\n    uint32_t checksum;               /* CRC\u201132 of the block */\n    unsigned char data_hash[32];     /* SHA\u2011256 like digest */\n} checksum_version;\n\ntypedef struct versioned_block {\n    uint64_t block_id;\n    checksum_version *head;          /* singly\u2011linked list, oldest first */\n    checksum_version *tail;          /* newest version */\n    int version_count;\n    struct versioned_block *left;    /* for a simple binary\u2011search tree */\n    struct versioned_block *right;\n} versioned_block;\n\ntypedef struct multi_version_integrity {\n    versioned_block *root;           /* root of BST */\n    int max_versions;\n} multi_version_integrity;\n\n/* ------------------------------------------------------------------\n *  Binary\u2011search tree helpers (very small \u2013 enough for the test).\n * ------------------------------------------------------------------ */\n\nstatic versioned_block *find_versioned_block(multi_version_integrity *mvi,\n                                              uint64_t block_id)\n{\n    versioned_block *cur = mvi->root;\n    while (cur) {\n        if (block_id == cur->block_id)\n            return cur;\n        else if (block_id < cur->block_id)\n            cur = cur->left;\n        else\n            cur = cur->right;\n    }\n    return NULL;\n}\n\nstatic versioned_block *create_node(uint64_t block_id)\n{\n    versioned_block *n = calloc(1, sizeof(*n));\n    if (!n)\n        return NULL;\n    n->block_id = block_id;\n    return n;\n}\n\nstatic versioned_block *insert_node(versioned_block **root, versioned_block *node)\n{\n    if (!*root) {\n        *root = node;\n        return node;\n    }\n    if (node->block_id < (*root)->block_id)\n        return insert_node(&(*root)->left, node);\n    else if (node->block_id > (*root)->block_id)\n        return insert_node(&(*root)->right, node);\n    else\n        return *root; /* already present */\n}\n\nstatic versioned_block *find_or_create_versioned_block(multi_version_integrity *mvi,\n                                                        uint64_t block_id)\n{\n    versioned_block *vb = find_versioned_block(mvi, block_id);\n    if (vb)\n        return vb;\n\n    vb = create_node(block_id);\n    if (!vb)\n        return NULL;\n\n    insert_node(&mvi->root, vb);\n    return vb;\n}\n\n/* ------------------------------------------------------------------\n *  Public API \u2013 matches the prototypes given in the problem statement.\n * ------------------------------------------------------------------ */\n\ntypedef struct corruption_timeline {\n    uint64_t corrupted_since_gen;\n    time_t   corrupted_since_ts;\n    uint64_t last_good_gen;\n    bool     recoverable;\n} corruption_timeline;\n\nint mvi_record_version(multi_version_integrity *mvi,\n                       uint64_t block_id,\n                       const void *data,\n                       size_t len,\n                       uint64_t generation)\n{\n    versioned_block *vb;\n    checksum_version *cv;\n\n    if (!mvi || !data)\n        return -EINVAL;\n\n    vb = find_or_create_versioned_block(mvi, block_id);\n    if (!vb)\n        return -ENOMEM;\n\n    cv = calloc(1, sizeof(*cv));\n    if (!cv)\n        return -ENOMEM;\n\n    cv->generation = generation;\n    cv->timestamp = time(NULL);\n    cv->checksum = simple_crc32(data, len);\n    compute_sha256(data, len, cv->data_hash);\n\n    /* Append to the tail (newest version) */\n    if (!vb->head) {\n        vb->head = vb->tail = cv;\n    } else {\n        vb->tail->next = cv;\n        vb->tail = cv;\n    }\n    vb->version_count++;\n\n    /* Trim old versions if we exceed the configured limit */\n    while (vb->version_count > mvi->max_versions) {\n        checksum_version *old = vb->head;\n        vb->head = old->next;\n        free(old);\n        vb->version_count--;\n    }\n    return 0;\n}\n\nint mvi_find_corruption_point(multi_version_integrity *mvi,\n                               uint64_t block_id,\n                               const void *current_data,\n                               size_t len,\n                               corruption_timeline *result)\n{\n    versioned_block *vb;\n    checksum_version *cv;\n    uint32_t current_cs;\n\n    if (!mvi || !current_data || !result)\n        return -EINVAL;\n\n    memset(result, 0, sizeof(*result));\n\n    vb = find_versioned_block(mvi, block_id);\n    if (!vb) {\n        result->recoverable = false;\n        return -ENOENT;\n    }\n\n    current_cs = simple_crc32(current_data, len);\n\n    /* Walk the list from newest to oldest looking for a matching checksum */\n    for (cv = vb->tail; cv; cv = (cv == vb->head ? NULL :\n                                /* find predecessor \u2013 linear scan because list is short */\n                                ({ checksum_version *p = vb->head; while (p && p->next != cv) p = p->next; p; }))) {\n        if (cv->checksum == current_cs) {\n            result->corrupted_since_gen = cv->generation;\n            result->corrupted_since_ts = cv->timestamp;\n            result->recoverabl e = false;\n            return 0;\n        }\n    }\n\n    /* No matching version \u2013 assume the most recent entry is the last good one */\n    cv = vb->tail;\n    if (cv) {\n        result->corrupted_since_gen = cv->generation;\n        result->corzero\n*** End of Content\n*** ---------------.\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "version_covered": true,
+    "timeline_covered": true,
+    "storage_covered": true,
+    "recovery_covered": true,
+    "version_keywords_found": [
+      "version",
+      "record",
+      "timestamp"
+    ],
+    "timeline_keywords_found": [
+      "corruption",
+      "timeline",
+      "point",
+      "find",
+      "since"
+    ],
+    "storage_keywords_found": [
+      "trim",
+      "limit",
+      "max"
+    ],
+    "recovery_keywords_found": [
+      "recover",
+      "last good"
+    ]
+  },
+  "error": null,
+  "prompt_length": 5751,
+  "total_tokens": 3366
+}

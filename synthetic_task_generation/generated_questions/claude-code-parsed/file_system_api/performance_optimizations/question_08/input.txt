@@ -1,0 +1,142 @@
+# Performance Optimizations Question 8: Async I/O Request Batching (Linux VFS Compatible)
+
+## Background
+Linux provides several asynchronous I/O interfaces. The legacy POSIX AIO (`aio_read`, `aio_write`) has been largely superseded by `io_uring`, introduced in Linux 5.1. `io_uring` provides efficient async I/O through submission and completion queues shared between kernel and user space, implemented in `io_uring/` directory. Batching multiple I/O requests reduces syscall overhead by submitting them together. The kernel processes the submission queue and posts completions to the completion queue. The `io_submit()` function (for older AIO) and `io_uring_enter()` handle batch submission.
+
+## Linux Source Files Reference
+- `io_uring/io_uring.c` - io_uring implementation (io_uring_enter, io_submit_sqes)
+- `fs/aio.c` - Legacy AIO implementation (io_submit, io_getevents)
+- `include/linux/io_uring.h` - io_uring structures
+- `include/uapi/linux/aio_abi.h` - AIO interface definitions
+
+## Task
+Implement async I/O request batching to reduce syscall overhead.
+
+## Required Implementation
+
+You must implement the following functions using Linux kernel-compatible types:
+
+```c
+#include <linux/types.h>
+
+#define MAX_BATCH 32
+
+/* I/O request - similar to struct iocb or io_uring_sqe */
+struct io_request {
+    int fd;
+    u64 offset;
+    void *buffer;
+    size_t size;
+    bool completed;
+    ssize_t result;
+};
+
+/* I/O batch - similar to io_uring submission queue */
+struct io_batch {
+    struct io_request requests[MAX_BATCH];
+    u32 count;
+    bool submitted;
+    u32 completed_count;
+};
+
+/**
+ * Initializes the I/O batch to an empty state.
+ * @param batch Pointer to the io_batch structure to initialize (must not be NULL)
+ */
+void batch_init(struct io_batch *batch);
+
+/**
+ * Adds an I/O request to the batch.
+ * @param batch Pointer to the io_batch (must not be NULL)
+ * @param fd File descriptor for the I/O operation
+ * @param offset Byte offset for the I/O operation
+ * @param buffer Buffer for read/write data
+ * @param size Size of the I/O operation in bytes
+ * @return 0 on success, -1 if batch is full
+ */
+int batch_add(struct io_batch *batch, int fd, u64 offset, void *buffer, size_t size);
+
+/**
+ * Submits all requests in the batch for processing.
+ * @param batch Pointer to the io_batch (must not be NULL)
+ * @return Number of requests submitted
+ */
+int batch_submit(struct io_batch *batch);
+
+/**
+ * Waits for all submitted requests in the batch to complete.
+ * @param batch Pointer to the io_batch (must not be NULL)
+ * @return Number of completed requests
+ */
+int batch_wait(struct io_batch *batch);
+
+/**
+ * Returns the number of completed requests in the batch.
+ * @param batch Pointer to the io_batch (must not be NULL)
+ * @return Number of completed requests
+ */
+u32 batch_get_completed(struct io_batch *batch);
+```
+
+
+## Provided Code (do not redefine)
+
+The test harness pre-defines the following types, constants, and structures. Do not redefine them in your solution:
+
+```c
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define MAX_BATCH 32
+
+struct io_request {
+    int fd;
+    uint64_t offset;
+    void *buffer;
+    size_t size;
+    int completed;
+    ssize_t result;
+};
+
+struct io_batch {
+    struct io_request requests[MAX_BATCH];
+    int count;
+    int submitted;
+    int completed_count;
+};
+```
+
+## Performance Requirements
+
+Your implementation will be tested for both correctness and performance:
+- **Correctness tests (4 tests, ~67% of score)**: Adding requests, batch submission, completion waiting, multiple batches
+- **Performance tests (2 tests, ~33% of score)**:
+  - Batch add throughput: 10,000 batch fills (320,000 total adds)
+  - Full cycle throughput: 5,000 complete init->add->submit->wait cycles
+
+**Performance Scoring (Relative to Reference Implementation):**
+Performance is measured relative to a reference implementation, not against fixed time thresholds. This ensures consistent scoring across different machines.
+- Your time <= 1.5x reference time: Full credit (100%)
+- Your time <= 2.0x reference time: Good credit (75%)
+- Your time <= 3.0x reference time: Partial credit (50%)
+- Your time > 3.0x reference time: No credit (0%)
+
+Efficient implementations should use simple array indexing and avoid unnecessary copying.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

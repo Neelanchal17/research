@@ -1,0 +1,27 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T23:01:15.847229",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "fast_file_system/debugging/question_10",
+  "input_tokens": 1004,
+  "output_tokens": 2114,
+  "total_tokens": 3118,
+  "prompt_length": 3616,
+  "llm_response": {
+    "answer": "The bug is the global block calculation at line\u202f14 \u2013 it adds the group number instead of multiplying by the number of blocks per group. The correct formula should be:\n```c\nu32 global_block = local_block + bg * EXT2_BLOCKS_PER_GROUP;\n```\nThus the conversion from a local block number to a global block address is wrong.",
+    "code": "/*\n * prealloc.c \u2013 simple pre\u2011allocation pool implementation\n *\n * This implementation provides three operations:\n *   1. prealloc_reserve \u2013 add a new pre\u2011allocated range to the pool.\n *   2. prealloc_release \u2013 remove a previously reserved range.\n *   3. prealloc_get_block \u2013 allocate the next free block from a range that\n *      contains the requested start address.\n *\n * The pool grows automatically when more entries are needed. Overlapping\n * reservations are rejected, and releasing a range that still has allocated\n * blocks is considered an error.\n */\n\n#include <stdlib.h>\n#include <string.h>\n#include <errno.h>\n\n/* Types are provided by the test harness */\n/* typedef uint64_t u64; */\n/* struct prealloc { uint64_t start; uint32_t length; uint32_t used; }; */\n/* struct prealloc_pool { struct prealloc *entries; int count; int capacity; }; */\n\n/* Helper: ensure the pool has at least `need` slots available */\nstatic int pool_ensure_capacity(struct prealloc_pool *pool, int need)\n{\n    if (pool->capacity >= need)\n        return 0;\n\n    int new_cap = pool->capacity ? pool->capacity * 2 : 4;\n    while (new_cap < need)\n        new_cap *= 2;\n\n    struct prealloc *new_entries = realloc(pool->entries, new_cap * sizeof(*new_entries));\n    if (!new_entries)\n        return -1; /* ENOMEM */\n\n    pool->entries = new_entries;\n    pool->capacity = new_cap;\n    return 0;\n}\n\n/* Reserve a new pre\u2011allocation range. Overlaps are not allowed. */\nint prealloc_reserve(struct prealloc_pool *pool, uint64_t start, uint32_t length)\n{\n    if (length == 0)\n        return -EINVAL;\n\n    /* Check for overlap with existing entries */\n    for (int i = 0; i < pool->count; ++i) {\n        struct prealloc *e = &pool->entries[i];\n        uint64_t e_end = e->start + e->length;          /* one past last */\n        uint64_t new_end = start + length;\n        if (!(new_end <= e->start || start >= e_end)) {\n            /* Overlap detected */\n            return -EEXIST;\n        }\n    }\n\n    if (pool_ensure_capacity(pool, pool->count + 1) != 0)\n        return -ENOMEM;\n\n    /* Insert the new entry \u2013 keep the array unsorted (simpler) */\n    struct prealloc *new_e = &pool->entries[pool->count];\n    new_e->start = start;\n    new_e->length = length;\n    new_e->used = 0;\n    pool->count++;\n    return 0;\n}\n\n/* Release a previously reserved range that starts at `start`. The range must\n * be completely unused; otherwise the operation fails.\n */\nint prealloc_release(struct prealloc_pool *pool, uint64_t start)\n{\n    for (int i = 0; i < pool->count; ++i) {\n        struct prealloc *e = &pool->entries[i];\n        if (e->start == start) {\n            if (e->used != 0)\n                return -EBUSY; /* some blocks are still allocated */\n\n            /* Remove this entry by moving the last one into its place */\n            pool->entries[i] = pool->entries[pool->count - 1];\n            pool->count--;\n            return 0;\n        }\n    }\n    return -ENOENT;\n}\n\n/* Allocate the next free block from a range that contains `start`.\n * If such a range exists and still has free blocks, the returned block is\n * the smallest unallocated block within that range. The function also updates\n * the `used` counter.\n */\nuint64_t prealloc_get_block(struct prealloc_pool *pool, uint64_t start)\n{\n    for (int i = 0; i < pool->count; ++i) {\n        struct prealloc *e = &pool->entries[i];\n        uint64_t e_end = e->start + e->length; /* one past last */\n        if (start >= e->start && start < e_end) {\n            if (e->used >= e->length)\n                continue; /* this range is exhausted */\n            uint64_t blk = e->start + e->used;\n            e->used++;\n            return blk;\n        }\n    }\n    /* No suitable range \u2013 indicate failure with an out\u2011of\u2011range value */\n    return UINT64_MAX; /* callers can treat this as error */\n}\n"
+  },
+  "score": 0.5249999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5249999999999999,
+    "mcq_correct": false,
+    "code_compiled": true,
+    "tests_passed": 3,
+    "tests_total": 4,
+    "output": "Test 1 (reserve): PASS\nTest 2 (use): PASS\nTest 3 (release): FAIL\nTest 4 (multiple): PASS\nScore: 3/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

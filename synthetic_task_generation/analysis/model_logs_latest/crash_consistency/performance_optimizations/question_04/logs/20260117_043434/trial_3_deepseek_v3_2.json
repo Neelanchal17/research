@@ -1,0 +1,30 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T08:58:11.227255",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "crash_consistency/performance_optimizations/question_04",
+  "input_tokens": 1103,
+  "output_tokens": 6517,
+  "total_tokens": 7620,
+  "prompt_length": 4414,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define BIO_HEADER_OVERHEAD 512  /* Assumed fixed overhead per bio */\n\nstatic int write_extent_compare(const void *a, const void *b) {\n    const WriteExtent *ea = (const WriteExtent *)a;\n    const WriteExtent *eb = (const WriteExtent *)b;\n    if (ea->start_block < eb->start_block) return -1;\n    if (ea->start_block > eb->start_block) return 1;\n    return 0;\n}\n\nstatic bool are_adjacent(const WriteExtent *a, const WriteExtent *b) {\n    return a->start_block + a->block_count == b->start_block;\n}\n\nstatic WriteExtent merge_extents(const WriteExtent *a, const WriteExtent *b) {\n    WriteExtent merged;\n    merged.start_block = a->start_block;\n    merged.block_count = a->block_count + b->block_count;\n    merged.data = malloc(merged.block_count * BLOCK_SIZE);\n    if (!merged.data) {\n        merged.block_count = 0;\n        return merged;\n    }\n    memcpy(merged.data, a->data, a->block_count * BLOCK_SIZE);\n    memcpy(merged.data + a->block_count * BLOCK_SIZE, b->data, b->block_count * BLOCK_SIZE);\n    return merged;\n}\n\nvoid wc_init(WriteCoalescer *wc) {\n    memset(wc, 0, sizeof(WriteCoalescer));\n}\n\nvoid wc_add_write(WriteCoalescer *wc, uint64_t block_id, const uint8_t *data, size_t len) {\n    if (!wc || !data || len == 0 || len % BLOCK_SIZE != 0) {\n        return;\n    }\n    if (wc->pending_count >= MAX_PENDING) {\n        return;\n    }\n    WriteExtent *extent = &wc->pending[wc->pending_count];\n    extent->start_block = block_id;\n    extent->block_count = len / BLOCK_SIZE;\n    extent->data = malloc(len);\n    if (!extent->data) {\n        return;\n    }\n    memcpy(extent->data, data, len);\n    wc->pending_count++;\n    wc->total_writes++;\n}\n\nint wc_flush(WriteCoalescer *wc, WriteExtent *out_extents, int max_extents) {\n    if (!wc || !out_extents || max_extents <= 0) {\n        return 0;\n    }\n    if (wc->pending_count == 0) {\n        return 0;\n    }\n    qsort(wc->pending, wc->pending_count, sizeof(WriteExtent), write_extent_compare);\n    WriteExtent *merged = malloc(wc->pending_count * sizeof(WriteExtent));\n    if (!merged) {\n        return 0;\n    }\n    int merged_count = 0;\n    for (int i = 0; i < wc->pending_count; i++) {\n        WriteExtent current = wc->pending[i];\n        if (merged_count == 0) {\n            merged[0] = current;\n            merged_count = 1;\n        } else {\n            WriteExtent *last = &merged[merged_count - 1];\n            if (are_adjacent(last, &current)) {\n                WriteExtent new_merged = merge_extents(last, &current);\n                if (new_merged.block_count == 0) {\n                    free(merged);\n                    return 0;\n                }\n                free(last->data);\n                free(current.data);\n                *last = new_merged;\n                wc->coalesced_writes++;\n                wc->bytes_saved += BIO_HEADER_OVERHEAD;\n            } else {\n                if (merged_count >= max_extents) {\n                    break;\n                }\n                merged[merged_count] = current;\n                merged_count++;\n            }\n        }\n    }\n    int result_count = (merged_count < max_extents) ? merged_count : max_extents;\n    for (int i = 0; i < result_count; i++) {\n        out_extents[i] = merged[i];\n    }\n    if (merged_count > result_count) {\n        for (int i = result_count; i < merged_count; i++) {\n            free(merged[i].data);\n        }\n    }\n    free(merged);\n    for (int i = 0; i < wc->pending_count; i++) {\n        if (i < result_count && out_extents[i].data == wc->pending[i].data) {\n            continue;\n        }\n        free(wc->pending[i].data);\n    }\n    wc->pending_count = 0;\n    return result_count;\n}\n\nvoid wc_get_stats(WriteCoalescer *wc, int *total, int *coalesced, uint64_t *bytes_saved) {\n    if (!wc || !total || !coalesced || !bytes_saved) {\n        return;\n    }\n    *total = wc->total_writes;\n    *coalesced = wc->coalesced_writes;\n    *bytes_saved = wc->bytes_saved;\n}\n\nvoid wc_destroy(WriteCoalescer *wc) {\n    if (!wc) {\n        return;\n    }\n    for (int i = 0; i < wc->pending_count; i++) {\n        free(wc->pending[i].data);\n    }\n    wc->pending_count = 0;\n}"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0,
+    "correctness_score": 0.0,
+    "performance_score": 0.0,
+    "passed": 0,
+    "total": 0,
+    "compiled": true,
+    "student_time": Infinity,
+    "reference_time": 0.010851,
+    "time_ratio": Infinity,
+    "output": ""
+  },
+  "error": null,
+  "error_traceback": null
+}

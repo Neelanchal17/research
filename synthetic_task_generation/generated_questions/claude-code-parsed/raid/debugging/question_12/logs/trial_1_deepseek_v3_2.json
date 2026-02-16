@@ -1,0 +1,20 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-13T02:04:35.188164",
+  "model": "sglang-deepseek-v3.2",
+  "question_path": "raid/debugging/question_12",
+  "input_tokens": 1250,
+  "output_tokens": 1042,
+  "llm_response": {
+    "answer": "The write hole bug occurs due to the lack of atomicity between writing the data block and updating its parity. If a crash happens after the data write (line 35) but before the parity write (line 37), the stripe becomes inconsistent: the new data is on disk but the old parity remains, breaking the parity equation. This inconsistency means a subsequent disk failure could lead to incorrect data reconstruction during recovery.",
+    "code": "/* Write to RAID-5 with write-ahead logging for crash consistency */\ns32 raid5_write(struct raid5_array *array, s32 stripe, s32 disk,\n                u8 *new_data) {\n    /* 1. Log the write (write-ahead) */\n    struct write_log_entry log;\n    log.stripe = stripe;\n    log.disk = disk;\n    log.parity_disk = array->parity_disk;\n    memcpy(log.old_data, array->disks[disk][stripe], BLOCK_SIZE);\n    memcpy(log.old_parity, array->disks[array->parity_disk][stripe], BLOCK_SIZE);\n    memcpy(log.new_data, new_data, BLOCK_SIZE);\n    \n    /* Compute new parity */\n    u8 new_parity[BLOCK_SIZE];\n    for (s32 i = 0; i < BLOCK_SIZE; i++) {\n        new_parity[i] = log.old_parity[i] ^ log.old_data[i] ^ new_data[i];\n    }\n    memcpy(log.new_parity, new_parity, BLOCK_SIZE);\n    \n    /* Persist log entry (simulate journal write) */\n    write_to_log(&log);\n    \n    /* 2. Perform the actual writes atomically using a two-phase commit */\n    /* Phase 1: Prepare by marking stripe as dirty in bitmap */\n    mark_stripe_dirty(array, stripe);\n    \n    /* Phase 2: Commit writes together (in practice, order enforced by cache flush) */\n    memcpy(array->disks[disk][stripe], log.new_data, BLOCK_SIZE);\n    memcpy(array->disks[array->parity_disk][stripe], log.new_parity, BLOCK_SIZE);\n    \n    /* 3. Flush writes to ensure they reach disk */\n    flush_writes_to_disk(array, stripe);\n    \n    /* 4. Clear dirty flag and journal entry after successful commit */\n    clear_stripe_dirty(array, stripe);\n    clear_log_entry(&log);\n    \n    return 0;\n}\n\n/* Helper functions (simplified for illustration) */\nvoid write_to_log(struct write_log_entry *entry) {\n    /* Write log entry to persistent storage */\n    FILE *log_file = fopen(\"/var/log/raid5_journal\", \"ab\");\n    if (log_file) {\n        fwrite(entry, sizeof(*entry), 1, log_file);\n        fflush(log_file);\n        fclose(log_file);\n    }\n}\n\nvoid mark_stripe_dirty(struct raid5_array *array, s32 stripe) {\n    /* Set bitmap bit for this stripe */\n    array->dirty_bitmap[stripe / 8] |= (1 << (stripe % 8));\n}\n\nvoid flush_writes_to_disk(struct raid5_array *array, s32 stripe) {\n    /* Simulate cache flush - in kernel this would be blkdev_issue_flush() */\n    for (int i = 0; i < NUM_DISKS; i++) {\n        /* Force write cache flush for each disk in stripe */\n        disk_flush(array->disks[i]);\n    }\n}\n\nvoid clear_stripe_dirty(struct raid5_array *array, s32 stripe) {\n    /* Clear bitmap bit */\n    array->dirty_bitmap[stripe / 8] &= ~(1 << (stripe % 8));\n}\n\nvoid clear_log_entry(struct write_log_entry *entry) {\n    /* Mark log entry as committed */\n    FILE *log_file = fopen(\"/var/log/raid5_journal\", \"r+b\");\n    if (log_file) {\n        fseek(log_file, -sizeof(*entry), SEEK_CUR);\n        entry->committed = 1;\n        fwrite(entry, sizeof(*entry), 1, log_file);\n        fclose(log_file);\n    }\n}"
+  },
+  "score": 0.5,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5
+  },
+  "error": null,
+  "prompt_length": 4336,
+  "total_tokens": 2292
+}

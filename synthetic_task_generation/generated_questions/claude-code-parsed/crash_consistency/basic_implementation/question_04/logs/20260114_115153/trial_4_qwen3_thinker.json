@@ -1,0 +1,25 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-14T14:46:03.708073",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "crash_consistency/basic_implementation/question_04",
+  "input_tokens": 835,
+  "output_tokens": 1119,
+  "total_tokens": 1954,
+  "prompt_length": 3509,
+  "llm_response": {
+    "code": "/*\n * JBD2 Recovery Manager Implementation\n */\n\n#include <string.h>\n#include <stdbool.h>\n\nvoid recovery_init(RecoveryManager *rm)\n{\n    rm->record_count = 0;\n    rm->committed_count = 0;\n    rm->aborted_count = 0;\n    memset(rm->records, 0, sizeof(rm->records));\n}\n\nvoid recovery_add_record(RecoveryManager *rm, RecordType type, int txn_id, int block_id, const uint8_t *data, int data_len)\n{\n    if (rm->record_count >= MAX_LOG_RECORDS)\n        return;\n\n    LogRecord *rec = &rm->records[rm->record_count];\n    rec->type = type;\n    rec->txn_id = txn_id;\n    rec->block_id = block_id;\n    rec->data_len = (data_len > MAX_DATA_SIZE) ? MAX_DATA_SIZE : data_len;\n\n    if (data && rec->data_len > 0)\n        memcpy(rec->data, data, rec->data_len);\n\n    rm->record_count++;\n}\n\nstatic bool has_valid_commit(RecoveryManager *rm, int txn_id)\n{\n    for (int i = 0; i < rm->record_count; i++) {\n        if (rm->records[i].txn_id == txn_id &&\n            rm->records[i].type == REC_COMMIT)\n            return true;\n    }\n    return false;\n}\n\nstatic bool has_valid_abort(RecoveryManager *rm, int txn_id)\n{\n    for (int i = 0; i < rm->record_count; i++) {\n        if (rm->records[i].txn_id == txn_id &&\n            rm->records[i].type == REC_ABORT)\n            return true;\n    }\n    return false;\n}\n\nbool recovery_is_committed(RecoveryManager *rm, int txn_id)\n{\n    for (int i = 0; i < rm->committed_count; i++) {\n        if (rm->committed_txns[i] == txn_id)\n            return true;\n    }\n    return false;\n}\n\nbool recovery_is_aborted(RecoveryManager *rm, int txn_id)\n{\n    for (int i = 0; i < rm->aborted_count; i++) {\n        if (rm->aborted_txns[i] == txn_id)\n            return true;\n    }\n    return false;\n}\n\nint recovery_recover(RecoveryManager *rm, ReplayWrite *out_writes, int max_writes)\n{\n    int write_count = 0;\n\n    /* Build commit and abort sets */\n    rm->committed_count = 0;\n    rm->aborted_count = 0;\n\n    for (int i = 0; i < rm->record_count; i++) {\n        LogRecord *rec = &rm->records[i];\n        if (rec->type == REC_COMMIT &&\n            !recovery_is_committed(rm, rec->txn_id)) {\n            rm->committed_txns[rm->committed_count] = rec->txn_id;\n            rm->committed_count++;\n        } else if (rec->type == REC_ABORT &&\n                   !recovery_is_aborted(rm, rec->txn_id)) {\n            rm->aborted_txns[rm->aborted_count] = rec->txn_id;\n            rm->aborted_count++;\n        }\n    }\n\n    /* Replay only committed transactions' writes */\n    for (int i = 0; i < rm->record_count; i++) {\n        LogRecord *rec = &rm->records[i];\n        if (rec->type == REC_WRITE &&\n            recovery_is_committed(rm, rec->txn_id) &&\n            !recovery_is_aborted(rm, rec->txn_id)) {\n\n            /* Check if this is the latest write for this block by committed txn */\n            bool latest = true;\n            for (int j = i + 1; j < rm->record_count; j++) {\n                if (rm->records[j].type == REC_WRITE &&\n                    rm->records[j].block_id == rec->block_id &&\n                    recovery_is_committed(rm, rm->records[j].txn_id) &&\n                    !recovery_is_aborted(rm, rm->records[j].txn_id)) {\n                    latest = false;\n                    break;\n                }\n            }\n\n            if (latest && write_count < max_writes) {\n                ReplayWrite *rw = &out_writes[write_count];\n                rw->block_id = rec->block_id;\n                rw->data_len = rec->data_len;\n                memcpy(rw->data, rec->data, rec->data_len);\n                write_count++;\n            }\n        }\n    }\n\n    return write_count;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Committed transaction replayed... PASS\nTest 2: Committed txn in set... PASS\nTest 3: Aborted not replayed... PASS\nTest 4: Aborted in set... PASS\nTest 5: Uncommitted not replayed... PASS\n\nScore: 5/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

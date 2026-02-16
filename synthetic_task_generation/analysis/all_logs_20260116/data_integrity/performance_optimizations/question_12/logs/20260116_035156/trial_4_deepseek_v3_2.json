@@ -1,0 +1,37 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-16T04:25:11.548867",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "data_integrity/performance_optimizations/question_12",
+  "input_tokens": 1310,
+  "output_tokens": 2304,
+  "total_tokens": 3614,
+  "prompt_length": 5194,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define SCRUB_INTERVAL_SECS (7 * 24 * 60 * 60)\n\nstruct verified_extent {\n    struct rb_node node;\n    u64 start;\n    u64 len;\n    unsigned long verified_jiffies;\n};\n\nstruct integrated_scrubber {\n    struct btrfs_fs_info *fs_info;\n    struct rb_root verified_extents;\n    rwlock_t lock;\n    unsigned long scrub_interval_jiffies;\n};\n\nstatic void integrated_scrub_init(struct integrated_scrubber *is,\n                                   struct btrfs_fs_info *fs_info)\n{\n    if (!is || !fs_info) {\n        return;\n    }\n    \n    is->fs_info = fs_info;\n    is->verified_extents = RB_ROOT;\n    rwlock_init(&is->lock);\n    is->scrub_interval_jiffies = SCRUB_INTERVAL_SECS * HZ;\n}\n\nstatic void record_read_verification(struct integrated_scrubber *is,\n                                      u64 start, u64 len)\n{\n    if (!is || len == 0) {\n        return;\n    }\n    \n    struct verified_extent *ve;\n    struct rb_node **link, *parent = NULL;\n    \n    write_lock(&is->lock);\n    \n    link = &is->verified_extents.rb_node;\n    while (*link) {\n        parent = *link;\n        ve = rb_entry(parent, struct verified_extent, node);\n        \n        if (start < ve->start) {\n            link = &parent->rb_left;\n        } else if (start > ve->start) {\n            link = &parent->rb_right;\n        } else {\n            ve->verified_jiffies = jiffies;\n            if (ve->len < len) {\n                ve->len = len;\n            }\n            write_unlock(&is->lock);\n            return;\n        }\n    }\n    \n    ve = kmalloc(sizeof(*ve), GFP_ATOMIC);\n    if (!ve) {\n        write_unlock(&is->lock);\n        return;\n    }\n    \n    ve->start = start;\n    ve->len = len;\n    ve->verified_jiffies = jiffies;\n    rb_link_node(&ve->node, parent, link);\n    rb_insert_color(&ve->node, &is->verified_extents);\n    \n    write_unlock(&is->lock);\n}\n\nstatic bool needs_scrub(struct integrated_scrubber *is, u64 start)\n{\n    if (!is) {\n        return true;\n    }\n    \n    struct verified_extent *ve;\n    struct rb_node *node;\n    bool needs = true;\n    \n    read_lock(&is->lock);\n    \n    node = is->verified_extents.rb_node;\n    while (node) {\n        ve = rb_entry(node, struct verified_extent, node);\n        \n        if (start < ve->start) {\n            node = node->rb_left;\n        } else if (start > ve->start) {\n            node = node->rb_right;\n        } else {\n            needs = time_after(jiffies,\n                              ve->verified_jiffies + is->scrub_interval_jiffies);\n            break;\n        }\n    }\n    \n    read_unlock(&is->lock);\n    return needs;\n}\n\nstatic void cleanup_old_entries(struct integrated_scrubber *is)\n{\n    struct rb_node *node, *next;\n    struct verified_extent *ve;\n    unsigned long expiration_time;\n    \n    if (!is) {\n        return;\n    }\n    \n    write_lock(&is->lock);\n    \n    expiration_time = jiffies - is->scrub_interval_jiffies;\n    \n    for (node = rb_first(&is->verified_extents); node; node = next) {\n        next = rb_next(node);\n        ve = rb_entry(node, struct verified_extent, node);\n        \n        if (time_before(ve->verified_jiffies, expiration_time)) {\n            rb_erase(node, &is->verified_extents);\n            kfree(ve);\n        }\n    }\n    \n    write_unlock(&is->lock);\n}\n\nstatic void integrated_scrub_cleanup(struct integrated_scrubber *is)\n{\n    struct rb_node *node, *next;\n    struct verified_extent *ve;\n    \n    if (!is) {\n        return;\n    }\n    \n    write_lock(&is->lock);\n    \n    for (node = rb_first(&is->verified_extents); node; node = next) {\n        next = rb_next(node);\n        ve = rb_entry(node, struct verified_extent, node);\n        rb_erase(node, &is->verified_extents);\n        kfree(ve);\n    }\n    \n    write_unlock(&is->lock);\n}\n\nstatic float calculate_savings(struct integrated_scrubber *is,\n                               u64 total_extents, u64 frequently_accessed)\n{\n    if (total_extents == 0) {\n        return 0.0f;\n    }\n    \n    float hot_data_ratio = (float)frequently_accessed / total_extents;\n    float scrub_reduction = hot_data_ratio * 0.9f;\n    \n    return scrub_reduction * 100.0f;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "integration_covered": true,
+    "tracking_covered": true,
+    "savings_covered": true,
+    "integration_keywords_found": [
+      "integrat",
+      "read"
+    ],
+    "tracking_keywords_found": [
+      "time",
+      "interval",
+      "record"
+    ],
+    "savings_keywords_found": [
+      "reduction",
+      "savings"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

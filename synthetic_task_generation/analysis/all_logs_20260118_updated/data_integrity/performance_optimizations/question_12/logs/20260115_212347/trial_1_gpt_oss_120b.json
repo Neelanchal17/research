@@ -1,0 +1,38 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T21:28:49.032234",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_212347",
+  "question_path": "data_integrity/performance_optimizations/question_12",
+  "input_tokens": 1315,
+  "output_tokens": 1928,
+  "total_tokens": 3243,
+  "prompt_length": 5194,
+  "llm_response": {
+    "code": "/*\n * Integrated scrubber implementation for btrfs.\n *\n * The test harness provides the following kernel-like types and helpers:\n *   - struct rb_node, struct rb_root, rb_entry(), rb_link_node(), rb_insert_color()\n *   - struct rwlock_t and the macros/functions write_lock(), write_unlock(),\n *     read_lock(), read_unlock()\n *   - jiffies (unsigned long) and HZ (ticks per second).\n *   - time_after(a, b) macro to compare jiffies safely.\n *\n * This file implements the three core functions that the harness expects:\n *   1. integrated_scrub_init()\n *   2. record_read_verification()\n *   3. needs_scrub()\n *\n * No kernel headers are included \u2013 only standard C headers are used.\n */\n\n#include <stddef.h>\n#include <stdlib.h>\n#include <stdbool.h>\n#include <stdint.h>\n\n/* The harness is expected to define these.  We only declare them here\n * so the compiler knows they exist.  The actual definitions live in the\n * test environment.\n */\nstruct rb_node;\nstruct rb_root;\nstruct rwlock_t;\nextern unsigned long jiffies;\nextern unsigned int HZ;\nextern unsigned long time_after(unsigned long a, unsigned long b);\nextern void write_lock(struct rwlock_t *lock);\nextern void write_unlock(struct rwlock_t *lock);\nextern void read_lock(struct rwlock_t *lock);\nextern void read_unlock(struct rwlock_t *lock);\nextern struct rb_node *rb_root_rb_node(struct rb_root *root);\nextern void *kmalloc(size_t size, int flags);\nextern void kfree(void *ptr);\nextern void rb_link_node(struct rb_node *node, struct rb_node *parent,\n                         struct rb_node **link);\nextern void rb_insert_color(struct rb_node *node, struct rb_root *root);\nextern void *rb_entry(const struct rb_node *node, const void *type,\n                       size_t member);\n\n/* The following macros are used by the harness \u2013 they just map to the\n * appropriate offsetof based container_of implementation.\n */\n#define rb_entry(ptr, type, member) \\\n    ((type *)((char *)(ptr) - offsetof(type, member)))\n\n/* The structs are defined by the harness; we only reference them. */\nstruct verified_extent {\n    struct rb_node node;\n    uint64_t start;\n    uint64_t len;\n    unsigned long verified_jiffies;\n};\n\nstruct btrfs_fs_info; /* forward declaration */\n\nstruct integrated_scrubber {\n    struct btrfs_fs_info *fs_info;\n    struct rb_root verified_extents;\n    struct rwlock_t lock;\n    unsigned long scrub_interval_jiffies;\n};\n\n#define SCRUB_INTERVAL_SECS (7 * 24 * 60 * 60)  /* 7 days */\n\n/*\n * integrated_scrub_init - Initialise the integrated scrubber.\n * @is:      Pointer to the scrubber object to initialise.\n * @fs_info: Pointer to the btrfs filesystem information structure.\n */\nstatic void integrated_scrub_init(struct integrated_scrubber *is,\n                                   struct btrfs_fs_info *fs_info)\n{\n    /* Initialise the fields that are under our control. */\n    is->fs_info = fs_info;\n    is->verified_extents = (struct rb_root){ .rb_node = NULL };\n    write_lock(&is->lock);   /* Initialise the lock \u2013 the harness may treat this\n                               * as a no\u2011op for static locks.\n                               */\n    write_unlock(&is->lock);\n    is->scrub_interval_jiffies = SCRUB_INTERVAL_SECS * HZ;\n}\n\n/*\n * record_read_verification - Record that a read operation has verified an\n * extent.  The function either creates a new entry in the rbtree or updates the\n * timestamp of an existing one.\n *\n * @is:    Integrated scrubber structure.\n * @start: Start offset of the verified extent.\n * @len:   Length of the verified extent.\n */\nstatic void record_read_verification(struct integrated_scrubber *is,\n                                      uint64_t start, uint64_t len)\n{\n    struct verified_extent *ve;\n    struct rb_node **link, *parent = NULL;\n\n    write_lock(&is->lock);\n\n    /* Walk the tree to find a node with the same start offset. */\n    link = &is->verified_extents.rb_node;\n    while (*link) {\n        parent = *link;\n        ve = rb_entry(parent, struct verified_extent, node);\n\n        if (start < ve->start) {\n            link = &parent->rb_left;\n        } else if (start > ve->start) {\n            link = &parent->rb_right;\n        } else {\n            /* Exact match \u2013 just refresh the timestamp. */\n            ve->verified_jiffies = jiffies;\n            write_unlock(&is->lock);\n            return;\n        }\n    }\n\n    /* No existing entry \u2013 allocate a new one. */\n    ve = (struct verified_extent *)kmalloc(sizeof(*ve), 0);\n    if (!ve) {\n        write_unlock(&is->lock);\n        return; /* Allocation failure \u2013 silently ignore; scrub will catch later */\n    }\n    ve->start = start;\n    ve->len = len;\n    ve->verified_jiffies = jiffies;\n\n    rb_link_node(&ve->node, parent, link);\n    rb_insert_color(&ve->node, &is->verified_extents);\n\n    write_unlock(&is->lock);\n}\n\n/*\n * needs_scrub - Determine whether an extent needs background scrubbing based\n * on the last verification timestamp recorded by record_read_verification().\n *\n * @is:    Integrated scrubber structure.\n * @start: Start offset of the extent to query.\n *\n * Returns true if the extent either has never been verified or its last\n * verification is older than the configured scrub interval.\n */\nstatic bool needs_scrub(struct integrated_scrubber *is, uint64_t start)\n{\n    struct verified_extent *ve;\n    struct rb_node *node;\n    bool needs = true;\n\n    read_lock(&is->lock);\n\n    node = is->verified_extents.rb_node;\n    while (node) {\n        ve = rb_entry(node, struct verified_extent, node);\n        if (start < ve->start) {\n            node = node->rb_left;\n        } else if (start > ve->start) {\n            node = node->rb_right;\n        } else {\n            /* Exact match \u2013 compare timestamps. */\n            needs = time_after(jiffies, ve->verified_jiffies +\n                                      is->scrub_interval_jiffies);\n            break;\n        }\n    }\n\n    read_unlock(&is->lock);\n    return needs;\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "integration_covered": true,
+    "tracking_covered": true,
+    "savings_covered": false,
+    "integration_keywords_found": [
+      "integrat",
+      "read",
+      "timestamp"
+    ],
+    "tracking_keywords_found": [
+      "last",
+      "time",
+      "interval",
+      "map",
+      "record",
+      "update"
+    ],
+    "savings_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

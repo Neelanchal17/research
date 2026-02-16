@@ -1,0 +1,105 @@
+# Debugging Question 11: Directory CG Selection Ignores Free Space
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** Fast File System, Directory Placement, Cylinder Groups
+**Language:** C
+
+**Buggy Code:**
+```c
+#define NUM_CG 8
+
+struct cg_info {
+    int free_blocks;
+    int free_inodes;
+    int num_dirs;
+};
+
+int select_cg_for_new_dir(struct cg_info *cgs, int parent_cg) {
+    int best_cg = -1;
+    int min_dirs = 999999;
+
+    for (int cg = 0; cg < NUM_CG; cg++) {
+        // BUG ON LINE 15: Ignores free space check
+        if (cgs[cg].num_dirs < min_dirs) {  // Line 15
+            min_dirs = cgs[cg].num_dirs;
+            best_cg = cg;
+        }
+    }
+
+    return best_cg;
+}
+```
+
+**Expected Answer:**
+- Bug Location: Line 15
+- Bug Type: Selects CG with fewest directories but ignores whether it has free inodes/blocks
+- Could select a full CG that cannot actually hold the directory
+
+**Expected Fix:**
+```c
+// Line 15 should be:
+if (cgs[cg].free_inodes > 0 && cgs[cg].free_blocks > 0 && cgs[cg].num_dirs < min_dirs) {
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define NUM_CG 8
+
+struct cg_info {
+    int free_blocks;
+    int free_inodes;
+    int num_dirs;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct cg_info cgs[NUM_CG];
+    int passed = 0;
+
+    /* Initialize all CGs with space */
+    for (int i = 0; i < NUM_CG; i++) {
+        cgs[i].free_blocks = 100;
+        cgs[i].free_inodes = 50;
+        cgs[i].num_dirs = i * 2;  /* CG 0 has fewest dirs */
+    }
+
+    /* Test 1: Selects CG with fewest dirs when all have space */
+    int cg = select_cg_for_new_dir(cgs, 0);
+    if (cg == 0) {
+        printf("Test 1 (fewest dirs): PASS\n"); passed++;
+    } else { printf("Test 1 (fewest dirs): FAIL\n"); }
+
+    /* Test 2: Skips CG with no free inodes */
+    cgs[0].free_inodes = 0;  /* CG 0 now full */
+    cg = select_cg_for_new_dir(cgs, 0);
+    if (cg != 0 && cg >= 0) {
+        printf("Test 2 (skip no inodes): PASS\n"); passed++;
+    } else { printf("Test 2 (skip no inodes): FAIL (got %d)\n", cg); }
+
+    /* Test 3: Skips CG with no free blocks */
+    for (int i = 0; i < NUM_CG; i++) {
+        cgs[i].free_blocks = 100;
+        cgs[i].free_inodes = 50;
+        cgs[i].num_dirs = 10;
+    }
+    cgs[1].num_dirs = 1;      /* Fewest dirs */
+    cgs[1].free_blocks = 0;   /* But no space */
+    cgs[2].num_dirs = 2;      /* Second fewest with space */
+    cg = select_cg_for_new_dir(cgs, 0);
+    if (cg == 2) {
+        printf("Test 3 (skip no blocks): PASS\n"); passed++;
+    } else { printf("Test 3 (skip no blocks): FAIL (got %d)\n", cg); }
+
+    printf("Score: %d/3\n", passed);
+    return passed == 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 3 points

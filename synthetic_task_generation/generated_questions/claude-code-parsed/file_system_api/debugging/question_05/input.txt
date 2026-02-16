@@ -1,0 +1,123 @@
+# Debugging Question 5: Permission Check Implementation Issue (Linux VFS Compatible)
+
+## Background
+Linux permission checking is implemented in `fs/namei.c` through `inode_permission()` and `generic_permission()`. The kernel checks owner permissions (bits 8-6), group permissions (bits 5-3), and other permissions (bits 2-0) in that order. The `current_fsuid()` and `in_group_p()` functions determine the effective user and group. The kernel always initializes permission masks to deny-by-default. Proper handling of all permission categories is essential for secure access control.
+
+## Linux Source Files Reference
+- `fs/namei.c` - inode_permission, generic_permission
+- `include/linux/fs.h` - Permission bit definitions (S_IRUSR, S_IWUSR, etc.)
+- `fs/posix_acl.c` - POSIX ACL permission checking
+- `kernel/cred.c` - current_fsuid, current_fsgid
+
+## Context
+A permission checking function returns inconsistent results. Sometimes 'other' users are granted access they shouldn't have, while other times legitimate access is denied.
+
+
+## Buggy Code
+
+The following code contains a bug:
+
+```c
+ 1  #include <stdio.h>
+ 2
+ 3  #ifndef __KERNEL__
+ 4  typedef unsigned char       u8;
+ 5  typedef unsigned short      u16;
+ 6  typedef unsigned int        u32;
+ 7  typedef unsigned long long  u64;
+ 8  typedef signed char         s8;
+ 9  typedef signed short        s16;
+10  typedef signed int          s32;
+11  typedef signed long long    s64;
+12  typedef int                 bool;
+13  #define true  1
+14  #define false 0
+15  #endif
+16
+17  #define R_OK 4
+18  #define W_OK 2
+19  #define X_OK 1
+20
+21  struct file_perms {
+22      u32 mode;
+23      u32 uid;
+24      u32 gid;
+25  };
+26
+27  struct user {
+28      u32 uid;
+29      u32 gid;
+30  };
+31
+32  int check_access(file_perms_t *f, user_t *u, int mode) {
+33      int perms;
+34
+35      if (u->uid == f->uid) {
+36          perms = (f->mode >> 6) & 7;
+37      } else if (u->gid == f->gid) {
+38          perms = (f->mode >> 3) & 7;
+39      }
+40
+41      if ((perms & mode) == mode) {
+42          return 0;
+43      }
+44      return -1;
+45  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Incorrect bit shift operation at line 36
+B) Uninitialized variable at lines 33-39 - perms not set for 'other' users
+C) Integer truncation at line 33
+D) Logic error in owner check at line 35
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define R_OK 4
+#define W_OK 2
+#define X_OK 1
+
+typedef struct {
+    uint32_t mode;
+    uint32_t uid;
+    uint32_t gid;
+} file_perms_t;
+
+typedef struct {
+    uint32_t uid;
+    uint32_t gid;
+} user_t;
+
+/**
+ * Checks if a user has the requested access permissions to a file.
+ * @param f Pointer to file permission structure containing mode, uid, gid (must not be NULL)
+ * @param u Pointer to user credentials containing uid and gid (must not be NULL)
+ * @param mode Access mask: R_OK=4 (read), W_OK=2 (write), X_OK=1 (execute)
+ * @return 0 if access is granted, -1 if access is denied
+ */
+int check_access(file_perms_t *f, user_t *u, int mode);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

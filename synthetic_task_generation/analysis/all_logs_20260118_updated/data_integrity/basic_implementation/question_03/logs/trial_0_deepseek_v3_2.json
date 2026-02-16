@@ -1,0 +1,39 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-13T01:45:57.799221",
+  "model": "sglang-deepseek-v3.2",
+  "question_path": "data_integrity/basic_implementation/question_03",
+  "input_tokens": 1593,
+  "output_tokens": 1650,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <string.h>\n#include <errno.h>\n\n#define CS_VERSION_CRC32C   1\n#define CS_VERSION_XXHASH   2\n#define CS_VERSION_BLAKE2B  3\n\n/* Simulating crypto_shash functionality in userspace */\ntypedef struct {\n    void *tfm;\n} SHASH_DESC_ON_STACK;\n\ntypedef struct {\n    int (*digest)(SHASH_DESC_ON_STACK *desc, const void *data, size_t len, void *out);\n} crypto_shash;\n\nstruct versioned_checksum {\n    uint8_t version;\n    uint8_t reserved[3];\n    union {\n        uint32_t crc32c;\n        uint64_t xxhash;\n        uint8_t blake2b[32];\n    } value;\n} __attribute__((packed));\n\nstruct versioned_checksum_ctx {\n    uint8_t default_version;\n    crypto_shash *tfm_crc32c;\n    crypto_shash *tfm_xxhash;\n    crypto_shash *tfm_blake2b;\n    /* spinlock omitted in userspace */\n};\n\n/* Dummy crypto alloc/free */\nstatic crypto_shash *crypto_alloc_shash(const char *alg, int type, int mask) {\n    /* Assume always succeeds for this example */\n    (void)alg; (void)type; (void)mask;\n    return (crypto_shash *)1;\n}\n\nstatic void crypto_free_shash(crypto_shash *tfm) {\n    (void)tfm;\n}\n\nstatic int crypto_shash_digest(SHASH_DESC_ON_STACK *desc, const void *data, size_t len, void *out) {\n    /* Dummy implementation: just fill output with a pattern based on data length */\n    (void)desc; (void)data;\n    if (len > 0) {\n        memset(out, 0xAA, len < 32 ? len : 32); /* Simplified */\n    }\n    return 0;\n}\n\n/* Implementation of versioned_cs_init */\nstatic int versioned_cs_init(struct versioned_checksum_ctx *ctx, uint8_t default_version) {\n    if (!ctx) return -EINVAL;\n    if (default_version < CS_VERSION_CRC32C || default_version > CS_VERSION_BLAKE2B) return -EINVAL;\n    \n    ctx->default_version = default_version;\n    ctx->tfm_crc32c = crypto_alloc_shash(\"crc32c\", 0, 0);\n    ctx->tfm_xxhash = crypto_alloc_shash(\"xxhash64\", 0, 0);\n    ctx->tfm_blake2b = crypto_alloc_shash(\"blake2b-256\", 0, 0);\n    \n    if (!ctx->tfm_crc32c) {\n        return -ENOENT;\n    }\n    return 0;\n}\n\n/* Implementation of versioned_cs_compute */\nstatic int versioned_cs_compute(struct versioned_checksum_ctx *ctx,\n                                 const void *data, size_t len,\n                                 uint8_t version, struct versioned_checksum *out) {\n    if (!ctx || !data || !out) return -EINVAL;\n    if (len == 0) return -EINVAL;\n    \n    uint8_t v = version ? version : ctx->default_version;\n    out->version = v;\n    memset(out->reserved, 0, sizeof(out->reserved));\n    \n    SHASH_DESC_ON_STACK desc;\n    int ret;\n    \n    switch (v) {\n    case CS_VERSION_CRC32C:\n        desc.tfm = ctx->tfm_crc32c;\n        ret = crypto_shash_digest(&desc, data, len, (void *)&out->value.crc32c);\n        break;\n    case CS_VERSION_XXHASH:\n        if (!ctx->tfm_xxhash) return -ENOENT;\n        desc.tfm = ctx->tfm_xxhash;\n        ret = crypto_shash_digest(&desc, data, len, (void *)&out->value.xxhash);\n        break;\n    case CS_VERSION_BLAKE2B:\n        if (!ctx->tfm_blake2b) return -ENOENT;\n        desc.tfm = ctx->tfm_blake2b;\n        ret = crypto_shash_digest(&desc, data, len, out->value.blake2b);\n        break;\n    default:\n        return -EINVAL;\n    }\n    \n    return ret;\n}\n\n/* Implementation of versioned_cs_verify */\nstatic int versioned_cs_verify(struct versioned_checksum_ctx *ctx,\n                                const void *data, size_t len,\n                                const struct versioned_checksum *stored) {\n    if (!ctx || !data || !stored) return -EINVAL;\n    if (len == 0) return -EINVAL;\n    \n    struct versioned_checksum computed;\n    int ret = versioned_cs_compute(ctx, data, len, stored->version, &computed);\n    if (ret) return ret;\n    \n    /* Compare based on version */\n    switch (stored->version) {\n    case CS_VERSION_CRC32C:\n        if (computed.value.crc32c != stored->value.crc32c) return -EBADMSG;\n        break;\n    case CS_VERSION_XXHASH:\n        if (computed.value.xxhash != stored->value.xxhash) return -EBADMSG;\n        break;\n    case CS_VERSION_BLAKE2B:\n        if (memcmp(computed.value.blake2b, stored->value.blake2b, sizeof(stored->value.blake2b)) != 0)\n            return -EBADMSG;\n        break;\n    default:\n        return -EINVAL;\n    }\n    \n    return 0;\n}\n\n/* Implementation of versioned_cs_migrate */\nstatic int versioned_cs_migrate(struct versioned_checksum_ctx *ctx,\n                                 const void *data, size_t len,\n                                 const struct versioned_checksum *old_cs,\n                                 struct versioned_checksum *new_cs) {\n    if (!ctx || !data || !old_cs || !new_cs) return -EINVAL;\n    if (len == 0) return -EINVAL;\n    \n    /* Verify old checksum first */\n    int ret = versioned_cs_verify(ctx, data, len, old_cs);\n    if (ret) return -EBADMSG;\n    \n    /* Compute new checksum with default version */\n    return versioned_cs_compute(ctx, data, len, 0, new_cs);\n}"
+  },
+  "score": 0.75,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.75,
+    "version_tagging_covered": true,
+    "migration_covered": false,
+    "backward_compat_covered": false,
+    "extensibility_covered": true,
+    "version_keywords_found": [
+      "version",
+      "crc",
+      "xxhash",
+      "blake",
+      "type"
+    ],
+    "migration_keywords_found": [
+      "migrat"
+    ],
+    "backward_keywords_found": [
+      "old"
+    ],
+    "extensibility_keywords_found": [
+      "new"
+    ]
+  },
+  "error": null,
+  "prompt_length": 5532,
+  "total_tokens": 3243
+}

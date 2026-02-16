@@ -1,0 +1,85 @@
+# Debugging Question 7: File Descriptor Cleanup Issue (Linux VFS Compatible)
+
+## Background
+File descriptor management in the Linux kernel requires careful handling because file descriptors can be reused immediately after close. The kernel's `__close_fd()` in `fs/file.c` removes the fd from the table atomically. A close operation on an already closed fd can close a newly opened file belonging to another thread. The kernel uses `fput()` for reference-counted file cleanup and `fdput()` for temporary references. In userspace, setting fd to -1 after close is a defensive pattern. The kernel tracks file reference counts in `struct file`.
+
+## Linux Source Files Reference
+- `fs/file.c` - __close_fd, close_fd
+- `fs/open.c` - filp_close
+- `include/linux/file.h` - fput, fdput patterns
+- `include/linux/fdtable.h` - File descriptor table management
+
+## Context
+A function that handles errors with multiple file operations sometimes leaves stale file descriptors. Valgrind reports the process has more open fds than expected after error recovery.
+
+
+## Buggy Code
+
+The following code contains a bug:
+
+```c
+ 1  #include <stdio.h>
+ 2  #include <unistd.h>
+ 3  #include <fcntl.h>
+ 4
+ 5  int process_file(const char *path) {
+ 6      int fd = open(path, O_RDONLY);
+ 7      if (fd < 0) return -1;
+ 8
+ 9      char buf[256];
+10      ssize_t n = read(fd, buf, sizeof(buf));
+11
+12      if (n < 0) {
+13          close(fd);
+14          return -1;
+15      }
+16
+17      if (buf[0] == 'X') {
+18          close(fd);
+19          return -2;
+20      }
+21
+22      close(fd);
+23      return 0;
+24  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Double close at line 22 after already closing in lines 13 or 18
+B) File descriptor leak - missing close() on some error paths
+C) Memory leak at line 9
+D) Buffer overflow at line 10
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+/**
+ * Opens, reads, and processes a file, ensuring proper cleanup on all code paths.
+ * @param path Path to the file to process (must not be NULL)
+ * @return 0 on successful processing, -1 if open fails, -2 if content check fails
+ */
+int process_file(const char *path);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

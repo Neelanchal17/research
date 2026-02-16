@@ -1,0 +1,174 @@
+# Optimize Path Traversal with Directory Entry Caching
+
+## Background
+When accessing a file like "/home/user/documents/report.txt", NFS must resolve each path component by performing LOOKUP operations on the server. Without caching, opening the same file repeatedly requires 4 LOOKUP RPCs each time.
+
+Directory entry caching (dentry cache) stores the mapping from names to file handles, allowing subsequent accesses to skip the path traversal entirely.
+
+## Problem
+The baseline implementation performs a LOOKUP for every path component on every access. We need to implement directory entry caching that reduces server LOOKUP RPCs.
+
+## Required Implementation
+
+Implement the following functions for an optimized NFS path manager with dentry caching:
+
+```c
+/**
+ * Initialize the path manager with latency and cache timeout settings.
+ * @param mgr Pointer to the path manager structure to initialize; must not be NULL
+ * @param server_latency_ms Server latency in milliseconds
+ * @param cache_timeout_sec Timeout in seconds for positive cache entries
+ * @param negative_cache_timeout_sec Timeout in seconds for negative cache entries (not found)
+ */
+void path_manager_init(nfs_path_manager_t *mgr, double server_latency_ms,
+                       double cache_timeout_sec, double negative_cache_timeout_sec);
+
+/**
+ * Create a file or directory path on the server.
+ * @param mgr Pointer to the initialized path manager
+ * @param path Full path to create (e.g., "/home/user/file.txt")
+ * @param is_dir True if creating a directory, false for a regular file
+ */
+void create_path(nfs_path_manager_t *mgr, const char *path, bool is_dir);
+
+/**
+ * Resolve a path to its file handle using the dentry cache.
+ * @param mgr Pointer to the initialized path manager
+ * @param path Full path to resolve
+ * @param fh_out Output parameter for the file handle; must not be NULL
+ * @return 0 on success with fh_out set, -1 if path not found
+ */
+int resolve_path(nfs_path_manager_t *mgr, const char *path, int *fh_out);
+
+/**
+ * Invalidate all cached entries under a directory.
+ * @param mgr Pointer to the initialized path manager
+ * @param dir_path Directory path whose cache entries should be invalidated
+ */
+void invalidate_directory(nfs_path_manager_t *mgr, const char *dir_path);
+
+/**
+ * Get the total number of LOOKUP RPC operations performed to the server.
+ * @param mgr Pointer to the initialized path manager
+ * @return Total LOOKUP count
+ */
+int get_lookup_count(nfs_path_manager_t *mgr);
+```
+
+## Requirements
+1. `path_manager_init`: Initialize manager with given timeouts, set lookup_count to 0
+2. `create_path`: Create file/directory entries on server, auto-create parent directories
+3. `resolve_path`: Use dentry cache to avoid repeated LOOKUPs, cache both positive and negative results
+4. `invalidate_directory`: Remove all cached entries for a directory and its children
+5. `get_lookup_count`: Return total LOOKUP count for performance measurement
+
+## Key Behaviors
+- Cache positive lookup results (name -> file handle) with cache_timeout_sec
+- Cache negative results (name not found) with negative_cache_timeout_sec
+- Reduce LOOKUP calls by at least 70% for repeated path access
+- Server lookup should increment lookup_count
+
+## Scoring
+
+Total 5 points, Pass threshold 3/5 (50%)
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+#include <unistd.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define MAX_PATH_LEN 256
+#define MAX_PATHS 256
+#define MAX_CACHE_ENTRIES 512
+
+/* Server filesystem entry: stores path -> (is_dir, file_handle) mapping */
+typedef struct {
+    char path[MAX_PATH_LEN];
+    bool is_dir;
+    int file_handle;
+    bool in_use;
+} server_entry_t;
+
+/* Dentry cache entry */
+typedef struct {
+    char path[MAX_PATH_LEN];
+    int file_handle;      /* -1 for negative cache */
+    bool is_dir;
+    double expires_at;
+    bool is_negative;
+    bool in_use;
+} dentry_cache_entry_t;
+
+/* NFS path manager with dentry cache */
+typedef struct {
+    double server_latency_ms;
+    double cache_timeout_sec;
+    double negative_cache_timeout_sec;
+    int lookup_count;
+    int next_fh;
+    server_entry_t server_fs[MAX_PATHS];
+    dentry_cache_entry_t dentry_cache[MAX_CACHE_ENTRIES];
+} nfs_path_manager_t;
+
+/* Helper function to get current time as double */
+static inline double get_current_time(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+/**
+ * Provided API: Find server entry by path.
+ * @param mgr Pointer to the path manager
+ * @param path Path to look up
+ * @return Pointer to server_entry_t if found, NULL otherwise
+ */
+static server_entry_t* find_server_entry(nfs_path_manager_t *mgr, const char *path);
+
+/**
+ * Provided API: Find or create server entry.
+ * Creates a new server entry if one doesn't exist. Assigns a file handle automatically.
+ * @param mgr Pointer to the path manager
+ * @param path Path to create
+ * @param is_dir Whether this is a directory
+ * @return Pointer to server_entry_t, or NULL if no space
+ */
+static server_entry_t* get_or_create_server_entry(nfs_path_manager_t *mgr, const char *path, bool is_dir);
+
+/**
+ * Provided API: Server LOOKUP RPC - looks up path on server.
+ * This function incurs network latency and increments lookup_count.
+ * @param mgr Pointer to the path manager
+ * @param full_path Full path to look up
+ * @param is_dir_out Output parameter for is_dir flag (can be NULL)
+ * @param fh_out Output parameter for file handle (can be NULL)
+ * @return 0 on success, -1 if not found
+ */
+static int server_lookup(nfs_path_manager_t *mgr, const char *full_path,
+                                   bool *is_dir_out, int *fh_out);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

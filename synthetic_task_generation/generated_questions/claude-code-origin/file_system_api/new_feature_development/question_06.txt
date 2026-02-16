@@ -1,0 +1,191 @@
+# New Feature Development Question 6: Disk Quota Management
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Medium
+**Topics:** File System API, Quotas, Resource Management
+**Language:** C
+
+**Task:**
+Implement disk quota management for users and groups.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_QUOTAS 256
+#define QUOTA_USER  1
+#define QUOTA_GROUP 2
+
+typedef struct {
+    int type;           /* QUOTA_USER or QUOTA_GROUP */
+    int id;             /* uid or gid */
+    uint64_t block_soft;    /* Soft limit (blocks) */
+    uint64_t block_hard;    /* Hard limit (blocks) */
+    uint64_t inode_soft;    /* Soft limit (inodes) */
+    uint64_t inode_hard;    /* Hard limit (inodes) */
+    uint64_t blocks_used;   /* Current block usage */
+    uint64_t inodes_used;   /* Current inode usage */
+    time_t block_grace;     /* Time limit expires */
+    time_t inode_grace;     /* Time limit expires */
+    bool in_use;
+} quota_entry_t;
+
+typedef struct {
+    quota_entry_t quotas[MAX_QUOTAS];
+    int count;
+    time_t grace_period;    /* Default grace period (seconds) */
+} quota_system_t;
+
+/* Initialize quota system */
+void quota_init(quota_system_t *qs, time_t grace_period);
+
+/* Set quota limits. Returns 0 on success. */
+int quota_set_limits(quota_system_t *qs, int type, int id,
+                     uint64_t block_soft, uint64_t block_hard,
+                     uint64_t inode_soft, uint64_t inode_hard);
+
+/* Check if allocation allowed.
+ * Returns 0 if OK, -1 if would exceed hard limit.
+ */
+int quota_check_alloc(quota_system_t *qs, int uid, int gid,
+                      uint64_t blocks, uint64_t inodes);
+
+/* Record allocation (after successful write) */
+void quota_record_alloc(quota_system_t *qs, int uid, int gid,
+                        uint64_t blocks, uint64_t inodes);
+
+/* Record deallocation (after delete) */
+void quota_record_free(quota_system_t *qs, int uid, int gid,
+                       uint64_t blocks, uint64_t inodes);
+
+/* Check if over soft limit */
+bool quota_over_soft(quota_system_t *qs, int type, int id);
+
+/* Get current usage */
+void quota_get_usage(quota_system_t *qs, int type, int id,
+                     uint64_t *blocks, uint64_t *inodes);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <time.h>
+
+#define MAX_QUOTAS 256
+#define QUOTA_USER  1
+#define QUOTA_GROUP 2
+
+typedef struct {
+    int type;
+    int id;
+    uint64_t block_soft;
+    uint64_t block_hard;
+    uint64_t inode_soft;
+    uint64_t inode_hard;
+    uint64_t blocks_used;
+    uint64_t inodes_used;
+    time_t block_grace;
+    time_t inode_grace;
+    bool in_use;
+} quota_entry_t;
+
+typedef struct {
+    quota_entry_t quotas[MAX_QUOTAS];
+    int count;
+    time_t grace_period;
+} quota_system_t;
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    quota_system_t qs;
+    uint64_t blocks, inodes;
+
+    /* Test 1: Set quotas */
+    quota_init(&qs, 604800);  /* 1 week grace */
+    int ret = quota_set_limits(&qs, QUOTA_USER, 1000, 1000, 2000, 100, 200);
+    if (ret == 0) {
+        printf("Test 1 (set quotas): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (set quotas): FAIL\n");
+    }
+
+    /* Test 2: Allocation within limits */
+    ret = quota_check_alloc(&qs, 1000, 100, 500, 50);
+    if (ret == 0) {
+        printf("Test 2 (within limits): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (within limits): FAIL\n");
+    }
+
+    /* Test 3: Record and check usage */
+    quota_record_alloc(&qs, 1000, 100, 500, 50);
+    quota_get_usage(&qs, QUOTA_USER, 1000, &blocks, &inodes);
+    if (blocks == 500 && inodes == 50) {
+        printf("Test 3 (usage tracking): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (usage tracking): FAIL\n");
+    }
+
+    /* Test 4: Hard limit enforcement */
+    ret = quota_check_alloc(&qs, 1000, 100, 2000, 10);  /* Would exceed hard */
+    if (ret == -1) {
+        printf("Test 4 (hard limit): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (hard limit): FAIL\n");
+    }
+
+    /* Test 5: Soft limit warning */
+    quota_record_alloc(&qs, 1000, 100, 600, 60);  /* Now at 1100 blocks */
+    if (quota_over_soft(&qs, QUOTA_USER, 1000)) {
+        printf("Test 5 (soft limit): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (soft limit): FAIL\n");
+    }
+
+    /* Test 6: Free space */
+    quota_record_free(&qs, 1000, 100, 400, 40);
+    quota_get_usage(&qs, QUOTA_USER, 1000, &blocks, &inodes);
+    if (blocks == 700 && inodes == 70) {
+        printf("Test 6 (free space): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (free space): FAIL (blocks=%lu)\n", (unsigned long)blocks);
+    }
+
+    /* Test 7: Group quotas */
+    quota_set_limits(&qs, QUOTA_GROUP, 100, 5000, 10000, 500, 1000);
+    ret = quota_check_alloc(&qs, 2000, 100, 100, 10);
+    if (ret == 0) {
+        printf("Test 7 (group quota): PASS\n");
+        passed++;
+    } else {
+        printf("Test 7 (group quota): FAIL\n");
+    }
+
+    printf("Score: %d/7\n", passed);
+    return passed == 7 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 7, "passed": result.passed, "total": 7}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 7 points
+- Pass threshold: 7/7 (100%)

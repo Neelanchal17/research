@@ -1,0 +1,127 @@
+# Cache Entry Resource Management Issue
+
+## Background
+Distributed file systems use caches to improve performance. The AFS client maintains a cache of file data and attributes. When cache entries are evicted or invalidated, all associated resources must be properly released.
+
+## Problem Description
+System administrators report that the AFS client's memory usage grows continuously over time, eventually causing out-of-memory conditions. The issue is traced to the cache management code.
+
+## Context
+Memory usage grows unboundedly over time. After running for days, the client runs out of memory even though few files are open.
+
+
+## Buggy Code
+```c
+ 1  #include <stdlib.h>
+ 2  #include <string.h>
+ 3  #include <stdint.h>
+ 4  typedef struct {
+ 5      char *data;
+ 6      size_t size;
+ 7  } cache_data_t;
+ 8  typedef struct {
+ 9      char *filename;
+10      cache_data_t *chunks;
+11      int num_chunks;
+12      uint64_t version;
+13  } cache_entry_t;
+14  typedef struct {
+15      cache_entry_t **entries;
+16      int capacity;
+17      int count;
+18  } cache_t;
+19  cache_entry_t *create_cache_entry(const char *filename, int num_chunks) {
+20      cache_entry_t *entry = malloc(sizeof(cache_entry_t));
+21      entry->filename = strdup(filename);
+22      entry->num_chunks = num_chunks;
+23      entry->chunks = malloc(sizeof(cache_data_t) * num_chunks);
+24      for (int i = 0; i < num_chunks; i++) {
+25          entry->chunks[i].data = NULL;
+26          entry->chunks[i].size = 0;
+27      }
+28      entry->version = 0;
+29      return entry;
+30  }
+31  void add_chunk_data(cache_entry_t *entry, int chunk_idx,
+32                      const char *data, size_t size) {
+33      if (chunk_idx >= entry->num_chunks) return;
+34      entry->chunks[chunk_idx].data = malloc(size);
+35      memcpy(entry->chunks[chunk_idx].data, data, size);
+36      entry->chunks[chunk_idx].size = size;
+37  }
+38  void evict_cache_entry(cache_t *cache, int index) {
+39      if (index >= cache->count) return;
+40      cache_entry_t *entry = cache->entries[index];
+41      free(entry->chunks);
+42      free(entry);
+43      for (int i = index; i < cache->count - 1; i++) {
+44          cache->entries[i] = cache->entries[i + 1];
+45      }
+46      cache->count--;
+47  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Reference count leak at line 22
+B) Incomplete cleanup at lines 38-47 - filename and chunk data not freed before freeing entry
+C) Buffer pool fragmentation at line 24
+D) Page cache thrashing at line 28
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+typedef struct {
+    char *data;
+    size_t size;
+} cache_data_t;
+
+typedef struct {
+    char *filename;
+    cache_data_t *chunks;
+    int num_chunks;
+    uint64_t version;
+} cache_entry_t;
+
+typedef struct {
+    cache_entry_t **entries;
+    int capacity;
+    int count;
+} cache_t;
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

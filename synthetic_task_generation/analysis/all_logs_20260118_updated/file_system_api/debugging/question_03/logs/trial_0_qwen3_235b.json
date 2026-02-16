@@ -1,0 +1,20 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-13T16:45:54.714837",
+  "model": "sglang-qwen3-235b",
+  "question_path": "file_system_api/debugging/question_03",
+  "input_tokens": 1049,
+  "output_tokens": 1111,
+  "llm_response": {
+    "answer": "The bug is in lines 28-32 and 36-42. \n\n1. In `open_user_file()`, line 29 directly concatenates `BASE_DIR` with the unvalidated `filename` using `snprintf()`. This allows path traversal attacks (e.g., `\"../../../etc/passwd\"`), as noted in line 31.\n2. In `is_safe_path()`, line 38 only checks for the literal string `\"..\"`, which is insufficient because:\n   - It doesn't handle URL-encoded sequences (e.g., `\"%2e%2e\"`)\n   - It doesn't account for alternate representations (e.g., `\"....//\"`)\n   - It doesn't normalize paths before checking\n\nThe fix involves:\n1. Validating the path before constructing `full_path`\n2. Using a proper path normalization approach\n3. Implementing thorough traversal checks",
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <errno.h>\n\n#ifndef __KERNEL__\ntypedef unsigned char       u8;\ntypedef unsigned short      u16;\ntypedef unsigned int        u32;\ntypedef unsigned long long  u64;\ntypedef signed char         s8;\ntypedef signed short        s16;\ntypedef signed int          s32;\ntypedef signed long long    s64;\ntypedef int                 bool;\n#define true  1\n#define false 0\n#endif\n\n#define MAX_PATH 256\n#define BASE_DIR \"/var/data\"\n\n/* Open file within base directory - FIXED */\nint open_user_file(const char *filename, char *full_path, u32 path_size) {\n    char normalized_path[MAX_PATH];\n    \n    /* Validate path first */\n    if (!is_safe_path(filename)) {\n        errno = EINVAL;\n        return -1;\n    }\n\n    /* Normalize path to handle sequences like \".\" and \"..\" */\n    char *p = normalized_path;\n    const char *src = filename;\n    bool last_was_slash = false;\n\n    /* Skip leading slashes */\n    while (*src == '/') src++;\n\n    /* Process each character */\n    while (*src != '\\0' && p < normalized_path + MAX_PATH - 1) {\n        if (*src == '/') {\n            if (!last_was_slash) {\n                *p++ = '/';\n                last_was_slash = true;\n            }\n        } else if (*src == '.' && (src[1] == '/' || src[1] == '\\0')) {\n            /* Handle \".\" */\n            src++;\n            continue;\n        } else if (*src == '.' && src[1] == '.' && (src[2] == '/' || src[2] == '\\0')) {\n            /* Handle \"..\" - should have been caught by is_safe_path */\n            errno = EINVAL;\n            return -1;\n        } else {\n            *p++ = *src;\n            last_was_slash = false;\n        }\n        src++;\n    }\n\n    /* Terminate normalized path */\n    if (p > normalized_path && *(p-1) == '/') {\n        p--;\n    }\n    *p = '\\0';\n\n    /* Construct full path with BASE_DIR */\n    if (snprintf(full_path, path_size, \"%s/%s\", BASE_DIR, normalized_path) >= path_size) {\n        errno = ERANGE;\n        return -1;\n    }\n\n    return 0;\n}\n\n/* Check if path contains dangerous sequences - FIXED */\nbool is_safe_path(const char *path) {\n    /* Check for null pointer */\n    if (path == NULL) {\n        return false;\n    }\n\n    /* Check for absolute paths */\n    if (path[0] == '/') {\n        return false;\n    }\n\n    /* Check for path traversal sequences */\n    const char *p = path;\n    while (*p != '\\0') {\n        /* Check for \"..\" */\n        if (p[0] == '.' && p[1] == '.' && (p[2] == '/' || p[2] == '\\0')) {\n            return false;\n        }\n        \n        /* Check for encoded traversal */\n        if (p[0] == '%' && p[1] == '2' && (p[2] == 'e' || p[2] == 'E')) {\n            return false;\n        }\n\n        /* Check for other dangerous patterns */\n        if (strncmp(p, \"....\", 4) == 0) {\n            return false;\n        }\n\n        p++;\n    }\n\n    return true;\n}"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0
+  },
+  "error": null,
+  "prompt_length": 3327,
+  "total_tokens": 2160
+}

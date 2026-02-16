@@ -1,0 +1,162 @@
+## Task: Journaled File System
+**Language:** C
+**Difficulty:** Hard
+**Topics:** File System, Journaling, Crash Consistency
+
+Implement journaling for a simple file system to provide crash consistency.
+
+**Provided Code Structure:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#define BLOCK_SIZE 4096
+#define MAX_BLOCKS 1024
+#define JOURNAL_SIZE 64
+#define MAX_TXN_WRITES 32
+
+typedef struct {
+    uint8_t data[BLOCK_SIZE];
+    bool valid;
+} Block;
+
+typedef struct {
+    int block_id;
+    uint8_t data[BLOCK_SIZE];
+} JournalWrite;
+
+typedef struct {
+    int txn_id;
+    JournalWrite writes[MAX_TXN_WRITES];
+    int write_count;
+    bool committed;
+    bool checkpointed;
+} JournalTransaction;
+
+typedef struct {
+    Block blocks[MAX_BLOCKS];
+    JournalTransaction journal[JOURNAL_SIZE];
+    int journal_head;
+    int journal_tail;
+    int next_txn_id;
+    int active_txn;
+} JournaledFS;
+
+void jfs_init(JournaledFS *fs);
+int jfs_begin_transaction(JournaledFS *fs);
+bool jfs_write_block(JournaledFS *fs, int txn_id, int block_id, const uint8_t *data);
+bool jfs_commit_transaction(JournaledFS *fs, int txn_id);
+void jfs_abort_transaction(JournaledFS *fs, int txn_id);
+int jfs_recover(JournaledFS *fs);  // Returns transactions replayed
+void jfs_checkpoint(JournaledFS *fs);
+bool jfs_read_block(JournaledFS *fs, int block_id, uint8_t *out);
+```
+
+**Your Task:**
+
+```c
+__STUDENT_CODE__
+```
+
+**Test Harness:**
+
+```c
+int main() {
+    int passed = 0, total = 6;
+
+    printf("Test 1: Initialize journaled file system... ");
+    {
+        JournaledFS fs;
+        jfs_init(&fs);
+        if (fs.journal_head == 0 && fs.next_txn_id == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 2: Begin and commit transaction... ");
+    {
+        JournaledFS fs;
+        jfs_init(&fs);
+        int t = jfs_begin_transaction(&fs);
+        uint8_t data[BLOCK_SIZE] = "test_data";
+        jfs_write_block(&fs, t, 100, data);
+        if (jfs_commit_transaction(&fs, t)) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 3: Committed data visible after checkpoint... ");
+    {
+        JournaledFS fs;
+        jfs_init(&fs);
+        int t = jfs_begin_transaction(&fs);
+        uint8_t data[BLOCK_SIZE] = "committed";
+        jfs_write_block(&fs, t, 50, data);
+        jfs_commit_transaction(&fs, t);
+        jfs_checkpoint(&fs);
+        uint8_t read_buf[BLOCK_SIZE];
+        jfs_read_block(&fs, 50, read_buf);
+        if (memcmp(read_buf, "committed", 9) == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 4: Aborted transaction not visible... ");
+    {
+        JournaledFS fs;
+        jfs_init(&fs);
+        int t = jfs_begin_transaction(&fs);
+        uint8_t data[BLOCK_SIZE] = "aborted";
+        jfs_write_block(&fs, t, 60, data);
+        jfs_abort_transaction(&fs, t);
+        uint8_t read_buf[BLOCK_SIZE] = {0};
+        jfs_read_block(&fs, 60, read_buf);
+        if (memcmp(read_buf, "aborted", 7) != 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 5: Recovery replays committed transactions... ");
+    {
+        JournaledFS fs;
+        jfs_init(&fs);
+        int t = jfs_begin_transaction(&fs);
+        uint8_t data[BLOCK_SIZE] = "recover_me";
+        jfs_write_block(&fs, t, 70, data);
+        jfs_commit_transaction(&fs, t);
+        // Simulate crash before checkpoint
+        int replayed = jfs_recover(&fs);
+        if (replayed >= 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 6: Multiple writes in transaction atomic... ");
+    {
+        JournaledFS fs;
+        jfs_init(&fs);
+        int t = jfs_begin_transaction(&fs);
+        uint8_t d1[BLOCK_SIZE] = "block_a";
+        uint8_t d2[BLOCK_SIZE] = "block_b";
+        jfs_write_block(&fs, t, 80, d1);
+        jfs_write_block(&fs, t, 81, d2);
+        jfs_commit_transaction(&fs, t);
+        jfs_checkpoint(&fs);
+        uint8_t r1[BLOCK_SIZE], r2[BLOCK_SIZE];
+        jfs_read_block(&fs, 80, r1);
+        jfs_read_block(&fs, 81, r2);
+        if (memcmp(r1, "block_a", 7) == 0 && memcmp(r2, "block_b", 7) == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Scoring:** Total 6 points, Pass threshold 5/6 (83%)

@@ -1,0 +1,188 @@
+# Basic Implementation Question 1: Add Timeout Support to Device Driver
+
+## Background
+
+I/O device drivers must handle various real-world conditions including device timeouts, error recovery, and varying device response times. Modern drivers often implement features like configurable timeouts, retry mechanisms, and statistics collection for monitoring and debugging. The interaction between CPU and devices follows a canonical protocol using status, command, and data registers, with communication occurring through either polling or interrupt-driven I/O. Adding new features to drivers requires careful consideration of concurrency, error handling, and maintaining compatibility with existing functionality.
+
+## Linux Kernel Reference
+This task is modeled after Linux kernel I/O statistics collection. See:
+- `block/blk-stat.c` - Block layer statistics
+- `include/linux/blkdev.h` - Block device statistics structures
+- `drivers/nvme/host/core.c` - NVMe performance counters
+
+## Task
+
+Implement comprehensive I/O statistics collection for a device driver. Track
+operations, throughput, latency percentiles, and error rates.
+
+## Required Implementation
+
+```c
+#include <linux/types.h>
+#include <linux/slab.h>
+
+#define OP_READ  0
+#define OP_WRITE 1
+
+#define MAX_LATENCY_SAMPLES 10000
+
+struct io_stats {
+    /* Counters */
+    u64 read_ops;
+    u64 write_ops;
+    u64 read_bytes;
+    u64 write_bytes;
+    u64 read_errors;
+    u64 write_errors;
+
+    /* Latency tracking */
+    u32 *latencies;
+    int latency_count;
+    int max_samples;
+
+    /* Time tracking for IOPS calculation */
+    u64 start_time_us;
+    u64 last_op_time_us;
+};
+
+/**
+ * Initialize the I/O statistics collector with default values and allocate latency tracking buffer.
+ * @param s Pointer to the io_stats structure to initialize; must not be NULL
+ */
+void stats_init(struct io_stats *s);
+
+/**
+ * Free resources allocated by the statistics collector.
+ * @param s Pointer to the io_stats structure to destroy; must not be NULL
+ */
+void stats_destroy(struct io_stats *s);
+
+/**
+ * Record a single I/O operation with its metrics for statistics tracking.
+ * @param s Pointer to the io_stats structure; must not be NULL
+ * @param op_type Operation type: OP_READ (0) for read operations, OP_WRITE (1) for write operations
+ * @param bytes Number of bytes transferred in this operation; must be >= 0
+ * @param latency_us Latency of the operation in microseconds; must be >= 0
+ * @param success true if the operation completed successfully, false if it failed
+ */
+void stats_record_io(struct io_stats *s, int op_type, int bytes, int latency_us, bool success);
+
+/**
+ * Get the total number of I/O operations recorded (both reads and writes).
+ * @param s Pointer to the io_stats structure; must not be NULL
+ * @return Total count of read_ops + write_ops
+ */
+u64 stats_get_total_ops(struct io_stats *s);
+
+/**
+ * Calculate throughput in bytes per second for the specified operation type.
+ * @param s Pointer to the io_stats structure; must not be NULL
+ * @param op_type Operation type: OP_READ (0), OP_WRITE (1), or -1 for combined read+write throughput
+ * @return Throughput in bytes/second; returns value > 0 on success
+ */
+double stats_get_throughput(struct io_stats *s, int op_type);
+
+/* Latency statistics structure */
+struct latency_stats {
+    u32 min_us;
+    u32 max_us;
+    double avg_us;
+    u32 p50_us;
+    u32 p99_us;
+};
+
+/**
+ * Get latency statistics including min, max, average, and percentiles for recorded operations.
+ * @param s Pointer to the io_stats structure; must not be NULL
+ * @param op_type Operation type: OP_READ (0) or OP_WRITE (1) to filter by; currently applies to all recorded latencies
+ * @return A latency_stats struct containing min_us, max_us, avg_us, p50_us, p99_us
+ */
+struct latency_stats stats_get_latency(struct io_stats *s, int op_type);
+
+/**
+ * Calculate the error rate as the ratio of failed operations to total operations.
+ * @param s Pointer to the io_stats structure; must not be NULL
+ * @param op_type Operation type: OP_READ (0) or OP_WRITE (1) to calculate error rate for
+ * @return Error rate as a value between 0.0 (no errors) and 1.0 (all errors)
+ */
+double stats_get_error_rate(struct io_stats *s, int op_type);
+
+/**
+ * Reset all statistics counters and latency samples to their initial state.
+ * @param s Pointer to the io_stats structure to reset; must not be NULL
+ */
+void stats_reset(struct io_stats *s);
+
+```
+
+
+**Output:** Provide complete C code implementing all required functions. Do not include explanations, only output the C function implementations.
+
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define OP_READ  0
+#define OP_WRITE 1
+#define MAX_LATENCY_SAMPLES 10000
+
+struct io_stats {
+    uint64_t read_ops;
+    uint64_t write_ops;
+    uint64_t read_bytes;
+    uint64_t write_bytes;
+    uint64_t read_errors;
+    uint64_t write_errors;
+    uint32_t *latencies;
+    int latency_count;
+    int max_samples;
+    uint64_t start_time_us;
+    uint64_t last_op_time_us;
+};
+
+struct latency_stats {
+    uint32_t min_us;
+    uint32_t max_us;
+    double avg_us;
+    uint32_t p50_us;
+    uint32_t p99_us;
+};
+
+/* Function prototypes */
+void stats_destroy(struct io_stats *s);
+
+/* Returns: Error rate as a value between 0.0 (no errors) and 1.0 (all errors).
+ *          Calculated as errors / total_ops for the given op_type. */
+double stats_get_error_rate(struct io_stats *s, int op_type);
+
+/* Returns: A latency_stats struct containing min_us, max_us, avg_us, p50_us, p99_us
+ *          for the recorded latency samples. */
+struct latency_stats stats_get_latency(struct io_stats *s, int op_type);
+
+/* Returns: Throughput in bytes per second for the given op_type.
+ *          Returns value > 0 on success. When op_type=-1, returns combined throughput. */
+double stats_get_throughput(struct io_stats *s, int op_type);
+
+/* Returns: Total number of I/O operations recorded (read_ops + write_ops). */
+uint64_t stats_get_total_ops(struct io_stats *s);
+
+void stats_init(struct io_stats *s);
+void stats_record_io(struct io_stats *s, int op_type, int bytes, int latency_us, bool success);
+void stats_reset(struct io_stats *s);
+```

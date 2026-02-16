@@ -1,0 +1,181 @@
+# New Feature Development Question 7: Corruption Prediction for btrfs
+
+## Background
+Modern storage systems require comprehensive data integrity protection. The Linux kernel's btrfs filesystem tracks device statistics including read/write errors. By analyzing historical corruption patterns and SMART data, systems can predict sectors likely to fail and proactively migrate data. Btrfs device statistics are tracked in fs/btrfs/volumes.c.
+
+## Linux Source Files Reference
+- fs/btrfs/volumes.c - Device management and statistics
+- fs/btrfs/scrub.c - Scrub error tracking
+- block/blk-core.c - Block layer error handling
+
+## Feature Request
+Design a system that predicts disk sectors likely to fail based on historical corruption patterns.
+
+## Requirements
+- Learn from historical corruption events
+- Predict high-risk sectors
+- Proactively migrate data from risky sectors
+- False positive control
+
+## Expected Design
+```c
+/* Kernel-compatible corruption prediction design */
+#include <linux/rbtree.h>
+#include <linux/list.h>
+
+#define RISK_THRESHOLD_HIGH   80
+#define RISK_THRESHOLD_MEDIUM 50
+
+struct sector_event {
+    struct list_head list;
+    unsigned long timestamp_jiffies;
+    int event_type;  /* READ_ERROR, CHECKSUM_MISMATCH, etc. */
+};
+
+struct sector_stats {
+    struct rb_node node;
+    sector_t sector;
+    struct list_head events;
+    int event_count;
+    int risk_score;  /* 0-100 */
+};
+
+struct disk_stats {
+    u64 total_sectors;
+    u64 age_hours;
+    int smart_reallocated_count;
+    int smart_pending_count;
+    int recent_error_rate;  /* Errors per day */
+};
+
+struct corruption_predictor {
+    struct btrfs_device *device;
+    struct rb_root sector_tree;
+    spinlock_t lock;
+    struct disk_stats disk;
+    struct workqueue_struct *migrate_wq;
+};
+
+/*
+ * predictor_record_event - Record corruption or error event
+ * @cp: predictor context
+ * @sector: affected sector
+ * @event_type: type of event
+ */
+static void predictor_record_event(struct corruption_predictor *cp,
+                                    sector_t sector, int event_type)
+{
+    struct sector_stats *ss;
+    struct sector_event *event;
+
+    spin_lock(&cp->lock);
+
+    ss = find_or_create_sector_stats(cp, sector);
+    if (!ss)
+        goto out;
+
+    event = kmalloc(sizeof(*event), GFP_ATOMIC);
+    if (event) {
+        event->timestamp_jiffies = jiffies;
+        event->event_type = event_type;
+        list_add_tail(&event->list, &ss->events);
+        ss->event_count++;
+    }
+
+    /* Recalculate risk score */
+    ss->risk_score = calculate_risk_score(cp, ss);
+
+out:
+    spin_unlock(&cp->lock);
+}
+
+/*
+ * calculate_risk_score - Calculate failure risk for sector
+ * @cp: predictor context
+ * @ss: sector statistics
+ *
+ * Risk factors:
+ * - Previous errors at this sector (40%)
+ * - Errors in nearby sectors - spatial locality (20%)
+ * - Disk age and SMART data (20%)
+ * - Recent error rate trend (20%)
+ *
+ * Return: Risk score from 0 to 100. Higher values indicate higher failure risk.
+ *         Scores >= RISK_THRESHOLD_HIGH (80) indicate critical risk.
+ *         Scores >= RISK_THRESHOLD_MEDIUM (50) indicate elevated risk.
+ */
+static int calculate_risk_score(struct corruption_predictor *cp,
+                                 struct sector_stats *ss)
+{
+    int score = 0;
+
+    /* Factor 1: Error history (0-40 points) */
+    score += min(ss->event_count * 10, 40);
+
+    /* Factor 2: Spatial locality (0-20 points) */
+    score += count_nearby_errors(cp, ss->sector) * 4;
+
+    /* Factor 3: Disk health (0-20 points) */
+    if (cp->disk.smart_reallocated_count > 10)
+        score += 10;
+    if (cp->disk.smart_pending_count > 5)
+        score += 10;
+
+    /* Factor 4: Recent trend (0-20 points) */
+    if (cp->disk.recent_error_rate > 10)
+        score += 20;
+    else if (cp->disk.recent_error_rate > 5)
+        score += 10;
+
+    return min(score, 100);
+}
+
+/*
+ * predictor_get_high_risk - Get sectors above risk threshold
+ * @cp: predictor context
+ * @threshold: minimum risk score
+ * @sectors: output array
+ * @max_sectors: array size
+ *
+ * Return: Number of high-risk sectors found and stored in sectors array.
+ *         Returns 0 if no sectors exceed the threshold. Returns at most
+ *         max_sectors entries.
+ */
+static int predictor_get_high_risk(struct corruption_predictor *cp,
+                                    int threshold, sector_t *sectors,
+                                    int max_sectors);
+
+/*
+ * predictor_recommend_migration - Get migration recommendations
+ * @cp: predictor context
+ * @sectors: output array for recommended sectors
+ * @max_sectors: maximum number of sectors to return
+ *
+ * Return: Number of sectors recommended for proactive migration. These are
+ *         sectors with high risk scores that should have their data moved
+ *         to healthier locations. Returns 0 if no migration recommended.
+ */
+int predictor_recommend_migration(struct corruption_predictor *cp, sector_t *sectors, int max_sectors);
+```
+
+## Linux Source Files to Modify
+- fs/btrfs/volumes.c (add corruption_predictor to btrfs_device)
+- fs/btrfs/scrub.c (feed events to predictor)
+
+## Evaluation Criteria
+- Feature engineering (30%)
+- Prediction logic (30%)
+- Action recommendations (20%)
+- False positive handling (20%)
+
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

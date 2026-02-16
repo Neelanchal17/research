@@ -1,0 +1,201 @@
+# New Feature Development Question 12: Add I/O Prioritization Framework
+
+## Background
+
+I/O device drivers must handle various real-world conditions including device timeouts, error recovery, and varying device response times. Modern drivers often implement features like configurable timeouts, retry mechanisms, and statistics collection for monitoring and debugging. The interaction between CPU and devices follows a canonical protocol using status, command, and data registers, with communication occurring through either polling or interrupt-driven I/O. Adding new features to drivers requires careful consideration of concurrency, error handling, and maintaining compatibility with existing functionality.
+
+## Linux Kernel Reference
+This task is modeled after Linux kernel I/O prioritization. See:
+- `block/bfq-iosched.c` - BFQ I/O scheduler with priorities
+- `block/kyber-iosched.c` - Kyber I/O scheduler
+- `include/linux/ioprio.h` - I/O priority definitions
+
+## Task
+
+Implement an I/O prioritization framework with multiple priority classes. The
+system should support per-process priorities, priority queues, weighted fair
+queuing, and priority-based statistics.
+
+## Required Implementation
+
+```c
+#include <linux/types.h>
+#include <linux/slab.h>
+
+#define MAX_PRIORITY_LEVELS 8
+#define MAX_QUEUED_IOS 256
+#define MAX_PROCESSES 64
+
+struct io_request {
+    int request_id;
+    int pid;
+    int priority;
+    char data[64];
+    bool valid;
+};
+
+struct priority_queue {
+    struct io_request requests[MAX_QUEUED_IOS];
+    int head;
+    int tail;
+    int count;
+};
+
+struct process_priority {
+    int pid;
+    int default_priority;
+    bool active;
+};
+
+struct priority_stats {
+    int submitted;
+    int completed;
+    u64 total_latency_us;
+};
+
+struct priority_manager {
+    int num_levels;
+    struct priority_queue queues[MAX_PRIORITY_LEVELS];
+    struct process_priority processes[MAX_PROCESSES];
+    int process_count;
+    int next_request_id;
+    struct priority_stats stats[MAX_PRIORITY_LEVELS];
+    int weights[MAX_PRIORITY_LEVELS];
+    int weight_counters[MAX_PRIORITY_LEVELS];
+};
+
+/* Initialize priority manager with given number of priority levels.
+ * Priority 0 = highest, num_levels-1 = lowest.
+ */
+void priomgr_init(struct priority_manager *pm, int num_levels);
+
+/* Set default priority for a process */
+void priomgr_set_process_priority(struct priority_manager *pm, int pid, int priority);
+
+/* Submit I/O with optional explicit priority.
+ * priority: -1 means use process default
+ * Returns request ID (>= 0), or -1 on error.
+ */
+int priomgr_submit_io(struct priority_manager *pm, int pid, const char *data, int priority);
+
+/* Get next I/O to dispatch based on priority.
+ * out_request: output request structure
+ * Returns true if request found, false if all queues empty.
+ */
+bool priomgr_get_next_io(struct priority_manager *pm, struct io_request *out_request);
+
+/* Get queue depth per priority level.
+ * out_depths: output array (size = num_levels)
+ */
+void priomgr_get_queue_depths(struct priority_manager *pm, int *out_depths);
+
+/* Set weight for weighted fair queuing.
+ * weight: higher = more I/O from this priority level.
+ */
+void priomgr_set_priority_weight(struct priority_manager *pm, int priority,
+                                 int weight);
+
+/* Get I/O statistics grouped by priority.
+ * out_stats: output array (size = num_levels)
+ */
+void priomgr_get_stats_by_priority(struct priority_manager *pm, struct priority_stats *out_stats);
+
+/* Mark request as completed (for stats) */
+void priomgr_complete_io(struct priority_manager *pm, int request_id,
+                         uint64_t latency_us);
+
+```
+
+
+**Output:** Provide complete C code implementing all required functions. Do not include explanations, only output the C function implementations.
+
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, device operations work
+2. **Throughput (30%)**: Operations per second
+3. **Latency (30%)**: Average and tail latency
+
+Different I/O scheduling approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_PRIORITY_LEVELS 8
+#define MAX_QUEUED_IOS 256
+#define MAX_PROCESSES 64
+
+struct io_request {
+    int request_id;
+    int pid;
+    int priority;
+    char data[64];
+    bool valid;
+};
+
+struct priority_queue {
+    struct io_request requests[MAX_QUEUED_IOS];
+    int head;
+    int tail;
+    int count;
+};
+
+struct process_priority {
+    int pid;
+    int default_priority;
+    bool active;
+};
+
+struct priority_stats {
+    int submitted;
+    int completed;
+    uint64_t total_latency_us;
+};
+
+struct priority_manager {
+    int num_levels;
+    struct priority_queue queues[MAX_PRIORITY_LEVELS];
+    struct process_priority processes[MAX_PROCESSES];
+    int process_count;
+    int next_request_id;
+    struct priority_stats stats[MAX_PRIORITY_LEVELS];
+    int weights[MAX_PRIORITY_LEVELS];
+    int weight_counters[MAX_PRIORITY_LEVELS];
+};
+
+/* Function prototypes */
+void priomgr_init(struct priority_manager *pm, int num_levels);
+void priomgr_set_process_priority(struct priority_manager *pm, int pid, int priority);
+
+/* Returns: Request ID (>= 0) on success,
+ *          -1 on error (queue full or invalid priority). */
+int priomgr_submit_io(struct priority_manager *pm, int pid, const char *data, int priority);
+
+/* Returns: true if request was found and copied to out_request,
+ *          false if all queues are empty. */
+bool priomgr_get_next_io(struct priority_manager *pm, struct io_request *out_request);
+
+void priomgr_get_queue_depths(struct priority_manager *pm, int *out_depths);
+void priomgr_set_priority_weight(struct priority_manager *pm, int priority, int weight);
+void priomgr_get_stats_by_priority(struct priority_manager *pm, struct priority_stats *out_stats);
+void priomgr_complete_io(struct priority_manager *pm, int request_id, uint64_t latency_us);
+```

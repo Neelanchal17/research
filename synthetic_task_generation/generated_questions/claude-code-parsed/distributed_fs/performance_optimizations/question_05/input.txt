@@ -1,0 +1,167 @@
+# Reduce Callback Overhead with Bulk Callback Operations
+
+## Background
+In NFSv4, the server uses callbacks to notify clients when cached data may be stale (e.g., when another client modifies a file). With many files open, sending individual callbacks creates significant overhead.
+
+NFSv4.1 introduced CB_NOTIFY_LOCK and other bulk callback mechanisms. The key optimization is batching multiple callback notifications into single RPC calls.
+
+## Problem
+The baseline implementation sends callbacks one at a time, resulting in high RPC count. The goal is to implement bulk callback operations that batch multiple notifications to the same client into single RPC calls.
+
+## Required Implementation
+
+Implement the following functions for an optimized callback manager with bulk operations:
+
+```c
+/**
+ * Initialize the callback manager with latency, batch size, and timeout settings.
+ * @param mgr Pointer to the callback manager structure to initialize; must not be NULL
+ * @param callback_latency_ms Simulated callback latency in milliseconds
+ * @param max_batch_size Maximum notifications to batch before sending
+ * @param batch_timeout_ms Maximum time in milliseconds to wait before sending a batch
+ */
+void callback_manager_init(callback_manager_t *mgr, float callback_latency_ms,
+                           int max_batch_size, float batch_timeout_ms);
+
+/**
+ * Register a client with the callback manager.
+ * @param mgr Pointer to the initialized callback manager
+ * @param client_id Unique identifier for the client
+ * @return 0 on success, -1 on failure (e.g., max clients reached)
+ */
+int register_client(callback_manager_t *mgr, const char *client_id);
+
+/**
+ * Record that a client has cached a file path.
+ * @param mgr Pointer to the initialized callback manager
+ * @param client_id Client ID that cached the file
+ * @param path File path that was cached
+ * @return 0 on success, -1 on failure
+ */
+int client_caches_file(callback_manager_t *mgr, const char *client_id, const char *path);
+
+/**
+ * Notify all clients (except the modifier) that a file has changed.
+ * @param mgr Pointer to the initialized callback manager
+ * @param path File path that was modified
+ * @param modifier_client_id Client ID of the modifier (will not receive notification)
+ */
+void notify_file_modified(callback_manager_t *mgr, const char *path,
+                          const char *modifier_client_id);
+
+/**
+ * Notify about multiple file modifications, batching callbacks for efficiency.
+ * @param mgr Pointer to the initialized callback manager
+ * @param paths Array of file paths that were modified
+ * @param paths_count Number of paths in the array
+ * @param modifier_client_id Client ID of the modifier (will not receive notifications)
+ */
+void notify_files_modified(callback_manager_t *mgr, const char **paths, int paths_count,
+                           const char *modifier_client_id);
+
+/**
+ * Flush all pending notifications immediately.
+ * @param mgr Pointer to the initialized callback manager
+ */
+void flush_pending(callback_manager_t *mgr);
+
+/**
+ * Get callback statistics.
+ * @param mgr Pointer to the initialized callback manager
+ * @param callback_rpc_count Output parameter for the number of RPC calls made
+ * @return Total number of individual notifications sent
+ */
+int get_stats(callback_manager_t *mgr, int *callback_rpc_count);
+```
+
+## Requirements
+1. Reduce callback RPC count by at least 70% when notifying multiple files
+2. All affected clients must receive notifications
+3. Batch notifications to same client into single RPC calls
+4. Batch should flush when max_batch_size is reached
+5. Notifications should be delivered correctly (no duplicates, no misses)
+
+## Scoring
+
+Total 5 points, Pass threshold 2.5/5 (50%)
+
+- Test 1: Basic callback functionality
+- Test 2: Batching reduces RPC count (at least 70% reduction for 20 notifications)
+- Test 3: All notifications delivered
+- Test 4: Multiple clients receive notifications
+- Test 5: Performance - 70% reduction on larger batch (50 notifications)
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define MAX_CLIENTS 32
+#define MAX_CACHED_FILES 128
+#define MAX_PATH_LEN 256
+#define MAX_CLIENT_ID 64
+#define MAX_PENDING_NOTIFICATIONS 256
+
+/* Callback handler function type - receives array of paths and count */
+typedef void (*callback_handler_t)(const char **paths, int count);
+
+/* Per-client cached file tracking */
+typedef struct {
+    char path[MAX_PATH_LEN];
+    bool in_use;
+} cached_file_t;
+
+/* Per-client pending notification tracking */
+typedef struct {
+    char path[MAX_PATH_LEN];
+    bool in_use;
+} pending_notification_t;
+
+/* Client info structure */
+typedef struct {
+    char client_id[MAX_CLIENT_ID];
+    bool in_use;
+    cached_file_t cached_files[MAX_CACHED_FILES];
+    int cached_count;
+    pending_notification_t pending[MAX_PENDING_NOTIFICATIONS];
+    int pending_count;
+    callback_handler_t handler;  /* Set by test harness */
+} client_info_t;
+
+/* Callback manager structure */
+typedef struct {
+    float callback_latency_ms;
+    int max_batch_size;
+    float batch_timeout_ms;
+    int callback_rpc_count;
+    int total_notifications;
+    client_info_t clients[MAX_CLIENTS];
+    int client_count;
+} callback_manager_t;
+
+/* Test harness will set handlers after registration */
+void set_client_handler(callback_manager_t *mgr, const char *client_id, callback_handler_t handler);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

@@ -1,0 +1,140 @@
+# Flash SSD Debugging - Question 08
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** Flash SSD, Mapping Table Recovery
+**Language:** C
+
+**Context:**
+The recovery code doesn't verify that the physical page still contains valid data.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3
+  4  typedef struct {
+  5      int64_t *l2p_map;
+  6      int num_pages;
+  7  } FTL;
+  8
+  9  typedef struct {
+ 10      int type;
+ 11      uint64_t lba;
+ 12      int64_t new_ppa;
+ 13  } LogEntry;
+ 14
+ 15  #define MAPPING_UPDATE 1
+ 16
+ 17  void load_checkpoint(FTL *ftl);
+ 18  LogEntry* get_first_log_entry(FTL *ftl);
+ 19  LogEntry* get_next_log_entry(LogEntry *entry);
+ 20
+ 21  int recover_mapping_table(FTL *ftl) {
+ 22      load_checkpoint(ftl);
+ 23
+ 24      LogEntry *entry = get_first_log_entry(ftl);
+ 25      while (entry != NULL) {
+ 26          if (entry->type == MAPPING_UPDATE) {
+ 27              ftl->l2p_map[entry->lba] = entry->new_ppa;  /* LINE 27: BUG */
+ 28          }
+ 29          entry = get_next_log_entry(entry);
+ 30      }
+ 31      return 0;
+ 32  }
+```
+
+**Question 1:** What can go wrong during recovery?
+
+**Expected Answer:** The new_ppa may have been erased/reused after the log entry was written.
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdlib.h>
+
+#define MAPPING_UPDATE 1
+#define NUM_PAGES 100
+
+typedef struct {
+    int64_t *l2p_map;
+    int num_pages;
+} FTL;
+
+typedef struct {
+    int type;
+    uint64_t lba;
+    int64_t new_ppa;
+} LogEntry;
+
+static LogEntry log_entries[10];
+static int log_count = 0;
+static int64_t page_lba[NUM_PAGES];
+static bool page_valid[NUM_PAGES];
+
+void load_checkpoint(FTL *ftl) {
+    for (int i = 0; i < ftl->num_pages; i++) ftl->l2p_map[i] = -1;
+}
+
+LogEntry* get_first_log_entry(FTL *ftl) {
+    return log_count > 0 ? &log_entries[0] : NULL;
+}
+
+LogEntry* get_next_log_entry(LogEntry *entry) {
+    int idx = entry - log_entries;
+    return (idx + 1 < log_count) ? &log_entries[idx + 1] : NULL;
+}
+
+int64_t read_lba_from_oob(int64_t ppa) {
+    return page_lba[ppa];
+}
+
+bool is_page_valid(int64_t ppa) {
+    return page_valid[ppa];
+}
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+int main() {
+    FTL ftl;
+    int passed = 0;
+    ftl.num_pages = NUM_PAGES;
+    ftl.l2p_map = calloc(NUM_PAGES, sizeof(int64_t));
+
+    log_count = 1;
+    log_entries[0] = (LogEntry){MAPPING_UPDATE, 5, 10};
+    page_lba[10] = 5;
+    page_valid[10] = true;
+
+    recover_mapping_table(&ftl);
+    if (ftl.l2p_map[5] == 10) {
+        printf("Test 1 (valid recovery): PASS\n"); passed++;
+    } else {
+        printf("Test 1 (valid recovery): FAIL\n");
+    }
+
+    log_count = 1;
+    log_entries[0] = (LogEntry){MAPPING_UPDATE, 7, 20};
+    page_lba[20] = 99;
+    page_valid[20] = true;
+
+    load_checkpoint(&ftl);
+    recover_mapping_table(&ftl);
+    if (ftl.l2p_map[7] == -1) {
+        printf("Test 2 (reject wrong lba): PASS\n"); passed++;
+    } else {
+        printf("Test 2 (reject wrong lba): FAIL\n");
+    }
+
+    free(ftl.l2p_map);
+    printf("Score: %d/2\n", passed);
+    return 0;
+}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

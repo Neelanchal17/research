@@ -1,0 +1,26 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T03:44:03.834861",
+  "model": "qwen3-coder-480b",
+  "question_path": "distributed_fs/performance_optimizations/question_07",
+  "input_tokens": 962,
+  "output_tokens": 863,
+  "llm_response": {
+    "code": "import time\nfrom typing import Dict, Optional, Tuple\nimport threading\n\nclass OptimizedLookupManager:\n    def __init__(self, server_latency_ms: float = 10.0,\n                 positive_cache_timeout: float = 30.0,\n                 negative_cache_timeout: float = 5.0):\n        self.server_latency_ms = server_latency_ms\n        self.positive_cache_timeout = positive_cache_timeout\n        self.negative_cache_timeout = negative_cache_timeout\n        self.lookup_count = 0\n        self._server_files: Dict[str, int] = {}  # path -> file_handle\n        self._next_fh = 1\n        \n        # Cache storage: path -> (file_handle_or_none, expiry_time)\n        self._cache: Dict[str, Tuple[Optional[int], float]] = {}\n        self._cache_lock = threading.RLock()\n\n    def _server_lookup(self, path: str) -> Optional[int]:\n        \"\"\"Simulate server LOOKUP RPC\"\"\"\n        time.sleep(self.server_latency_ms / 1000.0)\n        self.lookup_count += 1\n        return self._server_files.get(path)\n\n    def _current_time(self) -> float:\n        \"\"\"Return current time in seconds\"\"\"\n        return time.time()\n\n    def _is_expired(self, expiry_time: float) -> bool:\n        \"\"\"Check if a cache entry has expired\"\"\"\n        return self._current_time() > expiry_time\n\n    def create_file(self, path: str) -> int:\n        \"\"\"Create a file on the server\"\"\"\n        with self._cache_lock:\n            fh = self._next_fh\n            self._next_fh += 1\n            self._server_files[path] = fh\n            # Invalidate negative cache entry when file is created\n            if path in self._cache:\n                del self._cache[path]\n            return fh\n\n    def delete_file(self, path: str):\n        \"\"\"Delete a file from the server\"\"\"\n        with self._cache_lock:\n            if path in self._server_files:\n                del self._server_files[path]\n            # Remove from cache if exists\n            if path in self._cache:\n                del self._cache[path]\n\n    def invalidate(self, path: str):\n        \"\"\"Invalidate cache entry for a path\"\"\"\n        with self._cache_lock:\n            if path in self._cache:\n                del self._cache[path]\n\n    def lookup(self, path: str) -> Optional[int]:\n        \"\"\"Lookup file - returns file handle or None if not found\"\"\"\n        current_time = self._current_time()\n        \n        # Check cache first\n        with self._cache_lock:\n            if path in self._cache:\n                cached_fh, expiry_time = self._cache[path]\n                if not self._is_expired(expiry_time):\n                    return cached_fh\n                else:\n                    # Remove expired entry\n                    del self._cache[path]\n        \n        # Not in cache or expired, contact server\n        fh = self._server_lookup(path)\n        \n        # Cache the result\n        with self._cache_lock:\n            if fh is not None:\n                # Positive result - cache with longer timeout\n                expiry = current_time + self.positive_cache_timeout\n            else:\n                # Negative result - cache with shorter timeout\n                expiry = current_time + self.negative_cache_timeout\n            self._cache[path] = (fh, expiry)\n        \n        return fh\n\n    def exists(self, path: str) -> bool:\n        \"\"\"Check if file exists\"\"\"\n        return self.lookup(path) is not None\n\n    def get_stats(self) -> Dict[str, int]:\n        return {\"lookup_count\": self.lookup_count}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "tests_passed": 5,
+    "total_tests": 5,
+    "test1_basic": "PASS",
+    "test2_negative_cache": "PASS: No new lookups for cached negative",
+    "test3_invalidate_on_create": "PASS",
+    "test4_expiration": "PASS: Negative cache expired",
+    "test5_performance": "PASS: 90.9% reduction",
+    "score": 1.0
+  },
+  "error": null,
+  "prompt_length": 3778,
+  "total_tokens": 1825
+}

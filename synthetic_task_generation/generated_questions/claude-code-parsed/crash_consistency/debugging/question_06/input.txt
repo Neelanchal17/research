@@ -1,0 +1,124 @@
+JBD2 Transaction Checksum Implementation Issue
+
+## Background
+The Linux kernel's jbd2 journaling uses checksums in transaction commit records to detect corruption during recovery. Each transaction has a begin block with metadata (txn_id, num_blocks, checksum) and an end block with verification data. During recovery, the checksum must be recomputed and verified to ensure transaction integrity. Proper validation is essential for reliable journal recovery.
+
+**Language:** C (Linux Kernel Style)
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** jbd2 Journaling, Checksums, Recovery
+
+## Linux Source Files to Reference
+- fs/jbd2/recovery.c - struct transaction validation
+- fs/jbd2/commit.c - Checksum computation
+- include/linux/jbd2.h - struct transaction structures
+
+## Context
+Concurrent rename operations occasionally result in a file appearing in both source and destination directories, or disappearing entirely.
+
+
+## Buggy Code
+
+```c
+ 1  bool is_transaction_valid(struct journal *j, int start_block) {
+ 2      struct txn_begin_block *begin = (struct txn_begin_block *)&j->blocks[start_block];
+ 3      struct txn_end_block *end = (struct txn_end_block *)&j->blocks[start_block + begin->num_blocks + 1];
+ 4
+ 5      return true;
+ 6  }
+ 7
+ 8  void write_transaction(struct journal *j, uint32_t txn_id, uint8_t data[][BLOCK_SIZE], int num_blocks) {
+ 9      struct txn_begin_block *begin = (struct txn_begin_block *)&j->blocks[j->block_count++];
+10      begin->txn_id = txn_id;
+11      begin->num_blocks = num_blocks;
+12
+13      uint32_t checksum = 0;
+14      for (int i = 0; i < num_blocks; i++) {
+15          memcpy(j->blocks[j->block_count++], data[i], BLOCK_SIZE);
+16          for (int b = 0; b < BLOCK_SIZE; b++) checksum += data[i][b];
+17      }
+18
+19      struct txn_end_block *end = (struct txn_end_block *)&j->blocks[j->block_count++];
+20      end->txn_id = txn_id;
+21      end->checksum = checksum;
+22      begin->checksum = checksum;
+23  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Path lookup failure at line 2
+B) Validation issue at line 5 - is_transaction_valid always returns true without checking checksum or txn_id
+C) Inode reference count error at line 19
+D) Directory entry size mismatch at line 10
+
+## Part 2 - FIX_IMPLEMENTATION
+
+Implement correct transaction validation with checksum and txn_id verification.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_BLOCKS 64
+#define BLOCK_SIZE 256
+
+struct txn_begin_block {
+uint32_t txn_id;
+    uint32_t num_blocks;
+    uint32_t checksum;
+};
+
+struct txn_end_block {
+uint32_t txn_id;
+    uint32_t checksum;
+};
+
+struct journal {
+uint8_t blocks[MAX_BLOCKS][BLOCK_SIZE];
+    int block_count;
+};
+
+/* Function prototypes */
+
+/**
+ * Validates a transaction by checking checksums and transaction ID consistency.
+ * @param j Pointer to the journal structure (must not be NULL)
+ * @param start_block Block index where the transaction begins
+ * @return true if the transaction at start_block is valid (checksums match, txn_ids match), false if corrupted
+ */
+bool is_transaction_valid(struct journal *j, int start_block);
+
+/**
+ * Writes a transaction to the journal with proper checksum and header/footer blocks.
+ * @param j Pointer to the journal structure (must not be NULL)
+ * @param txn_id Transaction ID for this transaction
+ * @param data Array of data blocks to write (each BLOCK_SIZE bytes)
+ * @param num_blocks Number of data blocks in the transaction
+ */
+void write_transaction(struct journal *j, int txn_id, uint8_t data[][BLOCK_SIZE], int num_blocks);
+
+/**
+ * Initializes the journal to an empty state.
+ * @param j Pointer to the journal structure to initialize (must not be NULL)
+ */
+void journal_init(struct journal *j);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.

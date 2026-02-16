@@ -1,0 +1,25 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T22:35:25.171495",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "io_devices/performance_optimizations/question_08",
+  "input_tokens": 954,
+  "output_tokens": 2085,
+  "total_tokens": 3039,
+  "prompt_length": 3780,
+  "llm_response": {
+    "code": "/*\n * Batched command submission implementation\n * Compatible with the provided test harness prototypes.\n */\n\n#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\n\n/* Forward declarations (the structs are defined in the harness) */\nstruct command;\nstruct batched_queue;\n\n/* Initialize the batched queue with a maximum batch size and maximum delay.\n * The actual batch size is limited to the compile\u2011time MAX_BATCH_SIZE.\n */\nvoid batch_init(struct batched_queue *q, int n, int n2)\n{\n    if (!q)\n        return;\n\n    q->max_batch = n > MAX_BATCH_SIZE ? MAX_BATCH_SIZE : n;\n    q->max_delay_us = n2;\n    q->batch_count = 0;\n    q->next_cmd_id = 0;\n    q->completed_count = 0;\n    q->total_commands = 0;\n    q->total_submissions = 0;\n    q->total_batch_size = 0ULL;\n    /* Clear any stale data for safety */\n    memset(q->batch, 0, sizeof(q->batch));\n    memset(q->completed, 0, sizeof(q->completed));\n}\n\n/* Helper: flush the current batch. Returns the number of commands flushed. */\nint batch_flush(struct batched_queue *q)\n{\n    int flushed = 0;\n    int i;\n\n    if (!q)\n        return 0;\n\n    flushed = q->batch_count;\n    if (flushed == 0)\n        return 0;\n\n    /* Record submission statistics */\n    q->total_submissions += 1;\n    q->total_batch_size += (uint64_t)flushed;\n\n    /* Move batched commands to the completed list */\n    for (i = 0; i < flushed; ++i) {\n        if (q->completed_count < MAX_COMMANDS) {\n            q->completed[q->completed_count++] = q->batch[i].cmd_id;\n        }\n        /* else silently drop excess completions \u2013 they would overflow the buffer */\n    }\n\n    /* Reset the batch */\n    q->batch_count = 0;\n    return flushed;\n}\n\n/* Submit a command to the queue. The command data is copied into the batch.\n * If the batch reaches its configured capacity an automatic flush occurs.\n */\nvoid batch_submit_command(struct batched_queue *q, uint8_t *data, int n2)\n{\n    int copy_len;\n\n    if (!q)\n        return;\n\n    /* Guard against overflow of the batch array */\n    if (q->batch_count >= MAX_BATCH_SIZE)\n        return; /* Should never happen because we flush on full */\n\n    /* Assign a new command identifier */\n    q->batch[q->batch_count].cmd_id = q->next_cmd_id++;\n\n    /* Copy the payload \u2013 truncate if larger than the command buffer */\n    copy_len = n2;\n    if (copy_len > (int)sizeof(q->batch[0].data))\n        copy_len = (int)sizeof(q->batch[0].data);\n    if (copy_len > 0 && data)\n        memcpy(q->batch[q->batch_count].data, data, (size_t)copy_len);\n    if (copy_len < (int)sizeof(q->batch[0].data))\n        memset(q->batch[q->batch_count].data + copy_len, 0,\n               sizeof(q->batch[0].data) - (size_t)copy_len);\n\n    q->batch_count++;\n    q->total_commands++;\n\n    /* Auto\u2011flush when we hit the configured threshold */\n    if (q->batch_count >= q->max_batch)\n        batch_flush(q);\n}\n\n/* Return the current batching efficiency measured as\n * total_commands / total_submissions (integer division). */\nint batch_get_efficiency(struct batched_queue *q)\n{\n    if (!q || q->total_submissions == 0)\n        return 0;\n    return q->total_commands / q->total_submissions;\n}\n\n/* Return the number of times a batch has been submitted to the device. */\nint batch_get_submission_count(struct batched_queue *q)\n{\n    if (!q)\n        return 0;\n    return q->total_submissions;\n}\n\n/* Poll for completed command identifiers.\n * The caller provides a buffer (completed_ids) of length n2.\n * Up to n2 identifiers are copied out and removed from the internal list.\n * The function returns the number of identifiers copied.\n */\nint batch_poll_completions(struct batched_queue *q, int *completed_ids, int n2)\n{\n    int to_copy, i;\n\n    if (!q || !completed_ids || n2 <= 0)\n        return 0;\n\n    to_copy = q->completed_count;\n    if (to_copy > n2)\n        to_copy = n2;\n\n    for (i = 0; i < to_copy; ++i) {\n        completed_ids[i] = q->completed[i];\n    }\n\n    /* Shift remaining completions to the front of the array */\n    if (to_copy < q->completed_count) {\n        memmove(q->completed,\n                q->completed + to_copy,\n                (size_t)(q->completed_count - to_copy) * sizeof(int));\n    }\n    q->completed_count -= to_copy;\n    return to_copy;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1 (batch efficiency 25.00): PASS\nTest 2 (submissions 4): PASS\nTest 3 (single command flush): PASS\nTest 4 (completions 10): PASS\nTest 5 (auto-flush, 3 submissions): PASS\nScore: 5/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

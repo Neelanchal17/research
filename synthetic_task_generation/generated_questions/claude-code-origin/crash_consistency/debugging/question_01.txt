@@ -1,0 +1,142 @@
+## Task: Journal Commit Ordering Bug
+**Language:** C
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** Crash Consistency, Journaling, Write Ordering
+
+**Buggy Code:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdbool.h>
+
+typedef struct {
+    int log_head;
+    int log_start;
+} Journal;
+
+typedef struct {
+    void *begin_block;
+    void *blocks[64];
+    int num_blocks;
+    void *end_block;
+    int *final_addrs;
+} Transaction;
+
+void write_block(int addr, void *data);
+void wait_for_completion(void);
+
+int journal_commit_transaction(Journal *j, Transaction *txn) {
+    // Line 1: Write transaction begin and data
+    write_block(j->log_head, txn->begin_block);
+    for (int i = 0; i < txn->num_blocks; i++) {  // Line 2
+        write_block(j->log_head + 1 + i, txn->blocks[i]);  // Line 3
+    }
+    write_block(j->log_head + 1 + txn->num_blocks, txn->end_block);  // Line 4: BUG HERE
+
+    // Line 5: Checkpoint to final locations
+    for (int i = 0; i < txn->num_blocks; i++) {  // Line 6
+        write_block(txn->final_addrs[i], txn->blocks[i]);  // Line 7
+    }
+    return 0;  // Line 8
+}
+```
+
+**Part 1 - LINE_IDENTIFICATION:**
+
+Identify the line number where the bug occurs and explain why.
+
+The bug is at Line 4. What is the critical issue?
+A) Memory leak in transaction handling
+B) Missing wait/barrier between journal writes and TxE write
+C) Incorrect log head calculation
+D) Missing checksum validation
+
+**Expected Answer:** B
+
+**Part 2 - FIX_IMPLEMENTATION:**
+
+Provide the corrected implementation:
+
+```c
+__STUDENT_CODE__
+```
+
+**Test Harness:**
+
+```c
+#include <stdio.h>
+#include <string.h>
+
+int write_order[100];
+int write_count = 0;
+int barrier_positions[10];
+int barrier_count = 0;
+
+void write_block(int addr, void *data) { write_order[write_count++] = addr; }
+void wait_for_completion(void) { barrier_positions[barrier_count++] = write_count; }
+
+int main() {
+    int passed = 0, total = 3;
+
+    printf("Test 1: Barrier before TxE write... ");
+    {
+        write_count = 0; barrier_count = 0;
+        Journal j = {0, 0};
+        Transaction txn = {0};
+        txn.num_blocks = 2;
+        int addrs[] = {100, 101};
+        txn.final_addrs = addrs;
+        journal_commit_transaction(&j, &txn);
+        // Check barrier exists before TxE (position 3 = after 3 writes: begin + 2 blocks)
+        bool has_barrier = false;
+        for (int i = 0; i < barrier_count; i++) {
+            if (barrier_positions[i] == 3) has_barrier = true;
+        }
+        if (has_barrier) { printf("PASS\n"); passed++; }
+        else printf("FAIL (no barrier before TxE)\n");
+    }
+
+    printf("Test 2: Barrier before checkpoint... ");
+    {
+        write_count = 0; barrier_count = 0;
+        Journal j = {0, 0};
+        Transaction txn = {0};
+        txn.num_blocks = 2;
+        int addrs[] = {100, 101};
+        txn.final_addrs = addrs;
+        journal_commit_transaction(&j, &txn);
+        // Check barrier exists before checkpoint (after 4 writes: begin + 2 blocks + TxE)
+        bool has_barrier = false;
+        for (int i = 0; i < barrier_count; i++) {
+            if (barrier_positions[i] == 4) has_barrier = true;
+        }
+        if (has_barrier || barrier_count >= 2) { printf("PASS\n"); passed++; }
+        else printf("FAIL (no barrier before checkpoint)\n");
+    }
+
+    printf("Test 3: Correct write sequence... ");
+    {
+        write_count = 0; barrier_count = 0;
+        Journal j = {0, 0};
+        Transaction txn = {0};
+        txn.num_blocks = 1;
+        int addrs[] = {100};
+        txn.final_addrs = addrs;
+        journal_commit_transaction(&j, &txn);
+        if (write_count >= 4) { printf("PASS\n"); passed++; }
+        else printf("FAIL (expected at least 4 writes)\n");
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Answer Derivation:**
+The code writes the transaction end block (TxE) immediately after the data blocks without waiting for the data writes to complete. The disk may reorder these writes, causing TxE to be written before all data blocks are on disk. After a crash, the transaction appears complete but has corrupted data.
+
+The fix requires adding a barrier/flush between data writes and the TxE write, and another barrier before checkpointing.
+
+**Scoring:** Total 3 points, Pass threshold 2/3 (67%)

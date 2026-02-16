@@ -1,0 +1,116 @@
+# New Feature Development Question 1: Adaptive Block Group Sizing (ext4 flex_bg)
+
+## Background
+The ext4 filesystem introduced the flex_bg (flexible block groups) feature that groups multiple traditional block groups together into a single logical unit called a flex_bg group. This allows metadata (bitmaps, inode tables) to be aggregated, reducing seek overhead and improving metadata locality. This is similar to the concept of adaptive block group sizing.
+
+## Linux Source Files to Reference
+- `fs/ext4/super.c` - ext4_fill_super(), flex_bg initialization
+- `fs/ext4/balloc.c` - ext4_mb_new_blocks(), flex_bg aware allocation
+- `fs/ext4/ialloc.c` - Inode allocation with flex_bg
+- `include/linux/ext4.h` - EXT4_FEATURE_INCOMPAT_FLEX_BG
+
+## Problem Statement
+
+Design and implement an adaptive block group sizing mechanism for ext2/ext4 that dynamically adjusts allocation behavior based on disk capacity and workload patterns.
+
+## Requirements
+
+1. Support for flexible block group sizing (flex_bg concept)
+2. At least 3 size classes: small (8MiB), medium (32MiB), large (128MiB)
+3. Online adaptation based on allocation patterns
+4. Maintain locality benefits of original ext2 design
+5. Backward compatibility with standard ext2/ext4 metadata structures
+
+## Expected Design
+
+Provide a design and implementation in C using kernel types:
+
+```c
+#include <linux/types.h>
+
+#define EXT4_FLEX_SIZE_SMALL   8     /* 8 block groups */
+#define EXT4_FLEX_SIZE_MEDIUM  16    /* 16 block groups */
+#define EXT4_FLEX_SIZE_LARGE   32    /* 32 block groups */
+
+/* Based on ext4_sb_info flex_bg fields */
+struct ext4_flex_group {
+    atomic64_t free_clusters;
+    atomic_t free_inodes;
+    atomic_t used_dirs;
+};
+
+struct ext4_adaptive_bg {
+    struct ext4_flex_group *flex_groups;
+    u32 s_flex_groups_count;
+    u32 s_log_groups_per_flex;  /* log2 of groups per flex_bg */
+    u32 s_blocks_per_group;
+};
+
+/*
+ * Key functions to implement:
+ * - ext4_flex_bg_init(): Initialize flex_bg structures
+ * - ext4_calculate_optimal_flex_size(): Determine optimal flex_bg size
+ * - ext4_alloc_in_flex_group(): Allocate within a flex_bg
+ * - ext4_adapt_flex_size(): Online adaptation based on patterns
+ */
+
+/**
+ * Initialize the flex_bg structures for the adaptive block group manager.
+ * @param abg Pointer to the adaptive block group structure. Must not be NULL.
+ * @param total_groups Total number of block groups in the filesystem.
+ */
+void ext4_flex_bg_init(struct ext4_adaptive_bg *abg, u32 total_groups);
+
+/**
+ * Calculate the optimal flex_bg size based on device capacity.
+ * @param device_sectors Total number of sectors on the device.
+ * @return Optimal flex_bg size constant (EXT4_FLEX_SIZE_SMALL/MEDIUM/LARGE).
+ */
+u32 ext4_calculate_optimal_flex_size(u64 device_sectors);
+
+/**
+ * Allocate clusters within a specified flex_bg group.
+ * @param abg Pointer to the adaptive block group structure. Must not be NULL.
+ * @param flex_group Flex group number to allocate from.
+ * @param count Number of clusters to allocate.
+ * @return Number of clusters allocated on success (>=0), -1 on failure.
+ */
+int ext4_alloc_in_flex_group(struct ext4_adaptive_bg *abg, u32 flex_group, u32 count);
+
+/**
+ * Adapt the flex_bg size based on observed allocation patterns.
+ * @param abg Pointer to the adaptive block group structure. Must not be NULL.
+ * @param new_log_size New log2 value for groups per flex_bg.
+ */
+void ext4_adapt_flex_size(struct ext4_adaptive_bg *abg, u32 new_log_size);
+```
+
+## Submission Format
+
+Provide your design and implementation in C using kernel types and conventions. Your response should demonstrate understanding of:
+- The Linux ext4 flex_bg architecture
+- Block group sizing tradeoffs
+- Integration with existing filesystem structures
+
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, layout is valid
+2. **Locality (30%)**: Data grouping, cylinder utilization
+3. **Performance (30%)**: Sequential and random access times
+
+Different allocation strategies may achieve different locality scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

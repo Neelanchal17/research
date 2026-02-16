@@ -1,0 +1,188 @@
+# Basic Implementation Question 6: Integrity Scrub Scheduler
+
+## Background
+Modern storage systems require comprehensive data integrity protection. The Linux kernel's btrfs filesystem supports snapshots through its copy-on-write design. By tracking checksums across versions/snapshots, systems can identify when corruption occurred and potentially recover from the last known good version.
+
+## Linux Source Files Reference
+- fs/btrfs/send.c - Snapshot comparison
+- fs/btrfs/file-item.c - Checksum operations
+- fs/btrfs/ctree.h - Transaction and generation tracking
+
+## Feature Request
+Design an integrity system that maintains checksums for multiple versions of data to enable corruption point-in-time identification.
+
+## Requirements
+- Track integrity of historical versions
+- Identify when corruption occurred
+- Enable rollback to last known good version
+- Efficient storage of version metadata
+
+## Expected Design
+```c
+/* Kernel-compatible multi-version integrity design */
+#include <linux/rbtree.h>
+#include <linux/list.h>
+
+#define MAX_CHECKSUM_VERSIONS 10
+
+struct checksum_version {
+    struct list_head list;
+    u64 generation;            /* btrfs transaction generation */
+    unsigned long timestamp_jiffies;
+    u32 checksum;
+    u8 data_hash[32];          /* SHA-256 for dedup detection */
+};
+
+struct versioned_block {
+    struct rb_node node;
+    u64 block_id;
+    struct list_head versions;  /* List of checksum_version */
+    int version_count;
+    spinlock_t lock;
+};
+
+struct multi_version_integrity {
+    struct btrfs_fs_info *fs_info;
+    struct rb_root blocks;
+    rwlock_t tree_lock;
+    int max_versions;
+    struct kmem_cache *version_cache;
+};
+
+/*
+ * mvi_record_version - Record new version with integrity info
+ * @mvi: multi-version integrity context
+ * @block_id: block identifier
+ * @data: block data
+ * @len: data length
+ * @generation: btrfs transaction generation
+ *
+ * Return: 0 on success. -1 if versioned_block or checksum_version
+ *         allocation fails.
+ */
+static int mvi_record_version(struct multi_version_integrity *mvi,
+                               u64 block_id, const void *data, size_t len,
+                               u64 generation)
+{
+    struct versioned_block *vb;
+    struct checksum_version *cv;
+
+    write_lock(&mvi->tree_lock);
+    vb = find_or_create_versioned_block(mvi, block_id);
+    write_unlock(&mvi->tree_lock);
+
+    if (!vb)
+        return -1;
+
+    cv = kmem_cache_alloc(mvi->version_cache, GFP_KERNEL);
+    if (!cv)
+        return -1;
+
+    cv->generation = generation;
+    cv->timestamp_jiffies = jiffies;
+    cv->checksum = crc32(0, data, len);
+    compute_sha256(data, len, cv->data_hash);
+
+    spin_lock(&vb->lock);
+    list_add_tail(&cv->list, &vb->versions);
+    vb->version_count++;
+
+    /* Trim old versions */
+    while (vb->version_count > mvi->max_versions) {
+        struct checksum_version *old;
+        old = list_first_entry(&vb->versions, struct checksum_version, list);
+        list_del(&old->list);
+        kmem_cache_free(mvi->version_cache, old);
+        vb->version_count--;
+    }
+    spin_unlock(&vb->lock);
+
+    return 0;
+}
+
+/*
+ * mvi_find_corruption_point - Find when block became corrupted
+ * @mvi: multi-version integrity context
+ * @block_id: block identifier
+ * @current_data: current block data
+ * @len: data length
+ * @result: output corruption info
+ */
+struct corruption_timeline {
+    u64 corrupted_since_gen;
+    unsigned long corrupted_since_jiffies;
+    u64 last_good_gen;
+    bool recoverable;
+};
+
+/*
+ * Return: 0 on success (corruption timeline populated). -1 if block_id
+ *         has no version history recorded. Result struct indicates whether
+ *         data is recoverable and identifies corruption timepoint.
+ */
+static int mvi_find_corruption_point(struct multi_version_integrity *mvi,
+                                      u64 block_id,
+                                      const void *current_data, size_t len,
+                                      struct corruption_timeline *result)
+{
+    struct versioned_block *vb;
+    struct checksum_version *cv;
+    u32 current_cs;
+
+    memset(result, 0, sizeof(*result));
+
+    read_lock(&mvi->tree_lock);
+    vb = find_versioned_block(mvi, block_id);
+    read_unlock(&mvi->tree_lock);
+
+    if (!vb) {
+        result->recoverable = false;
+        return -1;
+    }
+
+    current_cs = crc32(0, current_data, len);
+
+    spin_lock(&vb->lock);
+    list_for_each_entry_reverse(cv, &vb->versions, list) {
+        if (cv->checksum == current_cs) {
+            /* Current matches this historical version */
+            result->corrupted_since_gen = cv->generation;
+            result->corrupted_since_jiffies = cv->timestamp_jiffies;
+            result->recoverable = false;  /* Data is as recorded */
+            spin_unlock(&vb->lock);
+            return 0;
+        }
+    }
+
+    /* Current doesn't match any version - recently corrupted */
+    cv = list_last_entry(&vb->versions, struct checksum_version, list);
+    result->corrupted_since_gen = cv->generation;
+    result->corrupted_since_jiffies = cv->timestamp_jiffies;
+    result->last_good_gen = cv->generation;
+    result->recoverable = true;
+
+    spin_unlock(&vb->lock);
+    return 0;
+}
+```
+
+## Linux Source Files to Modify
+- fs/btrfs/file-item.c (add multi_version_integrity tracking)
+
+## Evaluation Criteria
+- Version tracking design (30%)
+- Corruption timeline identification (30%)
+- Storage efficiency (20%)
+- Recovery capability (20%)
+
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

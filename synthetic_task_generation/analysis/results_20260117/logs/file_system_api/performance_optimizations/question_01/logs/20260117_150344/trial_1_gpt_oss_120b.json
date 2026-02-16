@@ -1,0 +1,38 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-17T15:26:29.938525",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "file_system_api/performance_optimizations/question_01",
+  "input_tokens": 1248,
+  "output_tokens": 1325,
+  "total_tokens": 2573,
+  "prompt_length": 5020,
+  "llm_response": {
+    "code": "/*\n * Buffered writer implementation \u2013 user\u2011space analogue of the kernel write\u2011back\n * buffering.  The implementation follows the specification supplied by the\n * test harness.  All functions are pure C and use only standard library calls.\n */\n\n#include <unistd.h>      // for write()\n#include <string.h>      // for memcpy()\n#include <errno.h>\n#include <time.h>        // for clock_gettime()\n#include <stdint.h>      // for u32 definition (already provided by harness)\n\n/* Forward declarations from the harness */\nstruct buffered_writer;\nvoid bw_init(struct buffered_writer *bw, int fd);\nvoid bw_write(struct buffered_writer *bw, const char *data, size_t size);\nvoid bw_flush(struct buffered_writer *bw);\nvoid bw_check_timeout(struct buffered_writer *bw);\nu32 bw_get_write_count(struct buffered_writer *bw);\n\n/* Helper: obtain current monotonic time */\nstatic inline void get_current_time(struct timespec *ts)\n{\n    /* CLOCK_MONOTONIC is ideal for measuring intervals */\n    clock_gettime(CLOCK_MONOTONIC, ts);\n}\n\n/* Helper: compute elapsed milliseconds between two timespec structs */\nstatic inline long elapsed_ms(const struct timespec *start,\n                              const struct timespec *now)\n{\n    long sec  = now->tv_sec  - start->tv_sec;\n    long nsec = now->tv_nsec - start->tv_nsec;\n    return sec * 1000L + nsec / 1000000L;\n}\n\nvoid bw_init(struct buffered_writer *bw, int fd)\n{\n    if (!bw)\n        return;                 // defensive \u2013 harness guarantees non\u2011NULL\n    bw->fd = fd;\n    bw->buf_pos = 0;\n    bw->write_count = 0;\n    get_current_time(&bw->last_flush);\n}\n\nvoid bw_flush(struct buffered_writer *bw)\n{\n    if (!bw || bw->buf_pos == 0)\n        return;\n\n    size_t remaining = bw->buf_pos;\n    const char *p = bw->buffer;\n    while (remaining > 0) {\n        ssize_t written = write(bw->fd, p, remaining);\n        if (written < 0) {\n            if (errno == EINTR)\n                continue;   // retry interrupted system call\n            /* On error we cannot recover cleanly; break to avoid infinite loop */\n            break;\n        }\n        remaining -= (size_t)written;\n        p += written;\n    }\n    bw->buf_pos = 0;\n    bw->write_count++;\n    get_current_time(&bw->last_flush);\n}\n\nvoid bw_write(struct buffered_writer *bw, const char *data, size_t size)\n{\n    if (!bw || !data || size == 0)\n        return;\n\n    size_t offset = 0;\n    while (offset < size) {\n        size_t space = BUFFER_SIZE - bw->buf_pos;\n        if (space == 0) {\n            /* Buffer full \u2013 flush it */\n            bw_flush(bw);\n            space = BUFFER_SIZE; // after flush buf_pos == 0\n        }\n        size_t to_copy = size - offset;\n        if (to_copy > space)\n            to_copy = space;\n        memcpy(bw->buffer + bw->buf_pos, data + offset, to_copy);\n        bw->buf_pos += to_copy;\n        offset += to_copy;\n        if (bw->buf_pos == BUFFER_SIZE)\n            bw_flush(bw);   // keep buffer empty for the next iteration\n    }\n}\n\nvoid bw_check_timeout(struct buffered_writer *bw)\n{\n    if (!bw || bw->buf_pos == 0)\n        return;\n    struct timespec now;\n    get_current_time(&now);\n    if (elapsed_ms(&bw->last_flush, &now) >= FLUSH_TIMEOUT_MS)\n        bw_flush(bw);\n}\n\nu32 bw_get_write_count(struct buffered_writer *bw)\n{\n    return bw ? (u32)bw->write_count : 0U;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "tests_passed": 5,
+    "tests_total": 5,
+    "passed_tests": [
+      "syscall reduction",
+      "all data written",
+      "write count",
+      "small writes buffered",
+      "flush works"
+    ],
+    "failed_tests": [],
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "student_time": 0.014853,
+    "reference_time": 0.011699,
+    "performance_ratio": 1.269595691939482,
+    "output": "Test 1 (syscall reduction): PASS (writes=313, expected<=322)\nTest 2 (all data written): PASS\nTest 3 (write count): PASS\nTest 4 (small writes buffered): PASS\nTest 5 (flush works): PASS\nScore: 5/5\nPERF_TIME: 0.014853\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

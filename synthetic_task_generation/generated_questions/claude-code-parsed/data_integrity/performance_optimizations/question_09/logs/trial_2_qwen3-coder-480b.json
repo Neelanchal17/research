@@ -1,0 +1,33 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T01:25:49.720367",
+  "model": "qwen3-coder-480b",
+  "question_path": "data_integrity/performance_optimizations/question_09",
+  "input_tokens": 1028,
+  "output_tokens": 1063,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Assuming these are defined in the test harness */\ntypedef struct page {\n    void *address;\n} page_t;\n\ntypedef struct bio {\n    void *bi_private;\n    void (*bi_end_io)(struct bio *);\n} bio_t;\n\ntypedef struct dm_integrity_c {\n    /* Device mapper integrity context */\n} dm_integrity_c_t;\n\n/* Mock implementation of crc32 for demonstration */\nuint32_t crc32(uint32_t crc, const void *buf, size_t len) {\n    /* Simplified CRC32 implementation */\n    crc ^= 0xFFFFFFFF;\n    const uint8_t *p = (const uint8_t*)buf;\n    while (len--) {\n        crc ^= *p++;\n        for (int i = 0; i < 8; i++)\n            crc = (crc >> 1) ^ (0xEDB88320 & (-(crc & 1)));\n    }\n    return crc ^ 0xFFFFFFFF;\n}\n\n#define PAGE_SIZE 4096\n#define GFP_NOIO 0\n\nvoid* kmalloc(size_t size, int flags) {\n    return malloc(size);\n}\n\nvoid kfree(void* ptr) {\n    free(ptr);\n}\n\nvoid* kmap_atomic(page_t* page) {\n    return page->address;\n}\n\nvoid kunmap_atomic(void* addr) {\n    /* Nothing to do in this mock */\n}\n\n/* Spinlock mock implementation */\ntypedef int spinlock_t;\n\nvoid spin_lock_init(spinlock_t* lock) {\n    *lock = 0;\n}\n\nvoid spin_lock_irqsave(spinlock_t* lock, unsigned long* flags) {\n    *flags = 0; /* Mock implementation */\n    /* In real kernel, this would disable interrupts and acquire lock */\n}\n\nvoid spin_unlock_irqrestore(spinlock_t* lock, unsigned long flags) {\n    /* Mock implementation */\n}\n\nstruct lazy_verified_block {\n    page_t *page;\n    uint32_t stored_checksum;\n    bool verified;\n    bool valid;\n    spinlock_t lock;\n};\n\nstruct lazy_read_ctx {\n    dm_integrity_c_t *ic;\n    bio_t *bio;\n    struct lazy_verified_block *block;\n    void (*original_bi_end_io)(bio_t *);\n    void *original_bi_private;\n};\n\n/*\n * lazy_block_alloc - Allocate lazy verification wrapper\n * @page: page containing data\n * @checksum: stored checksum value\n *\n * Data is not verified until explicitly requested\n */\nstruct lazy_verified_block *lazy_block_alloc(page_t *page,\n                                             uint32_t checksum)\n{\n    struct lazy_verified_block *block;\n\n    block = (struct lazy_verified_block *)kmalloc(sizeof(*block), GFP_NOIO);\n    if (!block)\n        return NULL;\n\n    block->page = page;\n    block->stored_checksum = checksum;\n    block->verified = false;\n    block->valid = false;\n    spin_lock_init(&block->lock);\n\n    return block;\n}\n\n/*\n * lazy_block_verify - Verify checksum on demand\n * @block: lazy block to verify\n *\n * Thread-safe verification - only computed once\n */\nbool lazy_block_verify(struct lazy_verified_block *block)\n{\n    unsigned long flags;\n    bool result;\n\n    spin_lock_irqsave(&block->lock, &flags);\n    if (!block->verified) {\n        void *data = kmap_atomic(block->page);\n        uint32_t computed = crc32(0, data, PAGE_SIZE);\n        kunmap_atomic(data);\n\n        block->valid = (computed == block->stored_checksum);\n        block->verified = true;\n    }\n    result = block->valid;\n    spin_unlock_irqrestore(&block->lock, flags);\n\n    return result;\n}\n\n/*\n * lazy_block_get_data - Get data with optional verification\n * @block: lazy block\n * @force_verify: if true, verify before returning\n *\n * Returns page or NULL if verification fails\n */\npage_t *lazy_block_get_data(struct lazy_verified_block *block,\n                            bool force_verify)\n{\n    if (force_verify && !block->verified) {\n        if (!lazy_block_verify(block))\n            return NULL;  /* Corruption detected */\n    }\n    return block->page;\n}"
+  },
+  "score": 0.55,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.55,
+    "lazy_pattern_covered": true,
+    "security_covered": false,
+    "performance_covered": false,
+    "lazy_keywords_found": [
+      "lazy",
+      "on demand",
+      "verify",
+      "_verified",
+      "get_data"
+    ],
+    "security_keywords_found": [
+      "before"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "prompt_length": 4197,
+  "total_tokens": 2091
+}

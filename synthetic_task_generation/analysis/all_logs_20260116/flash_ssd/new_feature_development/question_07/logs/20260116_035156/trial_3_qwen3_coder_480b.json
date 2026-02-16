@@ -1,0 +1,25 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-16T05:12:51.171593",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260116_035156",
+  "question_path": "flash_ssd/new_feature_development/question_07",
+  "input_tokens": 872,
+  "output_tokens": 1269,
+  "total_tokens": 2141,
+  "prompt_length": 3559,
+  "llm_response": {
+    "code": "#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\nvoid qos_init(QoSEnforcer *qos, int max_bw, int max_iops) {\n    qos->classes = NULL;\n    qos->num_classes = 0;\n    qos->max_bw = max_bw;\n    qos->max_iops = max_iops;\n    qos->lba_class_map = NULL;\n    qos->lba_range_size = 0;\n}\n\nint qos_create_class(QoSEnforcer *qos, int class_id, int bw_limit, int iops_limit) {\n    if (bw_limit < 0 || iops_limit < 0) {\n        return -EINVAL;\n    }\n    \n    QoSClass *new_classes = realloc(qos->classes, (qos->num_classes + 1) * sizeof(QoSClass));\n    if (!new_classes) {\n        return -ENOMEM;\n    }\n    \n    qos->classes = new_classes;\n    QoSClass *new_class = &qos->classes[qos->num_classes];\n    \n    new_class->class_id = class_id;\n    new_class->bw_limit = bw_limit;\n    new_class->iops_limit = iops_limit;\n    new_class->priority = 0;\n    new_class->bw_used = 0;\n    new_class->iops_used = 0;\n    new_class->throttled_ios = 0;\n    \n    qos->num_classes++;\n    \n    return 0;\n}\n\nvoid qos_assign_range(QoSEnforcer *qos, int start_lba, int end_lba, int cls) {\n    if (start_lba < 0 || end_lba < start_lba) {\n        return;\n    }\n    \n    int required_size = end_lba + 1;\n    if (qos->lba_range_size < required_size) {\n        int *new_map = realloc(qos->lba_class_map, required_size * sizeof(int));\n        if (!new_map) {\n            return;\n        }\n        \n        for (int i = qos->lba_range_size; i < required_size; i++) {\n            new_map[i] = -1;\n        }\n        \n        qos->lba_class_map = new_map;\n        qos->lba_range_size = required_size;\n    }\n    \n    for (int i = start_lba; i <= end_lba; i++) {\n        qos->lba_class_map[i] = cls;\n    }\n}\n\nint qos_is_within_limits(QoSEnforcer *qos, int lba) {\n    if (lba < 0 || lba >= qos->lba_range_size) {\n        return -EINVAL;\n    }\n    \n    int class_id = qos->lba_class_map[lba];\n    if (class_id == -1) {\n        return 1;\n    }\n    \n    for (int i = 0; i < qos->num_classes; i++) {\n        if (qos->classes[i].class_id == class_id) {\n            QoSClass *cls = &qos->classes[i];\n            if (cls->bw_used >= cls->bw_limit || cls->iops_used >= cls->iops_limit) {\n                return 0;\n            }\n            return 1;\n        }\n    }\n    \n    return 1;\n}\n\nint qos_submit_io(QoSEnforcer *qos, int lba, int size, bool is_read, int *delay) {\n    if (!qos || lba < 0 || size <= 0 || !delay) {\n        return -EINVAL;\n    }\n    \n    *delay = 0;\n    \n    if (lba >= qos->lba_range_size) {\n        return -EINVAL;\n    }\n    \n    int class_id = qos->lba_class_map[lba];\n    if (class_id == -1) {\n        return 0;\n    }\n    \n    QoSClass *target_class = NULL;\n    for (int i = 0; i < qos->num_classes; i++) {\n        if (qos->classes[i].class_id == class_id) {\n            target_class = &qos->classes[i];\n            break;\n        }\n    }\n    \n    if (!target_class) {\n        return 0;\n    }\n    \n    if (target_class->bw_used + size > target_class->bw_limit || \n        target_class->iops_used + 1 > target_class->iops_limit) {\n        target_class->throttled_ios++;\n        *delay = 10;\n        return -EBUSY;\n    }\n    \n    target_class->bw_used += size;\n    target_class->iops_used += 1;\n    \n    return 0;\n}\n\nvoid qos_destroy(QoSEnforcer *qos) {\n    if (qos->classes) {\n        free(qos->classes);\n        qos->classes = NULL;\n    }\n    \n    if (qos->lba_class_map) {\n        free(qos->lba_class_map);\n        qos->lba_class_map = NULL;\n    }\n    \n    qos->num_classes = 0;\n    qos->lba_range_size = 0;\n}\n"
+  },
+  "score": 0.4444444444444444,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.4444444444444444,
+    "passed": 4,
+    "total": 9,
+    "compiled": true,
+    "output": "Test 1 (IOPS limiting): PASS\nTest 2 (stats tracking): FAIL\nTest 3 (within limits): PASS\nTest 4 (exact limit boundary): FAIL (accepted=0)\nTest 5 (invalid operations): FAIL\nTest 6 (multiple classes): PASS\nTest 7 (5000 I/O high load): FAIL (a=0, b=0, c=0)\nTest 8 (BW vs IOPS limits): PASS\nTest 9 (QoS class isolation): FAIL (b_accepted=0, a_throttled=0)\nScore: 4/9\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

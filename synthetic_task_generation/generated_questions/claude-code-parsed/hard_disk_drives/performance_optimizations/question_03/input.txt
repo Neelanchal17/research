@@ -1,0 +1,144 @@
+Write Coalescing for HDDs
+
+## Background
+Write coalescing combines multiple small write requests to adjacent disk locations into larger, more efficient operations. Since disk seek overhead dominates small write latency, combining writes to nearby sectors significantly improves throughput. The write buffer holds pending writes and merges them before flushing to disk in an optimized order.
+
+In the Linux kernel, write coalescing is implemented in the block layer's plug/unplug mechanism (`block/blk-core.c`). The `blk_mq_make_request()` function batches requests before submission, and `blk_attempt_plug_merge()` tries to merge new requests with existing ones.
+
+**Language:** C (Linux Kernel Module Style)
+**Difficulty:** Medium
+**Topics:** Hard Disk Drive, Write Optimization
+
+**Linux Source Files to Reference:**
+- `block/blk-core.c` - Block layer request merging
+- `block/blk-merge.c` - Request merge logic
+- `include/linux/blk_types.h` - Block request structures
+
+
+**Output:** Provide complete C code implementing all required functions. Do not include explanations, only output the C function implementations.
+
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+
+
+## Your Task
+
+Implement a write coalescing buffer in C that buffers write requests, coalesces adjacent writes, and flushes them in an optimized order.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_BUFFER_SIZE 1024
+#define BLOCK_SIZE 512
+
+struct write_entry {
+    int track;
+    int sector;
+    uint8_t data[BLOCK_SIZE];
+    int valid;
+};
+
+struct write_coalescer {
+    struct write_entry buffer[MAX_BUFFER_SIZE];
+    int num_entries;
+    int max_buffer_size;
+    double max_wait_ms;
+    int writes_received;
+    int writes_coalesced;
+};
+
+struct coalesce_stats {
+    int writes_received;
+    int writes_coalesced;
+    double coalesce_ratio;
+};
+
+struct flush_result {
+    int track;
+    int sector;
+    uint8_t data[BLOCK_SIZE];
+};
+
+/* Function prototypes */
+
+/**
+ * Initializes the write coalescer with buffer and timing parameters.
+ * @param wc Pointer to the coalescer structure to initialize
+ * @param max_buffer_size Maximum number of writes to buffer before flush
+ * @param max_wait_ms Maximum time to hold writes before flushing (ms)
+ */
+void coalescer_init(struct write_coalescer *wc, int max_buffer_size, double max_wait_ms);
+
+/**
+ * Buffers a write request for coalescing.
+ * @param wc Pointer to the coalescer structure
+ * @param track Track number for the write
+ * @param sector Sector number for the write
+ * @param data Pointer to data to write
+ * @return 0 on success, -1 if buffer is full
+ */
+int coalescer_write(struct write_coalescer *wc, int track, int sector, uint8_t *data);
+
+/**
+ * Flushes buffered writes in SCAN order (sorted by track, then sector).
+ * @param wc Pointer to the coalescer structure
+ * @param results Output array to store flushed writes
+ * @param max_results Maximum number of results to return
+ * @return Number of entries flushed to results array
+ */
+int coalescer_flush(struct write_coalescer *wc, struct flush_result *results, int max_results);
+
+/**
+ * Retrieves coalescing statistics.
+ * @param wc Pointer to the coalescer structure
+ * @param stats Output struct to store writes received, coalesced, and ratio
+ */
+void coalescer_get_stats(struct write_coalescer *wc, struct coalesce_stats *stats);
+```
+
+## Implementation Requirements
+
+1. Track writes by (track, sector) location
+2. Consider writes to same track as "coalesced" for statistics
+3. On flush, sort writes by track number (SCAN order) to minimize seeks
+4. Within same track, sort by sector number
+5. Clear buffer after flush
+
+## Example Usage
+
+```c
+struct write_coalescer wc;
+struct flush_result results[100];
+struct coalesce_stats stats;
+
+coalescer_init(&wc, 100, 10.0);
+
+/* Add writes to various locations */
+uint8_t data[BLOCK_SIZE];
+memset(data, 'A', BLOCK_SIZE);
+coalescer_write(&wc, 100, 0, data);
+memset(data, 'B', BLOCK_SIZE);
+coalescer_write(&wc, 100, 1, data);
+memset(data, 'C', BLOCK_SIZE);
+coalescer_write(&wc, 200, 0, data);
+
+/* Flush returns writes in SCAN order */
+int count = coalescer_flush(&wc, results, 100);
+/* Results: track 100 writes first (sorted by sector), then track 200 writes */
+
+coalescer_get_stats(&wc, &stats);
+printf("Coalesce ratio: %.2f\n", stats.coalesce_ratio);
+```

@@ -1,0 +1,110 @@
+# Reserved Block Allocation Issue
+
+## Background
+Ext4 file system layouts reserve certain blocks for metadata structures like the superblock, group descriptors, bitmaps, and inode table. The allocation function must not allocate these reserved blocks for file data. The `first_data_block` field in the superblock indicates where user data can begin.
+
+**Linux Source Files Reference:**
+- `fs/ext4/mballoc.c` - `ext4_mb_new_blocks()`, block allocation
+- `fs/ext4/balloc.c` - `ext4_init_block_bitmap()`, reserved block handling
+- `fs/ext4/ext4.h` - `s_first_data_block` in superblock
+
+## Context
+File data is overwriting filesystem metadata. The superblock gets corrupted shortly after mounting the filesystem.
+
+
+## Buggy Code
+
+```c
+ 1  #include <linux/types.h>
+ 2  #include <linux/string.h>
+ 3  #define TOTAL_BLOCKS 256
+ 4  #define RESERVED_BLOCKS 4
+ 5  struct block_bitmap {
+ 6      u8 bits[TOTAL_BLOCKS / 8];
+ 7      u32 free_count;
+ 8  };
+ 9  void ext4_init_block_bitmap(struct block_bitmap *bm) {
+10      memset(bm->bits, 0, sizeof(bm->bits));
+11      bm->free_count = TOTAL_BLOCKS;
+12  }
+13  s32 ext4_mb_new_blocks(struct block_bitmap *bm) {
+14      u32 i;
+15      for (i = 0; i < TOTAL_BLOCKS; i++) {
+16          u32 byte = i / 8;
+17          u32 bit = i % 8;
+18          if (!(bm->bits[byte] & (1 << bit))) {
+19              bm->bits[byte] |= (1 << bit);
+20              bm->free_count--;
+21              return i;
+22          }
+23      }
+24      return -1;
+25  }
+26  void ext4_free_blocks(struct block_bitmap *bm, u32 block) {
+27      if (block < RESERVED_BLOCKS || block >= TOTAL_BLOCKS) return;
+28      u32 byte = block / 8;
+29      u32 bit = block % 8;
+30      if (bm->bits[byte] & (1 << bit)) {
+31          bm->bits[byte] &= ~(1 << bit);
+32          bm->free_count++;
+33      }
+34  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Bitmap size calculation wrong at line 6
+B) Reserved blocks not marked at lines 9-12 - init doesn't mark reserved blocks as allocated
+C) Free count initialization wrong at line 11
+D) Block range check missing at line 15
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define TOTAL_BLOCKS 64
+#define RESERVED_BLOCKS 4
+
+struct block_bitmap {
+    uint8_t bits[TOTAL_BLOCKS / 8];
+    int free_count;
+};
+
+/* Function prototypes */
+
+/**
+ * Initialize the block bitmap, marking reserved blocks as allocated.
+ * @param bm Pointer to the block_bitmap structure to initialize
+ */
+void bitmap_init(struct block_bitmap *bm);
+
+/**
+ * Allocate a free block from the bitmap.
+ * @param bm Pointer to the block_bitmap structure
+ * @return Block number on success, -1 if no free blocks available
+ */
+int bitmap_alloc(struct block_bitmap *bm);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

@@ -1,0 +1,23 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-16T11:02:45.875288",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "data_integrity/new_feature_development/question_02",
+  "input_tokens": 1299,
+  "output_tokens": 2059,
+  "total_tokens": 3358,
+  "prompt_length": 5007,
+  "llm_response": {
+    "code": "/* Kernel-compatible self-healing storage design */\n#include <linux/list.h>\n#include <linux/workqueue.h>\n#include <linux/spinlock.h>\n#include <linux/atomic.h>\n#include <linux/printk.h>\n#include <linux/crc32.h>\n\n#define HEAL_LOG_SIZE 1024\n\nenum heal_result {\n    HEAL_SUCCESS,\n    HEAL_NO_REPLICA,\n    HEAL_ALL_CORRUPTED,\n    HEAL_WRITE_FAILED,\n};\n\nstruct heal_log_entry {\n    struct list_head list;\n    u64 block_id;\n    unsigned long timestamp_jiffies;\n    enum heal_result result;\n    int source_replica;  /* Which replica provided good data */\n};\n\nstruct self_healing_ctx {\n    struct btrfs_fs_info *fs_info;\n    struct block_device *primary;\n    struct block_device **replicas;\n    int num_replicas;\n\n    /* Repair logging */\n    struct list_head heal_log;\n    spinlock_t log_lock;\n    atomic_t heal_count;\n    atomic_t fail_count;\n\n    /* Async repair workqueue */\n    struct workqueue_struct *heal_wq;\n};\n\n/*\n * healing_read - Read with automatic corruption repair\n * @ctx: self-healing context\n * @block_id: block to read\n * @buffer: output buffer\n * @len: buffer length\n *\n * Returns 0 on success (possibly after repair), -EIO if unrecoverable\n */\nstatic int healing_read(struct self_healing_ctx *ctx,\n                         u64 block_id, void *buffer, size_t len)\n{\n    u32 stored_cs, computed_cs;\n    int i, ret;\n\n    /* Try primary first */\n    ret = read_block_with_checksum(ctx->primary, block_id, buffer, len,\n                                    &stored_cs);\n    if (ret == 0) {\n        computed_cs = crc32(0, buffer, len);\n        if (computed_cs == stored_cs)\n            return 0;  /* Primary is good */\n    }\n\n    /* Primary corrupted - try replicas */\n    pr_warn(\"btrfs: block %llu corrupted on primary, attempting heal\\n\",\n            block_id);\n\n    for (i = 0; i < ctx->num_replicas; i++) {\n        ret = read_block_with_checksum(ctx->replicas[i], block_id,\n                                        buffer, len, &stored_cs);\n        if (ret != 0)\n            continue;\n\n        computed_cs = crc32(0, buffer, len);\n        if (computed_cs == stored_cs) {\n            /* Found good copy - repair primary */\n            ret = repair_primary(ctx, block_id, buffer, len);\n            log_heal_event(ctx, block_id,\n                           ret == 0 ? HEAL_SUCCESS : HEAL_WRITE_FAILED, i);\n            return ret == 0 ? 0 : -EIO;\n        }\n    }\n\n    /* All copies corrupted */\n    log_heal_event(ctx, block_id, HEAL_ALL_CORRUPTED, -1);\n    atomic_inc(&ctx->fail_count);\n    pr_err(\"btrfs: block %llu unrecoverable - all copies corrupted\\n\",\n           block_id);\n\n    return -EIO;\n}\n\nstatic void log_heal_event(struct self_healing_ctx *ctx,\n                            u64 block_id, enum heal_result result,\n                            int source_replica)\n{\n    struct heal_log_entry *entry;\n\n    entry = kmalloc(sizeof(*entry), GFP_ATOMIC);\n    if (!entry)\n        return;\n\n    entry->block_id = block_id;\n    entry->timestamp_jiffies = jiffies;\n    entry->result = result;\n    entry->source_replica = source_replica;\n\n    spin_lock(&ctx->log_lock);\n    list_add_tail(&entry->list, &ctx->heal_log);\n    spin_unlock(&ctx->log_lock);\n\n    if (result == HEAL_SUCCESS)\n        atomic_inc(&ctx->heal_count);\n}\n"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0,
+    "compiled": false,
+    "error": "/tmp/tmp2mbdqdp5/solution.c:134:10: fatal error: linux/list.h: No such file or directory\n  134 | #include <linux/list.h>\n      |          ^~~~~~~~~~~~~~\ncompilation terminated.\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

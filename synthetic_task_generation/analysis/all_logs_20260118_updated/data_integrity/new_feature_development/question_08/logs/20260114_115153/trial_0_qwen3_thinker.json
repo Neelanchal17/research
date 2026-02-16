@@ -1,0 +1,42 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-14T12:04:12.825643",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "data_integrity/new_feature_development/question_08",
+  "input_tokens": 1350,
+  "output_tokens": 924,
+  "total_tokens": 2274,
+  "prompt_length": 5525,
+  "llm_response": {
+    "code": "/* Kernel-compatible cryptographic integrity design */\n#include <crypto/hash.h>\n#include <crypto/skcipher.h>\n#include <linux/key.h>\n\n#define HMAC_KEY_SIZE 32\n#define HMAC_TAG_SIZE 32\n\nstruct crypto_integrity_ctx {\n    struct crypto_shash *hmac_tfm;\n    u8 master_key[HMAC_KEY_SIZE];\n    struct key *keyring_key;\n    spinlock_t lock;\n    atomic64_t blocks_verified;\n    atomic64_t tamper_attempts;\n};\n\nstatic int crypto_integrity_init(struct crypto_integrity_ctx *ctx,\n                                  const char *key_description)\n{\n    struct key *key;\n    int ret;\n\n    spin_lock_init(&ctx->lock);\n    atomic64_set(&ctx->blocks_verified, 0);\n    atomic64_set(&ctx->tamper_attempts, 0);\n\n    ctx->hmac_tfm = crypto_alloc_shash(\"hmac(sha256)\", 0, 0);\n    if (IS_ERR(ctx->hmac_tfm))\n        return PTR_ERR(ctx->hmac_tfm);\n\n    key = request_key(&key_type_logon, key_description, NULL);\n    if (IS_ERR(key)) {\n        crypto_free_shash(ctx->hmac_tfm);\n        return PTR_ERR(key);\n    }\n\n    ret = key_validate(key);\n    if (ret) {\n        key_put(key);\n        crypto_free_shash(ctx->hmac_tfm);\n        return ret;\n    }\n\n    down_read(&key->sem);\n    if (key->payload.data[0] && key->datalen >= HMAC_KEY_SIZE) {\n        memcpy(ctx->master_key, key->payload.data[0], HMAC_KEY_SIZE);\n    } else {\n        up_read(&key->sem);\n        key_put(key);\n        crypto_free_shash(ctx->hmac_tfm);\n        return -EINVAL;\n    }\n    up_read(&key->sem);\n\n    ctx->keyring_key = key;\n\n    ret = crypto_shash_setkey(ctx->hmac_tfm, ctx->master_key, HMAC_KEY_SIZE);\n    if (ret) {\n        key_put(key);\n        crypto_free_shash(ctx->hmac_tfm);\n        return ret;\n    }\n\n    return 0;\n}\n\nstatic int crypto_integrity_compute_hmac(struct crypto_integrity_ctx *ctx,\n                                          sector_t sector,\n                                          const void *data, size_t len,\n                                          u8 *tag)\n{\n    SHASH_DESC_ON_STACK(desc, ctx->hmac_tfm);\n    __le64 sector_le = cpu_to_le64(sector);\n    int ret;\n\n    desc->tfm = ctx->hmac_tfm;\n\n    ret = crypto_shash_init(desc);\n    if (ret)\n        return ret;\n\n    ret = crypto_shash_update(desc, (u8 *)&sector_le, sizeof(sector_le));\n    if (ret)\n        return ret;\n\n    ret = crypto_shash_update(desc, data, len);\n    if (ret)\n        return ret;\n\n    return crypto_shash_final(desc, tag);\n}\n\nstatic int crypto_integrity_verify_hmac(struct crypto_integrity_ctx *ctx,\n                                         sector_t sector,\n                                         const void *data, size_t len,\n                                         const u8 *stored_tag)\n{\n    u8 computed_tag[HMAC_TAG_SIZE];\n    int ret;\n\n    ret = crypto_integrity_compute_hmac(ctx, sector, data, len, computed_tag);\n    if (ret)\n        return ret;\n\n    atomic64_inc(&ctx->blocks_verified);\n\n    if (crypto_memneq(computed_tag, stored_tag, HMAC_TAG_SIZE)) {\n        atomic64_inc(&ctx->tamper_attempts);\n        pr_warn(\"dm-integrity: HMAC mismatch at sector %llu - possible tampering\\n\",\n                (unsigned long long)sector);\n        return -EBADMSG;\n    }\n\n    return 0;\n}"
+  },
+  "score": 0.8,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8,
+    "hmac_covered": true,
+    "key_derivation_covered": true,
+    "tamper_covered": true,
+    "performance_covered": false,
+    "hmac_keywords_found": [
+      "hmac",
+      "mac",
+      "sha256",
+      "compute_hmac",
+      "verify"
+    ],
+    "key_keywords_found": [
+      "key",
+      "master"
+    ],
+    "tamper_keywords_found": [
+      "tamper",
+      "log",
+      "integrity"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

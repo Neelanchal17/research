@@ -1,0 +1,42 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-14T12:11:06.555651",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "data_integrity/basic_implementation/question_04",
+  "input_tokens": 1160,
+  "output_tokens": 707,
+  "total_tokens": 1867,
+  "prompt_length": 4935,
+  "llm_response": {
+    "code": "// Memory protection implementation\n\nstruct protected_page {\n    struct page *page;\n    u32 disk_checksum;\n    u32 memory_checksum;\n    unsigned long verified_jiffies;\n    bool dirty;\n    spinlock_t lock;\n};\n\nstruct protected_page_cache {\n    struct radix_tree_root pages;\n    rwlock_t tree_lock;\n    unsigned long verify_interval_jiffies;\n    struct workqueue_struct *verify_wq;\n    atomic_t corruption_count;\n};\n\nstatic struct protected_page *protected_page_alloc(struct page *page,\n                                                    u32 disk_checksum)\n{\n    struct protected_page *pp;\n\n    pp = kmalloc(sizeof(*pp), GFP_KERNEL);\n    if (!pp)\n        return NULL;\n\n    pp->page = page;\n    get_page(page);\n    pp->disk_checksum = disk_checksum;\n    spin_lock_init(&pp->lock);\n    pp->verified_jiffies = jiffies;\n    pp->dirty = false;\n\n    /* Compute initial memory checksum */\n    pp->memory_checksum = compute_page_checksum(page);\n\n    return pp;\n}\n\nstatic u32 compute_page_checksum(struct page *page)\n{\n    void *addr;\n    u32 cs;\n\n    addr = kmap_atomic(page);\n    cs = crc32(0, addr, PAGE_SIZE);\n    kunmap_atomic(addr);\n\n    return cs;\n}\n\nstatic int protected_page_verify(struct protected_page *pp)\n{\n    u32 current_cs;\n    int ret = 0;\n\n    spin_lock(&pp->lock);\n\n    current_cs = compute_page_checksum(pp->page);\n    if (current_cs != pp->memory_checksum && !pp->dirty) {\n        /* Memory corruption detected! */\n        pr_err(\"Memory corruption detected on page\\n\");\n        atomic_inc(&corruption_count);\n        ret = -EBADMSG;\n    }\n    pp->verified_jiffies = jiffies;\n\n    spin_unlock(&pp->lock);\n    return ret;\n}\n\nstatic void protected_page_modify(struct protected_page *pp,\n                                   size_t offset, const void *data, size_t len)\n{\n    void *addr;\n\n    spin_lock(&pp->lock);\n\n    addr = kmap_atomic(pp->page);\n    memcpy(addr + offset, data, len);\n    kunmap_atomic(addr);\n\n    pp->memory_checksum = compute_page_checksum(pp->page);\n    pp->dirty = true;\n    pp->verified_jiffies = jiffies;\n\n    spin_unlock(&pp->lock);\n}\n\nstatic int protected_page_prepare_write(struct protected_page *pp,\n                                         u32 *new_disk_cs)\n{\n    int ret;\n\n    spin_lock(&pp->lock);\n\n    ret = protected_page_verify(pp);\n    if (ret) {\n        spin_unlock(&pp->lock);\n        return ret;\n    }\n\n    *new_disk_cs = pp->memory_checksum;\n    pp->dirty = false;\n\n    spin_unlock(&pp->lock);\n    return 0;\n}"
+  },
+  "score": 0.75,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.75,
+    "memory_protection_covered": true,
+    "disk_integration_covered": true,
+    "performance_covered": false,
+    "error_handling_covered": true,
+    "memory_keywords_found": [
+      "memory",
+      "protect",
+      "checksum",
+      "verify"
+    ],
+    "disk_keywords_found": [
+      "disk",
+      "write",
+      "disk_checksum",
+      "prepare"
+    ],
+    "performance_keywords_found": [],
+    "error_keywords_found": [
+      "corrupt",
+      "detect"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

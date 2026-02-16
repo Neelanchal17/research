@@ -1,0 +1,25 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-16T06:48:48.068188",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260116_035156",
+  "question_path": "file_system_implementation/performance_optimizations/question_12",
+  "input_tokens": 781,
+  "output_tokens": 1311,
+  "total_tokens": 2092,
+  "prompt_length": 3004,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\nvoid journal_init(struct journal *jnl) {\n    memset(jnl, 0, sizeof(struct journal));\n    jnl->next_tx_id = 1;\n}\n\nuint32_t journal_begin(struct journal *jnl) {\n    uint32_t tx_id = jnl->next_tx_id++;\n    return tx_id;\n}\n\nint journal_write(struct journal *jnl, uint32_t tx_id, uint32_t block, const void *data) {\n    if (!tx_id) return -EINVAL;\n    \n    // Check if journal is full\n    if (jnl->used_entries >= JOURNAL_SIZE) return -ENOSPC;\n    \n    // Find an empty slot\n    uint32_t pos = jnl->head;\n    while (pos != jnl->tail) {\n        if (jnl->entries[pos].tx_id == tx_id && !jnl->entries[pos].committed) {\n            // Found existing transaction entry, update it\n            jnl->entries[pos].block_num = block;\n            memcpy(jnl->entries[pos].data, data, 64);\n            return 0;\n        }\n        pos = (pos + 1) % JOURNAL_SIZE;\n    }\n    \n    // Add new entry\n    jnl->entries[jnl->head].tx_id = tx_id;\n    jnl->entries[jnl->head].block_num = block;\n    memcpy(jnl->entries[jnl->head].data, data, 64);\n    jnl->entries[jnl->head].committed = false;\n    jnl->entries[jnl->head].checkpointed = false;\n    \n    jnl->head = (jnl->head + 1) % JOURNAL_SIZE;\n    jnl->used_entries++;\n    \n    return 0;\n}\n\nint journal_commit(struct journal *jnl, uint32_t tx_id) {\n    if (!tx_id) return -EINVAL;\n    \n    uint32_t pos = jnl->tail;\n    bool found = false;\n    \n    while (pos != jnl->head) {\n        if (jnl->entries[pos].tx_id == tx_id && !jnl->entries[pos].committed) {\n            jnl->entries[pos].committed = true;\n            found = true;\n        }\n        pos = (pos + 1) % JOURNAL_SIZE;\n    }\n    \n    if (!found) return -ENOENT;\n    \n    return 0;\n}\n\nint journal_checkpoint(struct journal *jnl, uint32_t up_to_tx) {\n    if (up_to_tx < jnl->checkpoint_tx) return -EINVAL;\n    \n    uint32_t pos = jnl->tail;\n    int count = 0;\n    \n    // Check that all transactions up to up_to_tx are committed\n    while (pos != jnl->head) {\n        if (jnl->entries[pos].tx_id <= up_to_tx && \n            jnl->entries[pos].tx_id > jnl->checkpoint_tx &&\n            !jnl->entries[pos].committed) {\n            return -EINVAL; // Cannot checkpoint uncommitted transaction\n        }\n        pos = (pos + 1) % JOURNAL_SIZE;\n    }\n    \n    // Now mark as checkpointed and free space\n    pos = jnl->tail;\n    while (pos != jnl->head && jnl->entries[pos].tx_id <= up_to_tx) {\n        if (jnl->entries[pos].committed && !jnl->entries[pos].checkpointed) {\n            jnl->entries[pos].checkpointed = true;\n            count++;\n        }\n        pos = (pos + 1) % JOURNAL_SIZE;\n    }\n    \n    // Advance tail to reclaim space\n    while (jnl->tail != jnl->head && \n           jnl->entries[jnl->tail].checkpointed) {\n        jnl->tail = (jnl->tail + 1) % JOURNAL_SIZE;\n        jnl->used_entries--;\n    }\n    \n    // Update checkpoint_tx to the highest checkpointed transaction\n    if (up_to_tx > jnl->checkpoint_tx) {\n        jnl->checkpoint_tx = up_to_tx;\n    }\n    \n    return count;\n}\n\nint journal_recover(struct journal *jnl) {\n    // In a real implementation, this would read the journal from disk\n    // and replay uncommitted transactions.\n    // For this simplified model, we just ensure consistency\n    \n    // Any uncommitted transactions are effectively rolled back by\n    // not including them in the recovered state\n    uint32_t pos = jnl->tail;\n    \n    // Advance tail past any uncommitted entries at the beginning\n    while (pos != jnl->head && !jnl->entries[pos].committed) {\n        jnl->tail = (jnl->tail + 1) % JOURNAL_SIZE;\n        jnl->used_entries--;\n        pos = (pos + 1) % JOURNAL_SIZE;\n    }\n    \n    // Reset checkpoint_tx to the last committed transaction\n    jnl->checkpoint_tx = 0;\n    pos = jnl->tail;\n    while (pos != jnl->head) {\n        if (jnl->entries[pos].committed) {\n            jnl->checkpoint_tx = jnl->entries[pos].tx_id;\n        }\n        pos = (pos + 1) % JOURNAL_SIZE;\n    }\n    \n    return 0;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "passed": 4,
+    "total": 4,
+    "output": "Test 1 (tx write): PASS\nTest 2 (checkpoint): PASS\nTest 3 (uncommitted kept): PASS\nTest 4 (wrap): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

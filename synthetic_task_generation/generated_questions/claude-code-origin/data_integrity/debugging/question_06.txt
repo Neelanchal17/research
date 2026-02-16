@@ -1,0 +1,147 @@
+# Debugging Question 6: 520-Byte Sector Alignment Bug
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** Sector Format, Alignment
+**Language:** C
+
+**Context:**
+Why does reading back immediately after writing show checksum mismatches?
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stddef.h>
+  3  #include <string.h>
+  4
+  5  #define SECTOR_SIZE 512
+  6  #define CHECKSUM_SIZE 8
+  7  #define PHYSICAL_SECTOR 520
+  8
+  9  void write_with_checksum(int lba, const void *data) {
+ 10      char buffer[PHYSICAL_SECTOR];
+ 11
+ 12      memcpy(buffer, data, SECTOR_SIZE);
+ 13
+ 14      uint64_t cs = compute_checksum(data, SECTOR_SIZE);
+ 15      memcpy(buffer + SECTOR_SIZE, &cs, CHECKSUM_SIZE);
+ 16
+ 17      /* BUG: Writing to wrong offset due to LBA calculation */
+ 18      disk_write(lba, buffer, PHYSICAL_SECTOR);  /* lba should be in 520-byte units! */
+ 19  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 18 (LBA addressing doesn't account for 520-byte physical sectors)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+void write_with_checksum(int lba, const void *data) {
+    char buffer[PHYSICAL_SECTOR];
+
+    memcpy(buffer, data, SECTOR_SIZE);
+
+    uint64_t cs = compute_checksum(data, SECTOR_SIZE);
+    memcpy(buffer + SECTOR_SIZE, &cs, CHECKSUM_SIZE);
+
+    /* Convert logical LBA to physical offset for 520-byte sectors */
+    size_t physical_offset = (size_t)lba * PHYSICAL_SECTOR;
+    disk_write_at_offset(physical_offset, buffer, PHYSICAL_SECTOR);
+}
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+#include <stdbool.h>
+
+#define SECTOR_SIZE 512
+#define CHECKSUM_SIZE 8
+#define PHYSICAL_SECTOR 520
+
+static uint8_t disk[520 * 100];
+
+uint64_t compute_checksum(const void *data, size_t len) {
+    uint64_t sum = 0;
+    const uint8_t *p = data;
+    for (size_t i = 0; i < len; i++) sum += p[i];
+    return sum;
+}
+
+void disk_write_at_offset(size_t offset, const void *data, size_t len) {
+    memcpy(disk + offset, data, len);
+}
+
+bool disk_read_at_offset(size_t offset, void *buffer, size_t len) {
+    memcpy(buffer, disk + offset, len);
+    return true;
+}
+
+__STUDENT_CODE__
+
+bool read_and_verify(int lba, void *data_out) {
+    char buffer[PHYSICAL_SECTOR];
+    size_t physical_offset = (size_t)lba * PHYSICAL_SECTOR;
+    disk_read_at_offset(physical_offset, buffer, PHYSICAL_SECTOR);
+
+    memcpy(data_out, buffer, SECTOR_SIZE);
+
+    uint64_t stored_cs;
+    memcpy(&stored_cs, buffer + SECTOR_SIZE, CHECKSUM_SIZE);
+    uint64_t computed_cs = compute_checksum(data_out, SECTOR_SIZE);
+
+    return stored_cs == computed_cs;
+}
+
+int main() {
+    int passed = 0;
+
+    /* Test 1: Write and read back */
+    uint8_t data1[SECTOR_SIZE];
+    memset(data1, 'A', SECTOR_SIZE);
+    write_with_checksum(0, data1);
+
+    uint8_t read_data[SECTOR_SIZE];
+    if (read_and_verify(0, read_data) && memcmp(data1, read_data, SECTOR_SIZE) == 0) {
+        printf("Test 1 (write/read LBA 0): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (write/read LBA 0): FAIL\n");
+    }
+
+    /* Test 2: Multiple LBAs */
+    memset(data1, 'B', SECTOR_SIZE);
+    write_with_checksum(5, data1);
+    if (read_and_verify(5, read_data) && memcmp(data1, read_data, SECTOR_SIZE) == 0) {
+        printf("Test 2 (write/read LBA 5): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (write/read LBA 5): FAIL\n");
+    }
+
+    /* Test 3: Different LBAs don't conflict */
+    memset(data1, 'C', SECTOR_SIZE);
+    write_with_checksum(10, data1);
+    uint8_t check[SECTOR_SIZE];
+    read_and_verify(5, check);
+    if (check[0] == 'B') {
+        printf("Test 3 (no conflict): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (no conflict): FAIL\n");
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed == 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

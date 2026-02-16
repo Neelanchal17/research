@@ -1,0 +1,27 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T16:05:01.327173",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "fast_file_system/debugging/question_03",
+  "input_tokens": 1265,
+  "output_tokens": 1236,
+  "total_tokens": 2501,
+  "prompt_length": 4618,
+  "llm_response": {
+    "answer": "B) Off-by-one in loop boundary at line 16 - uses <= instead of < causing access beyond array bounds",
+    "code": "/*\n * Fixed block allocator implementation.\n * The original bug was an off\u2011by\u2011one error in the allocation loop:\n *   for (int i = alloc->last_alloc; i <= alloc->num_blocks; i++)\n * The loop allowed ``i`` to become ``alloc->num_blocks`` which is outside the\n * valid block range (0 \u2026 num_blocks\u20111).  This caused out\u2011of\u2011bounds bitmap\n * accesses when the last block of the bitmap was examined.  The corrected\n * version uses a strict ``<`` comparison and also adds basic argument\n * validation to make the functions safe for the test harness.\n */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* The struct and type definitions are supplied by the harness, we only\n * implement the three public functions.\n */\n\nvoid free_block(struct block_allocator *alloc, int blk)\n{\n    if (!alloc || blk < 0 || blk >= alloc->num_blocks)\n        return;                     /* Invalid request \u2013 ignore */\n\n    int byte = blk >> 3;            /* blk / 8 */\n    int bit  = blk & 7;             /* blk % 8 */\n\n    /* If the block is already free we simply ignore the request \u2013 this\n     * mirrors the behaviour of most kernel allocators and keeps the free\n     * count accurate.\n     */\n    if (!(alloc->bitmap[byte] & (1U << bit)))\n        return;\n\n    alloc->bitmap[byte] &= ~(1U << bit);\n    alloc->free_count++;\n}\n\nint alloc_block(struct block_allocator *alloc)\n{\n    if (!alloc || alloc->num_blocks <= 0)\n        return -1;\n\n    /* Start searching at the last allocation point.  The search stops at\n     * the end of the bitmap; if no free block is found we wrap once to the\n     * beginning.  This simple wrap\u2011around guarantees that every possible\n     * block is examined exactly once.\n     */\n    int start = alloc->last_alloc;\n    if (start < 0 || start >= alloc->num_blocks)\n        start = 0;\n\n    /* First pass \u2013 from ``start`` up to the last block (exclusive). */\n    for (int i = start; i < alloc->num_blocks; ++i) {\n        int byte = i >> 3;\n        int bit  = i & 7;\n        if (!(alloc->bitmap[byte] & (1U << bit))) {\n            alloc->bitmap[byte] |= (1U << bit);\n            alloc->free_count--;\n            alloc->last_alloc = i + 1;          /* Next search begins after this */\n            if (alloc->last_alloc >= alloc->num_blocks)\n                alloc->last_alloc = 0;          /* Keep it in range */\n            return i;\n        }\n    }\n\n    /* Second pass \u2013 wrap around and look at the range that was skipped\n     * before ``start``.\n     */\n    for (int i = 0; i < start; ++i) {\n        int byte = i >> 3;\n        int bit  = i & 7;\n        if (!(alloc->bitmap[byte] & (1U << bit))) {\n            alloc->bitmap[byte] |= (1U << bit);\n            alloc->free_count--;\n            alloc->last_alloc = i + 1;\n            if (alloc->last_alloc >= alloc->num_blocks)\n                alloc->last_alloc = 0;\n            return i;\n        }\n    }\n\n    /* No free blocks left. */\n    return -1;\n}\n\nbool is_block_allocated(struct block_allocator *alloc, int blk)\n{\n    if (!alloc || blk < 0 || blk >= alloc->num_blocks)\n        return false;                /* Out of range is considered \"not allocated\" */\n\n    int byte = blk >> 3;\n    int bit  = blk & 7;\n    return (alloc->bitmap[byte] & (1U << bit)) != 0;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "mcq_correct": true,
+    "code_compiled": true,
+    "tests_passed": 4,
+    "tests_total": 4,
+    "output": "Test 1 (alloc): PASS\nTest 2 (free): PASS\nTest 3 (contiguous): PASS\nTest 4 (bitmap): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

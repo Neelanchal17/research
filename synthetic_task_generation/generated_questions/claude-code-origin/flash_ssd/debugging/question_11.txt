@@ -1,0 +1,96 @@
+# Flash SSD Debugging - Question 11
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** Flash SSD, Read Disturb Counter Overflow
+**Language:** C
+
+**Context:**
+The read counter can overflow, causing missed refresh thresholds.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3
+  4  #define READ_DISTURB_THRESHOLD 100000
+  5
+  6  typedef struct {
+  7      uint16_t read_count;    /* LINE 7: BUG - Only 16 bits! */
+  8      uint32_t last_erase;
+  9  } BlockMetadata;
+ 10
+ 11  typedef struct {
+ 12      BlockMetadata *block_meta;
+ 13  } FTL;
+ 14
+ 15  void record_read(FTL *ftl, int block, int page) {
+ 16      ftl->block_meta[block].read_count++;
+ 17  }
+ 18
+ 19  bool needs_refresh(FTL *ftl, int block) {
+ 20      return ftl->block_meta[block].read_count > READ_DISTURB_THRESHOLD;
+ 21  }
+```
+
+**Question 1:** What bug exists with read_count tracking?
+
+**Expected Answer:** Integer overflow - 16-bit counter wraps at 65536, missing threshold.
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdlib.h>
+
+#define READ_DISTURB_THRESHOLD 100000
+
+typedef struct {
+    uint32_t read_count;
+    uint32_t last_erase;
+} BlockMetadata;
+
+typedef struct {
+    BlockMetadata *block_meta;
+    int num_blocks;
+} FTL;
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+int main() {
+    FTL ftl;
+    int passed = 0;
+    ftl.num_blocks = 4;
+    ftl.block_meta = calloc(4, sizeof(BlockMetadata));
+
+    for (int i = 0; i < 70000; i++) {
+        record_read(&ftl, 0, 0);
+    }
+
+    if (ftl.block_meta[0].read_count == 70000) {
+        printf("Test 1 (count = 70000): PASS\n"); passed++;
+    } else {
+        printf("Test 1 (count = 70000): FAIL (got %u)\n", ftl.block_meta[0].read_count);
+    }
+
+    for (int i = 0; i < 50000; i++) {
+        record_read(&ftl, 0, 0);
+    }
+
+    if (needs_refresh(&ftl, 0) == true) {
+        printf("Test 2 (needs refresh at 120000): PASS\n"); passed++;
+    } else {
+        printf("Test 2 (needs refresh at 120000): FAIL\n");
+    }
+
+    free(ftl.block_meta);
+    printf("Score: %d/2\n", passed);
+    return 0;
+}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

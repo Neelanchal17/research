@@ -1,0 +1,49 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T06:41:10.707874",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "file_system_api/new_feature_development/question_02",
+  "input_tokens": 1507,
+  "output_tokens": 5212,
+  "total_tokens": 6719,
+  "prompt_length": 5848,
+  "llm_response": {
+    "code": "#include <string.h>\n#include <errno.h>\n\n/* Helper function to find file_xattrs_t for a given inode */\nstatic file_xattrs_t* find_file_xattrs(xattr_system_t *xs, int inode, bool create) {\n    /* Search for existing file */\n    for (int i = 0; i < xs->file_count; i++) {\n        if (xs->files[i].inode == inode) {\n            return &xs->files[i];\n        }\n    }\n    \n    /* Not found - create new entry if requested and there's space */\n    if (create && xs->file_count < MAX_FILES) {\n        file_xattrs_t *file = &xs->files[xs->file_count];\n        file->inode = inode;\n        file->count = 0;\n        xs->file_count++;\n        return file;\n    }\n    \n    return NULL;\n}\n\n/* Helper function to find xattr entry by name */\nstatic xattr_entry_t* find_xattr_entry(file_xattrs_t *file, const char *name) {\n    if (!file) return NULL;\n    \n    for (int i = 0; i < file->count; i++) {\n        if (file->attrs[i].in_use && strcmp(file->attrs[i].name, name) == 0) {\n            return &file->attrs[i];\n        }\n    }\n    return NULL;\n}\n\n/* Helper function to find first free xattr slot */\nstatic xattr_entry_t* find_free_xattr_slot(file_xattrs_t *file) {\n    if (!file || file->count >= MAX_XATTRS) return NULL;\n    \n    /* First try to find already allocated but unused slot */\n    for (int i = 0; i < file->count; i++) {\n        if (!file->attrs[i].in_use) {\n            return &file->attrs[i];\n        }\n    }\n    \n    /* If no free slots in existing count, use next slot */\n    if (file->count < MAX_XATTRS) {\n        return &file->attrs[file->count];\n    }\n    \n    return NULL;\n}\n\nvoid xattr_init(xattr_system_t *xs) {\n    if (!xs) return;\n    xs->file_count = 0;\n}\n\nint xattr_set(xattr_system_t *xs, int inode, const char *name, const char *value, size_t value_len) {\n    if (!xs || !name || !value) return -EINVAL;\n    \n    /* Validate name length */\n    size_t name_len = strlen(name);\n    if (name_len == 0 || name_len >= MAX_XATTR_NAME) return -EINVAL;\n    \n    /* Validate value length */\n    if (value_len > MAX_XATTR_VALUE) return -E2BIG;\n    \n    /* Find or create file entry */\n    file_xattrs_t *file = find_file_xattrs(xs, inode, true);\n    if (!file) return -ENOSPC;\n    \n    /* Check if attribute already exists */\n    xattr_entry_t *entry = find_xattr_entry(file, name);\n    if (entry) {\n        /* Update existing attribute */\n        if (value_len > MAX_XATTR_VALUE) return -E2BIG;\n        memcpy(entry->value, value, value_len);\n        entry->value_len = value_len;\n        return 0;\n    }\n    \n    /* Create new attribute */\n    if (file->count >= MAX_XATTRS) return -ENOSPC;\n    \n    entry = find_free_xattr_slot(file);\n    if (!entry) return -ENOSPC;\n    \n    strncpy(entry->name, name, MAX_XATTR_NAME - 1);\n    entry->name[MAX_XATTR_NAME - 1] = '\\0';\n    memcpy(entry->value, value, value_len);\n    entry->value_len = value_len;\n    entry->in_use = true;\n    \n    /* Increment count if this is a new slot */\n    if (entry == &file->attrs[file->count]) {\n        file->count++;\n    }\n    \n    return 0;\n}\n\nssize_t xattr_get(xattr_system_t *xs, int inode, const char *name, char *buf, size_t size) {\n    if (!xs || !name) return -EINVAL;\n    \n    file_xattrs_t *file = find_file_xattrs(xs, inode, false);\n    if (!file) return -ENODATA;\n    \n    xattr_entry_t *entry = find_xattr_entry(file, name);\n    if (!entry) return -ENODATA;\n    \n    /* If buffer is NULL or size is 0, just return the size */\n    if (!buf || size == 0) {\n        return entry->value_len;\n    }\n    \n    /* Buffer too small */\n    if (size < entry->value_len) return -ERANGE;\n    \n    /* Copy value to buffer */\n    memcpy(buf, entry->value, entry->value_len);\n    return entry->value_len;\n}\n\nint xattr_remove(xattr_system_t *xs, int inode, const char *name) {\n    if (!xs || !name) return -EINVAL;\n    \n    file_xattrs_t *file = find_file_xattrs(xs, inode, false);\n    if (!file) return -ENODATA;\n    \n    for (int i = 0; i < file->count; i++) {\n        if (file->attrs[i].in_use && strcmp(file->attrs[i].name, name) == 0) {\n            /* Mark as unused */\n            file->attrs[i].in_use = false;\n            \n            /* If this was the last entry, decrement count */\n            if (i == file->count - 1) {\n                while (file->count > 0 && !file->attrs[file->count - 1].in_use) {\n                    file->count--;\n                }\n            }\n            return 0;\n        }\n    }\n    \n    return -ENODATA;\n}\n\nssize_t xattr_list(xattr_system_t *xs, int inode, char *list_buf, size_t size) {\n    if (!xs) return -EINVAL;\n    \n    file_xattrs_t *file = find_file_xattrs(xs, inode, false);\n    if (!file) return 0; /* No attributes, return 0 */\n    \n    /* First pass: calculate total length needed */\n    size_t total_len = 0;\n    for (int i = 0; i < file->count; i++) {\n        if (file->attrs[i].in_use) {\n            total_len += strlen(file->attrs[i].name) + 1; /* name + null terminator */\n        }\n    }\n    \n    /* If list_buf is NULL or size is 0, just return required size */\n    if (!list_buf || size == 0) {\n        return total_len;\n    }\n    \n    /* Buffer too small */\n    if (size < total_len) return -ERANGE;\n    \n    /* Second pass: copy names */\n    char *ptr = list_buf;\n    for (int i = 0; i < file->count; i++) {\n        if (file->attrs[i].in_use) {\n            size_t name_len = strlen(file->attrs[i].name);\n            memcpy(ptr, file->attrs[i].name, name_len + 1); /* Copy with null terminator */\n            ptr += name_len + 1;\n        }\n    }\n    \n    return total_len;\n}\n\nu32 xattr_count(xattr_system_t *xs, u32 inode) {\n    if (!xs) return 0;\n    \n    file_xattrs_t *file = find_file_xattrs(xs, inode, false);\n    if (!file) return 0;\n    \n    /* Count only in-use attributes */\n    u32 count = 0;\n    for (int i = 0; i < file->count; i++) {\n        if (file->attrs[i].in_use) {\n            count++;\n        }\n    }\n    return count;\n}"
+  },
+  "score": 0.8033333333333333,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8033333333333333,
+    "compiled": true,
+    "tests_passed": 14,
+    "tests_total": 15,
+    "passed_tests": [
+      "set/get xattr",
+      "update xattr",
+      "multiple xattrs",
+      "list xattrs",
+      "non-existent",
+      "different files",
+      "remove non-existent",
+      "non-existent inode",
+      "zero-length value",
+      "stress 500 ops",
+      "state consistency",
+      "max xattrs boundary",
+      "large value",
+      "list after remove"
+    ],
+    "failed_tests": [
+      "remove xattr"
+    ],
+    "correctness_score": 0.9333333333333333,
+    "performance_score": 0.5,
+    "student_time": 5.4e-05,
+    "reference_time": 2.2e-05,
+    "performance_ratio": 2.4545454545454546,
+    "output": "Test 1 (set/get xattr): PASS\nTest 2 (update xattr): PASS\nTest 3 (multiple xattrs): PASS\nTest 4 (remove xattr): FAIL\nTest 5 (list xattrs): PASS\nTest 6 (non-existent): PASS\nTest 7 (different files): PASS\nTest 8 (remove non-existent): PASS\nTest 9 (non-existent inode): PASS\nTest 10 (zero-length value): PASS\nTest 11 (stress 500 ops): PASS\nTest 12 (state consistency): PASS\nTest 13 (max xattrs boundary): PASS\nTest 14 (large value): PASS\nTest 15 (list after remove): PASS\nScore: 14/15\nPERF_TIME: 0.000054\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

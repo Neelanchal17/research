@@ -1,0 +1,118 @@
+# Task: Linux md RAID-1 Write Consistency Issue
+
+## Background
+When writing to a RAID-1 mirrored array, both copies must be updated atomically from the perspective of crash recovery. If the system crashes after updating one mirror but before updating the other, the copies become inconsistent and the system cannot determine which copy has valid data. The consistent-update problem requires using a write-ahead log or intent log to ensure recovery can complete or roll back interrupted operations after a crash.
+
+In the Linux kernel, RAID-1 write consistency is handled through the bitmap mechanism in `drivers/md/md-bitmap.c`. The `bitmap_file` tracks which regions have pending writes. The `md_write_start()` and `md_write_end()` functions in `drivers/md/md.c` coordinate with the bitmap to ensure crash consistency.
+
+**Language:** C (Linux Kernel Module Style)
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** RAID, Atomicity, Write Ordering, Crash Consistency, Linux md
+
+**Linux Source Files to Reference:**
+- `drivers/md/raid1.c` - RAID-1 write handling
+- `drivers/md/md-bitmap.c` - Bitmap for crash consistency
+- `drivers/md/md.c` - md_write_start/end
+
+## Context
+RAID-6 array with two failed drives shows unrecoverable read errors on some stripes. The array should tolerate two failures.
+
+
+## Buggy Code
+
+```c
+ 1  #ifndef __KERNEL__
+ 2  #include <stdio.h>
+ 3  #include <stdlib.h>
+ 4  #include <string.h>
+ 5  #include <stdint.h>
+ 6  #include <stdbool.h>
+ 7
+ 8  typedef uint8_t  u8;
+ 9  typedef uint32_t u32;
+10  typedef uint64_t u64;
+11  typedef int32_t  s32;
+12
+13  #endif
+14
+15  #define BLOCK_SIZE 4096
+16  #define NUM_BLOCKS 1000
+17
+18  struct raid1_array {
+19      u8 disk0[NUM_BLOCKS][BLOCK_SIZE];
+20      u8 disk1[NUM_BLOCKS][BLOCK_SIZE];
+21      u8 write_intent_log[10][BLOCK_SIZE];
+22      s32 log_head;
+23  };
+24
+25  void disk_write(u8 *dest, u8 *src, u32 size) {
+26      memcpy(dest, src, size);
+27  }
+28
+29  s32 raid1_write(Raid1Array *array, s32 block, u8 *data) {
+30      disk_write(array->disk0[block], data, BLOCK_SIZE);
+31
+32      disk_write(array->disk1[block], data, BLOCK_SIZE);
+33
+34      return 0;
+35  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Galois field calculation error at line 25
+B) Missing write intent logging at lines 29-35 - writes to mirrors without logging intent, causing crash inconsistency
+C) Syndrome cache invalidation at line 21
+D) Parity drive assignment error at line 18
+
+## Part 2 - FIX_IMPLEMENTATION
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define BLOCK_SIZE 64
+#define NUM_BLOCKS 100
+
+struct raid1_array {
+    uint8_t disk0[NUM_BLOCKS][BLOCK_SIZE];
+    uint8_t disk1[NUM_BLOCKS][BLOCK_SIZE];
+    uint8_t write_intent_log[10][BLOCK_SIZE];
+    int log_head;
+};
+
+/* Helper functions available */
+void disk_write(uint8_t *dest, uint8_t *src, size_t size);
+
+/* Function prototypes */
+
+/**
+ * raid1_write - Write data to a RAID-1 mirrored array with crash consistency.
+ * @param array Pointer to the raid1_array structure
+ * @param block Block number to write (0 to NUM_BLOCKS-1)
+ * @param data Pointer to the data buffer to write (BLOCK_SIZE bytes)
+ * @return 0 on success
+ */
+int raid1_write(struct raid1_array *array, int block, uint8_t *data);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.

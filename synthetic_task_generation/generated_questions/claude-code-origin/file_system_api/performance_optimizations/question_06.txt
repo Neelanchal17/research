@@ -1,0 +1,145 @@
+# Performance Optimizations Question 6: Path Component Cache
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** File System API, Optimization, Path Resolution
+**Language:** C
+
+**Performance Metric:** Path resolution operations per second
+**Measurement Method:** Resolve 10,000 paths with common prefixes
+**Baseline:** 1,000 ops/sec with full path lookup each time
+**Target:** >50,000 ops/sec with prefix caching
+
+**Potential Optimization Methods:**
+- Cache resolved path components
+- LRU eviction for cache entries
+- Negative caching for non-existent paths
+- Hierarchical path cache
+
+**Scenario:**
+An application frequently accesses files in the same directory hierarchy. Caching resolved path components avoids repeated lookups.
+
+**Required Implementation:**
+```c
+#define MAX_COMPONENTS 16
+#define MAX_CACHE_ENTRIES 64
+#define MAX_PATH_LEN 256
+
+struct path_entry {
+    char path[MAX_PATH_LEN];
+    int inode;
+    int valid;
+    int negative;  /* Known non-existent */
+};
+
+struct path_cache {
+    struct path_entry entries[MAX_CACHE_ENTRIES];
+    int count;
+    int hits;
+    int misses;
+};
+
+void pc_init(struct path_cache *pc);
+int pc_resolve(struct path_cache *pc, const char *path);
+void pc_insert(struct path_cache *pc, const char *path, int inode);
+void pc_insert_negative(struct path_cache *pc, const char *path);
+void pc_invalidate_prefix(struct path_cache *pc, const char *prefix);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+#define MAX_COMPONENTS 16
+#define MAX_CACHE_ENTRIES 64
+#define MAX_PATH_LEN 256
+
+static int lookup_calls = 0;
+
+struct path_entry {
+    char path[MAX_PATH_LEN];
+    int inode;
+    int valid;
+    int negative;
+};
+
+struct path_cache {
+    struct path_entry entries[MAX_CACHE_ENTRIES];
+    int count;
+    int hits;
+    int misses;
+};
+
+int mock_lookup(const char *path) {
+    lookup_calls++;
+    /* Simulate: paths starting with /home exist */
+    if (strncmp(path, "/home", 5) == 0) {
+        return 1000 + lookup_calls;  /* Return some inode */
+    }
+    return -1;  /* Not found */
+}
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct path_cache pc;
+
+    pc_init(&pc);
+
+    /* Test 1: First lookup is a miss */
+    lookup_calls = 0;
+    pc_insert(&pc, "/home/user/file.txt", 1234);
+    int inode = pc_resolve(&pc, "/home/user/file.txt");
+    if (inode == 1234) {
+        printf("Test 1 (cached lookup): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (cached lookup): FAIL\n");
+    }
+
+    /* Test 2: Repeated lookups use cache */
+    for (int i = 0; i < 100; i++) {
+        pc_resolve(&pc, "/home/user/file.txt");
+    }
+    if (pc.hits >= 100) {
+        printf("Test 2 (cache hits): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (cache hits): FAIL\n");
+    }
+
+    /* Test 3: Negative caching works */
+    pc_insert_negative(&pc, "/nonexistent/path");
+    inode = pc_resolve(&pc, "/nonexistent/path");
+    if (inode == -1) {  /* Should return negative */
+        printf("Test 3 (negative cache): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (negative cache): FAIL\n");
+    }
+
+    /* Test 4: Prefix invalidation */
+    pc_insert(&pc, "/home/user/a.txt", 100);
+    pc_insert(&pc, "/home/user/b.txt", 101);
+    pc_insert(&pc, "/home/other/c.txt", 102);
+    pc_invalidate_prefix(&pc, "/home/user");
+    int a = pc_resolve(&pc, "/home/user/a.txt");
+    int c = pc_resolve(&pc, "/home/other/c.txt");
+    if (a == 0 && c == 102) {  /* a invalidated, c still valid */
+        printf("Test 4 (prefix invalidate): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (prefix invalidate): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed >= 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test: 25%
+- Pass threshold: 3/4 tests (75%)

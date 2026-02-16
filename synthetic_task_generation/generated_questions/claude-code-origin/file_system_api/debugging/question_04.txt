@@ -1,0 +1,205 @@
+# Debugging Question 4: TOCTOU Race Condition
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** File System API, Security, Race Conditions
+**Language:** C
+
+**Context:**
+The following code has a Time-of-Check to Time-of-Use (TOCTOU) race
+condition that allows unauthorized file access.
+
+**Buggy Code:**
+```c
+  1  #include <stdio.h>
+  2  #include <stdlib.h>
+  3  #include <unistd.h>
+  4  #include <fcntl.h>
+  5  #include <sys/stat.h>
+  6
+  7  #define ALLOWED_UID 1000
+  8
+  9  /* Write to file if user owns it - VULNERABLE TO RACE */
+ 10  int write_if_owner(const char *path, const char *data, size_t len) {
+ 11      struct stat st;
+ 12
+ 13      /* Check ownership */
+ 14      if (stat(path, &st) != 0) {
+ 15          return -1;
+ 16      }
+ 17
+ 18      if (st.st_uid != ALLOWED_UID) {
+ 19          return -2;  /* Not owner */
+ 20      }
+ 21
+ 22      /* BUG: Race condition - file could be replaced between stat and open */
+ 23
+ 24      /* Open file for writing */
+ 25      int fd = open(path, O_WRONLY);
+ 26      if (fd < 0) {
+ 27          return -3;
+ 28      }
+ 29
+ 30      write(fd, data, len);
+ 31      close(fd);
+ 32      return 0;
+ 33  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 14-25 (race condition between stat() check and open())
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 10  int write_if_owner(const char *path, const char *data, size_t len) {
+ 11      /* Open first, then check - eliminates race condition */
+ 12      int fd = open(path, O_WRONLY);
+ 13      if (fd < 0) {
+ 14          return -3;
+ 15      }
+ 16
+ 17      struct stat st;
+ 18      /* Use fstat on the already-opened file descriptor */
+ 19      if (fstat(fd, &st) != 0) {
+ 20          close(fd);
+ 21          return -1;
+ 22      }
+ 23
+ 24      if (st.st_uid != ALLOWED_UID) {
+ 25          close(fd);
+ 26          return -2;  /* Not owner */
+ 27      }
+ 28
+ 29      /* Now safe to write - we have the file open and verified */
+ 30      write(fd, data, len);
+ 31      close(fd);
+ 32      return 0;
+ 33  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+#define ALLOWED_UID 1000
+
+static int simulated_uid = 1000;
+static int fd_uid = 1000;
+static int fd_counter = 100;
+static bool race_triggered = false;
+
+/* Mock functions */
+int stat(const char *path, struct stat *st) {
+    st->st_uid = simulated_uid;
+    return 0;
+}
+
+int fstat(int fd, struct stat *st) {
+    st->st_uid = fd_uid;
+    return 0;
+}
+
+int open(const char *path, int flags, ...) {
+    if (race_triggered) {
+        fd_uid = 9999;  /* Simulate file was swapped */
+    }
+    return fd_counter++;
+}
+
+ssize_t write(int fd, const void *buf, size_t count) {
+    return count;
+}
+
+int close(int fd) {
+    return 0;
+}
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+
+    /* Test 1: Normal case - owner can write */
+    simulated_uid = 1000;
+    fd_uid = 1000;
+    race_triggered = false;
+    int ret = write_if_owner("/test/file", "data", 4);
+    if (ret == 0) {
+        printf("Test 1 (owner writes): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (owner writes): FAIL (ret=%d)\n", ret);
+    }
+
+    /* Test 2: Non-owner rejected */
+    simulated_uid = 9999;
+    fd_uid = 9999;
+    ret = write_if_owner("/test/file", "data", 4);
+    if (ret == -2) {
+        printf("Test 2 (non-owner rejected): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (non-owner rejected): FAIL\n");
+    }
+
+    /* Test 3: Race condition - file swapped after check */
+    simulated_uid = 1000;  /* stat sees owner */
+    fd_uid = 1000;
+    race_triggered = true;  /* File gets swapped */
+    ret = write_if_owner("/test/file", "data", 4);
+    /* Fixed code should use fstat and detect the swap */
+    if (ret == -2) {
+        printf("Test 3 (race prevented): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (race prevented): FAIL (ret=%d, vulnerable to race)\n", ret);
+    }
+
+    /* Test 4: fstat used instead of stat */
+    race_triggered = false;
+    simulated_uid = 1000;
+    fd_uid = 1000;
+    ret = write_if_owner("/test/file", "data", 4);
+    if (ret == 0) {
+        printf("Test 4 (fstat path): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (fstat path): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+
+    # Check line identification (30%)
+    if any(str(l) in line_answer for l in [14, 18, 22, 25]):
+        score += 0.3
+
+    # Compile and run (70%)
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+
+    return {"score": score}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

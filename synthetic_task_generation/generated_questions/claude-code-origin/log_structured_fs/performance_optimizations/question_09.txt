@@ -1,0 +1,138 @@
+# Performance Optimization Question 9: Adaptive Flush Threshold
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** LFS, Write Buffering, Adaptive Algorithms
+**Language:** C
+
+**Performance Metric:** Write latency variance
+**Measurement Method:** Tail latency (99th percentile)
+**Baseline:** High variance with fixed threshold
+**Target:** Consistent latency with adaptive threshold
+
+**Task:**
+Implement adaptive segment flush threshold based on write rate.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+typedef struct {
+    double threshold;        /* Current flush threshold (0.0 to 1.0) */
+    double min_threshold;
+    double max_threshold;
+    uint32_t write_rate;     /* Writes per interval */
+    uint32_t writes_this_interval;
+    uint32_t interval_count;
+} AdaptiveFlush;
+
+/* Initialize with default threshold */
+void afl_init(AdaptiveFlush *af, double min_thresh, double max_thresh, double initial);
+
+/* Record a write */
+void afl_record_write(AdaptiveFlush *af);
+
+/* End of interval - adapt threshold */
+void afl_end_interval(AdaptiveFlush *af);
+
+/* Check if flush needed at current buffer level */
+bool afl_should_flush(AdaptiveFlush *af, double buffer_level);
+
+/* Get current threshold */
+double afl_get_threshold(AdaptiveFlush *af);
+
+/* Get average write rate */
+double afl_get_avg_rate(AdaptiveFlush *af);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <math.h>
+
+typedef struct {
+    double threshold;
+    double min_threshold;
+    double max_threshold;
+    uint32_t write_rate;
+    uint32_t writes_this_interval;
+    uint32_t interval_count;
+} AdaptiveFlush;
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    AdaptiveFlush af;
+
+    /* Test 1: Initial threshold */
+    afl_init(&af, 0.5, 0.95, 0.8);
+    if (fabs(afl_get_threshold(&af) - 0.8) < 0.01) {
+        printf("Test 1 (initial): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (initial): FAIL\n");
+    }
+
+    /* Test 2: Flush decision */
+    if (afl_should_flush(&af, 0.85) && !afl_should_flush(&af, 0.75)) {
+        printf("Test 2 (flush decision): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (flush decision): FAIL\n");
+    }
+
+    /* Test 3: High write rate lowers threshold */
+    afl_init(&af, 0.5, 0.95, 0.8);
+    for (int i = 0; i < 100; i++) afl_record_write(&af);
+    afl_end_interval(&af);
+    for (int i = 0; i < 100; i++) afl_record_write(&af);
+    afl_end_interval(&af);
+    double thresh_high = afl_get_threshold(&af);
+
+    afl_init(&af, 0.5, 0.95, 0.8);
+    for (int i = 0; i < 10; i++) afl_record_write(&af);
+    afl_end_interval(&af);
+    for (int i = 0; i < 10; i++) afl_record_write(&af);
+    afl_end_interval(&af);
+    double thresh_low = afl_get_threshold(&af);
+
+    if (thresh_high < thresh_low) {
+        printf("Test 3 (adaptive): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (adaptive): FAIL (high=%.2f, low=%.2f)\n", thresh_high, thresh_low);
+    }
+
+    /* Test 4: Threshold stays in bounds */
+    afl_init(&af, 0.5, 0.95, 0.8);
+    for (int iter = 0; iter < 10; iter++) {
+        for (int i = 0; i < 1000; i++) afl_record_write(&af);
+        afl_end_interval(&af);
+    }
+    double t = afl_get_threshold(&af);
+    if (t >= 0.5 && t <= 0.95) {
+        printf("Test 4 (bounds): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (bounds): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed >= 3 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2 -lm")
+    return {"score": result.passed / 4, "passed": result.passed, "total": 4}
+```
+
+**Scoring:**
+- Each test: 25%
+- Pass threshold: 3/4 tests (75%)

@@ -1,0 +1,45 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-17T15:26:33.066444",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "file_system_api/new_feature_development/question_12",
+  "input_tokens": 1437,
+  "output_tokens": 2371,
+  "total_tokens": 3808,
+  "prompt_length": 5617,
+  "llm_response": {
+    "code": "/*\n * File System Event Journal implementation (kernel\u2011style API)\n *\n * The test harness provides the following types and constants:\n *   typedef uint8_t  u8;   typedef uint16_t u16;   typedef uint32_t u32;   typedef uint64_t u64;\n *   typedef int8_t   s8;   typedef int16_t  s16;   typedef int32_t  s32;   typedef int64_t  s64;\n *   #define MAX_JOURNAL_ENTRIES 1024\n *   #define MAX_PATH 256\n *   typedef enum { OP_CREATE, OP_DELETE, OP_MODIFY, OP_RENAME, OP_CHMOD,\n *                  OP_COMMIT, OP_CHECKPOINT } journal_op_t;\n *   typedef struct { uint64_t seq_num; time_t timestamp; journal_op_t op; int inode;\n *                    char path[MAX_PATH]; char new_path[MAX_PATH]; uint32_t mode;\n *                    bool committed; } journal_entry_t;\n *   typedef struct { journal_entry_t entries[MAX_JOURNAL_ENTRIES]; int count;\n *                    uint64_t next_seq; uint64_t commit_seq; uint64_t checkpoint_seq; } journal_t;\n *\n * The functions below manipulate an in\u2011memory journal. No persistence is\n * required for the test harness \u2013 we only need correct state handling.\n */\n\n#include <string.h>\n#include <time.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <errno.h>\n\n/* Initialize the journal to an empty state. */\nvoid journal_init(journal_t *j)\n{\n    if (!j)\n        return;\n    memset(j->entries, 0, sizeof(j->entries));\n    j->count = 0;\n    j->next_seq = 1;          /* start sequence numbers at 1 */\n    j->commit_seq = 0;\n    j->checkpoint_seq = 0;\n}\n\n/* Helper: safely copy a path string into a journal_entry_t field. */\nstatic void copy_path(char dst[MAX_PATH], const char *src)\n{\n    if (!src) {\n        dst[0] = '\\0';\n        return;\n    }\n    /* strncpy does not guarantee NUL\u2011termination if src is longer than MAX_PATH-1 */\n    strncpy(dst, src, MAX_PATH - 1);\n    dst[MAX_PATH - 1] = '\\0';\n}\n\n/* Log a generic filesystem operation. */\nu64 journal_log(journal_t *j, journal_op_t op, int inode, const char *path)\n{\n    if (!j || !path)\n        return 0;   /* invalid arguments */\n    if (j->count >= MAX_JOURNAL_ENTRIES)\n        return 0;   /* journal full */\n\n    journal_entry_t *e = &j->entries[j->count];\n    e->seq_num   = j->next_seq++;\n    e->timestamp = time(NULL);\n    e->op        = op;\n    e->inode     = inode;\n    copy_path(e->path, path);\n    e->new_path[0] = '\\0';   /* not used for this op */\n    e->mode      = 0;\n    e->committed = false;\n\n    j->count++;\n    return e->seq_num;\n}\n\n/* Log a rename operation \u2013 includes old and new path. */\nu64 journal_log_rename(journal_t *j, int inode, const char *old_path, const char *new_path)\n{\n    if (!j || !old_path || !new_path)\n        return 0;\n    if (j->count >= MAX_JOURNAL_ENTRIES)\n        return 0;\n\n    journal_entry_t *e = &j->entries[j->count];\n    e->seq_num   = j->next_seq++;\n    e->timestamp = time(NULL);\n    e->op        = OP_RENAME;\n    e->inode     = inode;\n    copy_path(e->path, old_path);\n    copy_path(e->new_path, new_path);\n    e->mode      = 0;\n    e->committed = false;\n\n    j->count++;\n    return e->seq_num;\n}\n\n/* Mark all pending entries as durable. */\nint journal_commit(journal_t *j)\n{\n    if (!j)\n        return -EINVAL;\n    if (j->count == 0)\n        return 0;   /* nothing to commit */\n\n    u64 last_seq = 0;\n    for (int i = 0; i < j->count; i++) {\n        journal_entry_t *e = &j->entries[i];\n        if (!e->committed) {\n            e->committed = true;\n        }\n        if (e->seq_num > last_seq)\n            last_seq = e->seq_num;\n    }\n    j->commit_seq = last_seq;\n    return 0;\n}\n\n/* Create a checkpoint \u2013 entries up to the latest committed sequence become\n * eligible for pruning. */\nint journal_checkpoint(journal_t *j)\n{\n    if (!j)\n        return -EINVAL;\n    /* The checkpoint cannot be ahead of the last committed sequence. */\n    if (j->commit_seq == 0)\n        return 0;   /* nothing committed yet */\n\n    j->checkpoint_seq = j->commit_seq;\n    return 0;\n}\n\n/* Retrieve uncommitted entries that are newer than the last checkpoint. */\ns32 journal_get_replay_entries(journal_t *j, journal_entry_t *entries, int max_entries)\n{\n    if (!j || !entries || max_entries <= 0)\n        return -EINVAL;\n\n    int copied = 0;\n    for (int i = 0; i < j->count && copied < max_entries; i++) {\n        journal_entry_t *e = &j->entries[i];\n        if (e->seq_num > j->checkpoint_seq && !e->committed) {\n            entries[copied++] = *e;   /* shallow copy is fine \u2013 all fields are POD */\n        }\n    }\n    return copied;\n}\n\n/* Return the count of entries that are not yet committed. */\nu32 journal_uncommitted_count(journal_t *j)\n{\n    if (!j)\n        return 0;\n    u32 cnt = 0;\n    for (int i = 0; i < j->count; i++) {\n        if (!j->entries[i].committed)\n            cnt++;\n    }\n    return cnt;\n}\n\n/* Prune (delete) committed entries that are before the current checkpoint. */\nint journal_prune(journal_t *j)\n{\n    if (!j)\n        return -EINVAL;\n    if (j->checkpoint_seq == 0)\n        return 0;   /* nothing to prune yet */\n\n    int dst = 0;   /* index for compacted array */\n    for (int src = 0; src < j->count; src++) {\n        journal_entry_t *e = &j->entries[src];\n        bool keep = !(e->committed && e->seq_num <= j->checkpoint_seq);\n        if (keep) {\n            if (dst != src)\n                j->entries[dst] = *e;\n            dst++;\n        }\n    }\n    /* Zero out the now\u2011unused tail of the array for cleanliness */\n    if (dst < j->count)\n        memset(&j->entries[dst], 0, sizeof(journal_entry_t) * (j->count - dst));\n    j->count = dst;\n    return 0;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "tests_passed": 12,
+    "tests_total": 12,
+    "passed_tests": [
+      "log create",
+      "multiple ops",
+      "commit",
+      "log rename",
+      "checkpoint",
+      "prune",
+      "seq order",
+      "stress 500 ops",
+      "checkpoint replay",
+      "prune uncommitted",
+      "rename paths",
+      "seq continuity"
+    ],
+    "failed_tests": [],
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "student_time": 0.206416,
+    "reference_time": 0.215925,
+    "performance_ratio": 0.9559615607271043,
+    "output": "Test 1 (log create): PASS\nTest 2 (multiple ops): PASS\nTest 3 (commit): PASS\nTest 4 (log rename): PASS\nTest 5 (checkpoint): PASS\nTest 6 (prune): PASS\nTest 7 (seq order): PASS\nTest 8 (stress 500 ops): PASS\nTest 9 (checkpoint replay): PASS\nTest 10 (prune uncommitted): PASS\nTest 11 (rename paths): PASS\nTest 12 (seq continuity): PASS\nScore: 12/12\nPERF_TIME: 0.206416\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

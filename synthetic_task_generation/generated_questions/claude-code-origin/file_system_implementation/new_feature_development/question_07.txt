@@ -1,0 +1,203 @@
+# New Feature Development Question 7: Access Control Lists (ACL)
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** File System Implementation, ACL, Permissions
+**Language:** C
+
+**Task:**
+Add ACL support for fine-grained access control beyond traditional Unix permissions.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_ACL_ENTRIES 16
+#define PERM_READ 0x04
+#define PERM_WRITE 0x02
+#define PERM_EXEC 0x01
+
+typedef enum {
+    ACL_USER,
+    ACL_GROUP,
+    ACL_OTHER
+} ACLType;
+
+struct acl_entry {
+    ACLType type;
+    uint32_t id;  /* uid or gid */
+    uint8_t perms;
+    bool valid;
+};
+
+struct file_acl {
+    struct acl_entry entries[MAX_ACL_ENTRIES];
+    int count;
+    uint8_t default_perms;
+};
+
+void acl_init(struct file_acl *acl);
+int acl_add(struct file_acl *acl, ACLType type, uint32_t id, uint8_t perms);
+int acl_remove(struct file_acl *acl, ACLType type, uint32_t id);
+bool acl_check(struct file_acl *acl, uint32_t uid, uint32_t gid, uint8_t requested);
+int acl_get_perms(struct file_acl *acl, ACLType type, uint32_t id);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_ACL_ENTRIES 16
+#define PERM_READ 0x04
+#define PERM_WRITE 0x02
+#define PERM_EXEC 0x01
+
+typedef enum {
+    ACL_USER,
+    ACL_GROUP,
+    ACL_OTHER
+} ACLType;
+
+struct acl_entry {
+    ACLType type;
+    uint32_t id;
+    uint8_t perms;
+    bool valid;
+};
+
+struct file_acl {
+    struct acl_entry entries[MAX_ACL_ENTRIES];
+    int count;
+    uint8_t default_perms;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct file_acl acl;
+    int passed = 0;
+
+    acl_init(&acl);
+
+    /* Test 1: Add user permission */
+    acl_add(&acl, ACL_USER, 1000, PERM_READ | PERM_WRITE);
+    if (acl_get_perms(&acl, ACL_USER, 1000) == (PERM_READ | PERM_WRITE)) {
+        printf("Test 1 (add user): PASS\n"); passed++;
+    } else { printf("Test 1 (add user): FAIL\n"); }
+
+    /* Test 2: Check permission */
+    if (acl_check(&acl, 1000, 0, PERM_READ)) {
+        printf("Test 2 (check read): PASS\n"); passed++;
+    } else { printf("Test 2 (check read): FAIL\n"); }
+
+    /* Test 3: Deny permission */
+    if (!acl_check(&acl, 1000, 0, PERM_EXEC)) {
+        printf("Test 3 (deny exec): PASS\n"); passed++;
+    } else { printf("Test 3 (deny exec): FAIL\n"); }
+
+    /* Test 4: Remove ACL entry */
+    acl_remove(&acl, ACL_USER, 1000);
+    if (acl_get_perms(&acl, ACL_USER, 1000) < 0) {
+        printf("Test 4 (remove): PASS\n"); passed++;
+    } else { printf("Test 4 (remove): FAIL\n"); }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void acl_init(struct file_acl *acl) {
+    memset(acl, 0, sizeof(struct file_acl));
+    acl->count = 0;
+    acl->default_perms = 0;
+}
+
+int acl_add(struct file_acl *acl, ACLType type, uint32_t id, uint8_t perms) {
+    /* Update if exists */
+    for (int i = 0; i < MAX_ACL_ENTRIES; i++) {
+        if (acl->entries[i].valid &&
+            acl->entries[i].type == type &&
+            acl->entries[i].id == id) {
+            acl->entries[i].perms = perms;
+            return 0;
+        }
+    }
+
+    /* Add new */
+    for (int i = 0; i < MAX_ACL_ENTRIES; i++) {
+        if (!acl->entries[i].valid) {
+            acl->entries[i].type = type;
+            acl->entries[i].id = id;
+            acl->entries[i].perms = perms;
+            acl->entries[i].valid = true;
+            acl->count++;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+int acl_remove(struct file_acl *acl, ACLType type, uint32_t id) {
+    for (int i = 0; i < MAX_ACL_ENTRIES; i++) {
+        if (acl->entries[i].valid &&
+            acl->entries[i].type == type &&
+            acl->entries[i].id == id) {
+            acl->entries[i].valid = false;
+            acl->count--;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+bool acl_check(struct file_acl *acl, uint32_t uid, uint32_t gid, uint8_t requested) {
+    /* Check user-specific entry first */
+    for (int i = 0; i < MAX_ACL_ENTRIES; i++) {
+        if (acl->entries[i].valid &&
+            acl->entries[i].type == ACL_USER &&
+            acl->entries[i].id == uid) {
+            return (acl->entries[i].perms & requested) == requested;
+        }
+    }
+
+    /* Check group entry */
+    for (int i = 0; i < MAX_ACL_ENTRIES; i++) {
+        if (acl->entries[i].valid &&
+            acl->entries[i].type == ACL_GROUP &&
+            acl->entries[i].id == gid) {
+            return (acl->entries[i].perms & requested) == requested;
+        }
+    }
+
+    /* Fall back to other */
+    for (int i = 0; i < MAX_ACL_ENTRIES; i++) {
+        if (acl->entries[i].valid &&
+            acl->entries[i].type == ACL_OTHER) {
+            return (acl->entries[i].perms & requested) == requested;
+        }
+    }
+
+    return (acl->default_perms & requested) == requested;
+}
+
+int acl_get_perms(struct file_acl *acl, ACLType type, uint32_t id) {
+    for (int i = 0; i < MAX_ACL_ENTRIES; i++) {
+        if (acl->entries[i].valid &&
+            acl->entries[i].type == type &&
+            acl->entries[i].id == id) {
+            return acl->entries[i].perms;
+        }
+    }
+    return -1;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 4 points

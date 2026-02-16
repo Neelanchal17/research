@@ -1,0 +1,100 @@
+# Debugging Question 4: File Operation Timing Issue (Linux VFS Compatible)
+
+## Background
+Time-of-Check to Time-of-Use (TOCTOU) races are a classic security concern. The Linux kernel avoids this by using file descriptors rather than paths after initial open. The `fstat()` syscall operates on an open fd, not a path. The `openat()` family of syscalls with `O_NOFOLLOW` helps prevent symlink races. The kernel's `inode_permission()` in `fs/namei.c` checks permissions atomically with the lookup. Using `fchown()`, `fchmod()`, and `fstat()` on open file descriptors is the secure pattern.
+
+## Linux Source Files Reference
+- `fs/namei.c` - path_lookupat with atomic permission checking
+- `fs/stat.c` - fstat vs stat (fd-based vs path-based)
+- `fs/open.c` - openat with O_NOFOLLOW
+- `include/uapi/linux/fcntl.h` - O_NOFOLLOW flag
+
+## Context
+A file ownership check passes validation, but moments later the actual write goes to a different file owned by root. The attack works reliably on multi-user systems.
+
+
+## Buggy Code
+
+The following code contains a bug:
+
+```c
+ 1  #include <stdio.h>
+ 2  #include <stdlib.h>
+ 3  #include <unistd.h>
+ 4  #include <fcntl.h>
+ 5  #include <sys/stat.h>
+ 6
+ 7  #define ALLOWED_UID 1000
+ 8
+ 9  int write_if_owner(const char *path, const char *data, size_t len) {
+10      struct stat st;
+11
+12      if (stat(path, &st) != 0) {
+13          return -1;
+14      }
+15
+16      if (st.st_uid != ALLOWED_UID) {
+17          return -2;
+18      }
+19
+20      int fd = open(path, O_WRONLY);
+21      if (fd < 0) {
+22          return -3;
+23      }
+24
+25      write(fd, data, len);
+26      close(fd);
+27      return 0;
+28  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Integer overflow in uid comparison at line 16
+B) Race condition at lines 12-20 - file can change between stat() and open()
+C) Permission bit masking error at line 16
+D) Buffer overflow in path handling at line 12
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define ALLOWED_UID 1000
+
+/* Helper functions available */
+int stat(const char *path, struct stat *st);
+int fstat(int fd, struct stat *st);
+int open(const char *path, int flags, ...);
+ssize_t write(int fd, const void *buf, size_t count);
+int close(int fd);
+
+/**
+ * Writes data to a file only if the file is owned by the allowed user, avoiding TOCTOU race conditions.
+ * @param path Path to the file to write (must not be NULL)
+ * @param data Pointer to data buffer to write (must not be NULL)
+ * @param len Number of bytes to write
+ * @return 0 on success, -1 if stat fails, -2 if not owner, -3 if open fails
+ */
+int write_if_owner(const char *path, const char *data, size_t len);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

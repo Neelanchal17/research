@@ -1,0 +1,193 @@
+# New Feature Development Question 8: Directory Indexing
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** File System Implementation, Directory Index, B-Tree
+**Language:** C
+
+**Task:**
+Add hash-based directory indexing for fast file lookup in large directories.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define HASH_BUCKETS 64
+#define MAX_ENTRIES_PER_BUCKET 8
+#define MAX_NAME_LEN 64
+
+struct dir_index_entry {
+    char name[MAX_NAME_LEN];
+    uint32_t inode;
+    bool valid;
+};
+
+struct dir_bucket {
+    struct dir_index_entry entries[MAX_ENTRIES_PER_BUCKET];
+    int count;
+};
+
+struct dir_index {
+    struct dir_bucket buckets[HASH_BUCKETS];
+    int total_entries;
+};
+
+void idx_init(struct dir_index *idx);
+uint32_t idx_hash(const char *name);
+int idx_insert(struct dir_index *idx, const char *name, uint32_t inode);
+int idx_lookup(struct dir_index *idx, const char *name);
+int idx_remove(struct dir_index *idx, const char *name);
+int idx_count(struct dir_index *idx);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define HASH_BUCKETS 16
+#define MAX_ENTRIES_PER_BUCKET 4
+#define MAX_NAME_LEN 32
+
+struct dir_index_entry {
+    char name[MAX_NAME_LEN];
+    uint32_t inode;
+    bool valid;
+};
+
+struct dir_bucket {
+    struct dir_index_entry entries[MAX_ENTRIES_PER_BUCKET];
+    int count;
+};
+
+struct dir_index {
+    struct dir_bucket buckets[HASH_BUCKETS];
+    int total_entries;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct dir_index idx;
+    int passed = 0;
+
+    idx_init(&idx);
+
+    /* Test 1: Insert and lookup */
+    idx_insert(&idx, "file.txt", 100);
+    if (idx_lookup(&idx, "file.txt") == 100) {
+        printf("Test 1 (insert/lookup): PASS\n"); passed++;
+    } else { printf("Test 1 (insert/lookup): FAIL\n"); }
+
+    /* Test 2: Multiple entries */
+    idx_insert(&idx, "data.bin", 200);
+    idx_insert(&idx, "readme.md", 300);
+    if (idx_count(&idx) == 3) {
+        printf("Test 2 (multiple): PASS\n"); passed++;
+    } else { printf("Test 2 (multiple): FAIL\n"); }
+
+    /* Test 3: Remove entry */
+    idx_remove(&idx, "data.bin");
+    if (idx_lookup(&idx, "data.bin") < 0 && idx_count(&idx) == 2) {
+        printf("Test 3 (remove): PASS\n"); passed++;
+    } else { printf("Test 3 (remove): FAIL\n"); }
+
+    /* Test 4: Hash distribution */
+    idx_init(&idx);
+    for (int i = 0; i < 20; i++) {
+        char name[32];
+        snprintf(name, sizeof(name), "file_%d", i);
+        idx_insert(&idx, name, 1000 + i);
+    }
+    if (idx_count(&idx) == 20 && idx_lookup(&idx, "file_15") == 1015) {
+        printf("Test 4 (hash dist): PASS\n"); passed++;
+    } else { printf("Test 4 (hash dist): FAIL\n"); }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void idx_init(struct dir_index *idx) {
+    memset(idx, 0, sizeof(struct dir_index));
+    idx->total_entries = 0;
+}
+
+uint32_t idx_hash(const char *name) {
+    uint32_t hash = 5381;
+    int c;
+    while ((c = *name++)) {
+        hash = ((hash << 5) + hash) + c;
+    }
+    return hash % HASH_BUCKETS;
+}
+
+int idx_insert(struct dir_index *idx, const char *name, uint32_t inode) {
+    uint32_t bucket = idx_hash(name);
+    struct dir_bucket *b = &idx->buckets[bucket];
+
+    /* Check for duplicate */
+    for (int i = 0; i < MAX_ENTRIES_PER_BUCKET; i++) {
+        if (b->entries[i].valid &&
+            strcmp(b->entries[i].name, name) == 0) {
+            b->entries[i].inode = inode;
+            return 0;
+        }
+    }
+
+    /* Find empty slot */
+    for (int i = 0; i < MAX_ENTRIES_PER_BUCKET; i++) {
+        if (!b->entries[i].valid) {
+            strncpy(b->entries[i].name, name, MAX_NAME_LEN - 1);
+            b->entries[i].inode = inode;
+            b->entries[i].valid = true;
+            b->count++;
+            idx->total_entries++;
+            return 0;
+        }
+    }
+    return -1;  /* Bucket full */
+}
+
+int idx_lookup(struct dir_index *idx, const char *name) {
+    uint32_t bucket = idx_hash(name);
+    struct dir_bucket *b = &idx->buckets[bucket];
+
+    for (int i = 0; i < MAX_ENTRIES_PER_BUCKET; i++) {
+        if (b->entries[i].valid &&
+            strcmp(b->entries[i].name, name) == 0) {
+            return b->entries[i].inode;
+        }
+    }
+    return -1;
+}
+
+int idx_remove(struct dir_index *idx, const char *name) {
+    uint32_t bucket = idx_hash(name);
+    struct dir_bucket *b = &idx->buckets[bucket];
+
+    for (int i = 0; i < MAX_ENTRIES_PER_BUCKET; i++) {
+        if (b->entries[i].valid &&
+            strcmp(b->entries[i].name, name) == 0) {
+            b->entries[i].valid = false;
+            b->count--;
+            idx->total_entries--;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+int idx_count(struct dir_index *idx) {
+    return idx->total_entries;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 4 points

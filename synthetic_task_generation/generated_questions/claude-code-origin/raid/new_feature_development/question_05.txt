@@ -1,0 +1,287 @@
+# New Feature Development Question 5: RAID Write-Back Cache
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Medium
+**Topics:** RAID, Write Cache, Write-Back, Flush Policy
+**Language:** C
+
+**Task:**
+Implement a write-back cache for a RAID array that batches writes before
+committing to disk. The cache should support configurable size limits and
+provide flush-on-demand functionality for data safety.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define BLOCK_SIZE 64
+#define MAX_CACHE_ENTRIES 32
+#define NUM_DISKS 5
+#define NUM_STRIPES 100
+
+typedef struct {
+    int stripe;
+    int disk;
+    uint8_t data[BLOCK_SIZE];
+    bool dirty;
+    int age;
+} CacheEntry;
+
+typedef struct {
+    uint8_t disks[NUM_DISKS][NUM_STRIPES][BLOCK_SIZE];
+    CacheEntry cache[MAX_CACHE_ENTRIES];
+    int cache_count;
+    int max_cache_size;
+    int total_writes;
+    int cache_hits;
+    int flushes;
+} CachedRAID;
+
+/* Initialize cached RAID with max cache entries */
+void cache_init(CachedRAID *array, int max_entries);
+
+/* Write through cache */
+int cache_write(CachedRAID *array, int stripe, int disk, uint8_t *data);
+
+/* Read with cache check */
+int cache_read(CachedRAID *array, int stripe, int disk, uint8_t *output);
+
+/* Flush all dirty entries to disk */
+int cache_flush(CachedRAID *array);
+
+/* Get cache hit ratio (0-100) */
+int cache_hit_ratio(CachedRAID *array);
+
+/* Get number of dirty entries */
+int cache_dirty_count(CachedRAID *array);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define BLOCK_SIZE 8
+#define MAX_CACHE_ENTRIES 8
+#define NUM_DISKS 5
+#define NUM_STRIPES 10
+
+typedef struct {
+    int stripe;
+    int disk;
+    uint8_t data[BLOCK_SIZE];
+    bool dirty;
+    int age;
+} CacheEntry;
+
+typedef struct {
+    uint8_t disks[NUM_DISKS][NUM_STRIPES][BLOCK_SIZE];
+    CacheEntry cache[MAX_CACHE_ENTRIES];
+    int cache_count;
+    int max_cache_size;
+    int total_writes;
+    int cache_hits;
+    int flushes;
+} CachedRAID;
+
+__STUDENT_CODE__
+
+int main() {
+    CachedRAID array;
+    uint8_t data[BLOCK_SIZE];
+    uint8_t output[BLOCK_SIZE];
+    int passed = 0;
+
+    /* Test 1: Write goes to cache */
+    cache_init(&array, 8);
+    memset(data, 0xAA, BLOCK_SIZE);
+    cache_write(&array, 0, 0, data);
+
+    if (cache_dirty_count(&array) == 1) {
+        printf("Test 1 (write to cache): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (write to cache): FAIL\n");
+    }
+
+    /* Test 2: Read from cache hits */
+    cache_init(&array, 8);
+    memset(data, 0xBB, BLOCK_SIZE);
+    cache_write(&array, 1, 1, data);
+    cache_read(&array, 1, 1, output);
+
+    if (memcmp(output, data, BLOCK_SIZE) == 0) {
+        printf("Test 2 (read from cache): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (read from cache): FAIL\n");
+    }
+
+    /* Test 3: Flush writes to disk */
+    cache_init(&array, 8);
+    memset(data, 0xCC, BLOCK_SIZE);
+    cache_write(&array, 2, 2, data);
+    cache_flush(&array);
+
+    if (cache_dirty_count(&array) == 0 &&
+        memcmp(array.disks[2][2], data, BLOCK_SIZE) == 0) {
+        printf("Test 3 (flush to disk): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (flush to disk): FAIL\n");
+    }
+
+    /* Test 4: Cache eviction when full */
+    cache_init(&array, 4);
+    for (int i = 0; i < 6; i++) {
+        memset(data, i, BLOCK_SIZE);
+        cache_write(&array, i, 0, data);
+    }
+
+    /* Should have evicted some entries */
+    if (cache_dirty_count(&array) <= 4 && array.flushes > 0) {
+        printf("Test 4 (cache eviction): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (cache eviction): FAIL (dirty=%d, flushes=%d)\n",
+               cache_dirty_count(&array), array.flushes);
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void cache_init(CachedRAID *array, int max_entries) {
+    memset(array, 0, sizeof(CachedRAID));
+    array->max_cache_size = max_entries;
+    if (array->max_cache_size > MAX_CACHE_ENTRIES) {
+        array->max_cache_size = MAX_CACHE_ENTRIES;
+    }
+    array->cache_count = 0;
+    array->total_writes = 0;
+    array->cache_hits = 0;
+    array->flushes = 0;
+}
+
+static int find_cache_entry(CachedRAID *array, int stripe, int disk) {
+    for (int i = 0; i < array->cache_count; i++) {
+        if (array->cache[i].stripe == stripe &&
+            array->cache[i].disk == disk) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void evict_oldest(CachedRAID *array) {
+    if (array->cache_count == 0) return;
+
+    /* Find oldest entry */
+    int oldest = 0;
+    for (int i = 1; i < array->cache_count; i++) {
+        if (array->cache[i].age > array->cache[oldest].age) {
+            oldest = i;
+        }
+    }
+
+    /* Write to disk if dirty */
+    if (array->cache[oldest].dirty) {
+        int s = array->cache[oldest].stripe;
+        int d = array->cache[oldest].disk;
+        memcpy(array->disks[d][s], array->cache[oldest].data, BLOCK_SIZE);
+        array->flushes++;
+    }
+
+    /* Remove entry */
+    for (int i = oldest; i < array->cache_count - 1; i++) {
+        array->cache[i] = array->cache[i + 1];
+    }
+    array->cache_count--;
+}
+
+int cache_write(CachedRAID *array, int stripe, int disk, uint8_t *data) {
+    array->total_writes++;
+
+    /* Age all entries */
+    for (int i = 0; i < array->cache_count; i++) {
+        array->cache[i].age++;
+    }
+
+    /* Check if already in cache */
+    int idx = find_cache_entry(array, stripe, disk);
+    if (idx >= 0) {
+        memcpy(array->cache[idx].data, data, BLOCK_SIZE);
+        array->cache[idx].dirty = true;
+        array->cache[idx].age = 0;
+        array->cache_hits++;
+        return 0;
+    }
+
+    /* Evict if full */
+    while (array->cache_count >= array->max_cache_size) {
+        evict_oldest(array);
+    }
+
+    /* Add new entry */
+    idx = array->cache_count++;
+    array->cache[idx].stripe = stripe;
+    array->cache[idx].disk = disk;
+    memcpy(array->cache[idx].data, data, BLOCK_SIZE);
+    array->cache[idx].dirty = true;
+    array->cache[idx].age = 0;
+
+    return 0;
+}
+
+int cache_read(CachedRAID *array, int stripe, int disk, uint8_t *output) {
+    /* Check cache first */
+    int idx = find_cache_entry(array, stripe, disk);
+    if (idx >= 0) {
+        memcpy(output, array->cache[idx].data, BLOCK_SIZE);
+        array->cache[idx].age = 0;
+        array->cache_hits++;
+        return 0;
+    }
+
+    /* Read from disk */
+    memcpy(output, array->disks[disk][stripe], BLOCK_SIZE);
+    return 0;
+}
+
+int cache_flush(CachedRAID *array) {
+    for (int i = 0; i < array->cache_count; i++) {
+        if (array->cache[i].dirty) {
+            int s = array->cache[i].stripe;
+            int d = array->cache[i].disk;
+            memcpy(array->disks[d][s], array->cache[i].data, BLOCK_SIZE);
+            array->cache[i].dirty = false;
+            array->flushes++;
+        }
+    }
+    return 0;
+}
+
+int cache_hit_ratio(CachedRAID *array) {
+    if (array->total_writes == 0) return 0;
+    return (array->cache_hits * 100) / array->total_writes;
+}
+
+int cache_dirty_count(CachedRAID *array) {
+    int count = 0;
+    for (int i = 0; i < array->cache_count; i++) {
+        if (array->cache[i].dirty) count++;
+    }
+    return count;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 4 points
+- Pass threshold: 4/4 (100%)

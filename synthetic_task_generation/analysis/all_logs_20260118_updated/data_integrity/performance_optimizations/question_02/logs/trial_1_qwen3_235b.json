@@ -1,0 +1,36 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-13T15:49:15.584814",
+  "model": "sglang-qwen3-235b",
+  "question_path": "data_integrity/performance_optimizations/question_02",
+  "input_tokens": 1690,
+  "output_tokens": 978,
+  "llm_response": {
+    "code": "/* Kernel-compatible parallel scrubber design */\nstruct parallel_scrub_ctx {\n    struct btrfs_fs_info *fs_info;\n    struct workqueue_struct *scrub_wq;\n    atomic_t active_workers;\n    int max_parallel;\n    struct list_head disk_list;\n    spinlock_t lock;\n    /* Error tracking per device */\n    struct {\n        struct btrfs_device *dev;\n        u32 error_count;\n        unsigned long last_error_jiffies;\n    } device_errors[MAX_DEVICES];\n};\n\n/* Throttling based on time of day */\nstatic int get_current_parallelism(struct parallel_scrub_ctx *ctx)\n{\n    struct tm tm;\n    time64_to_tm(ktime_get_real_seconds(), 0, &tm);\n\n    /* Reduce parallelism during business hours (8-18) */\n    if (tm.tm_hour >= 8 && tm.tm_hour < 18)\n        return ctx->max_parallel / 2;\n    return ctx->max_parallel;\n}\n\n/* Priority queue for error-prone disks */\nstatic void prioritize_disks(struct parallel_scrub_ctx *ctx)\n{\n    /* Sort by error_count descending using list_sort() */\n    list_sort(NULL, &ctx->disk_list, compare_error_count);\n}\n\nstatic void compare_error_count(void *priv, struct list_head *a, struct list_head *b)\n{\n    struct btrfs_device *dev_a = list_entry(a, struct btrfs_device, scrub_list);\n    struct btrfs_device *dev_b = list_entry(b, struct btrfs_device, scrub_list);\n    u32 error_a = 0, error_b = 0;\n    int i;\n\n    for (i = 0; i < MAX_DEVICES; i++) {\n        if (ctx->device_errors[i].dev == dev_a) {\n            error_a = ctx->device_errors[i].error_count;\n        }\n        if (ctx->device_errors[i].dev == dev_b) {\n            error_b = ctx->device_errors[i].error_count;\n        }\n    }\n\n    return error_b - error_a;\n}\n\nstatic void scrub_one_disk(struct work_struct *work)\n{\n    struct btrfs_device *dev = container_of(work, struct btrfs_device, scrub_work);\n    struct parallel_scrub_ctx *ctx = dev->scrub_ctx;\n\n    /* Perform actual scrubbing operation */\n    btrfs_scrub_dev(ctx->fs_info, dev, 0, dev->total_bytes, 0);\n\n    atomic_dec(&ctx->active_workers);\n    wake_up(&ctx->wait_queue);\n}\n\nvoid start_parallel_scrub(struct parallel_scrub_ctx *ctx)\n{\n    struct btrfs_device *dev;\n    struct list_head *pos, *next;\n    int current_parallelism = get_current_parallelism(ctx);\n\n    prioritize_disks(ctx);\n\n    list_for_each_safe(pos, next, &ctx->disk_list) {\n        if (atomic_read(&ctx->active_workers) >= current_parallelism)\n            break;\n\n        dev = list_entry(pos, struct btrfs_device, scrub_list);\n        list_del(pos);\n        INIT_WORK(&dev->scrub_work, scrub_one_disk);\n        atomic_inc(&ctx->active_workers);\n        queue_work(ctx->scrub_wq, &dev->scrub_work);\n    }\n}\n\nvoid track_device_error(struct parallel_scrub_ctx *ctx, struct btrfs_device *dev)\n{\n    int i;\n    for (i = 0; i < MAX_DEVICES; i++) {\n        if (ctx->device_errors[i].dev == NULL) {\n            ctx->device_errors[i].dev = dev;\n            ctx->device_errors[i].error_count = 1;\n            ctx->device_errors[i].last_error_jiffies = jiffies;\n            return;\n        } else if (ctx->device_errors[i].dev == dev) {\n            ctx->device_errors[i].error_count++;\n            ctx->device_errors[i].last_error_jiffies = jiffies;\n            return;\n        }\n    }\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "parallelization_covered": true,
+    "throttling_covered": true,
+    "calculation_covered": true,
+    "parallelization_keywords_found": [
+      "parallel",
+      "max_parallel",
+      "worker"
+    ],
+    "throttling_keywords_found": [
+      "throttl",
+      "reduce",
+      "business hours"
+    ],
+    "calculation_keywords_found": [
+      "priorit",
+      "error"
+    ]
+  },
+  "error": null,
+  "prompt_length": 3098,
+  "total_tokens": 2668
+}

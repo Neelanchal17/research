@@ -1,0 +1,21 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T21:34:09.852973",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_212347",
+  "question_path": "raid/performance_optimizations/question_07",
+  "input_tokens": 724,
+  "output_tokens": 1271,
+  "total_tokens": 1995,
+  "prompt_length": 2904,
+  "llm_response": {
+    "code": "/*\n * Simple coalescing implementation for io_requests.\n * Merges adjacent or overlapping requests on the same stripe, disk, and direction.\n */\n\n#include <stddef.h>\n#include <stdbool.h>\n\n/* Assume the structs and constants are defined in the harness */\n\nint coalesce_flush(struct coalescer *c)\n{\n    int i, flushed = 0;\n    if (!c)\n        return 0;\n\n    for (i = 0; i < c->pending_count; ++i) {\n        c->disk_ops++;\n        c->total_bytes += c->pending[i].length;\n        flushed++;\n    }\n    c->pending_count = 0;\n    return flushed;\n}\n\nvoid coalesce_init(struct coalescer *c)\n{\n    if (!c)\n        return;\n    c->pending_count = 0;\n    c->disk_ops = 0;\n    c->total_bytes = 0;\n}\n\nstatic bool can_merge(const struct io_request *a, const struct io_request *b)\n{\n    if (a->stripe != b->stripe)\n        return false;\n    if (a->disk != b->disk)\n        return false;\n    if (a->is_write != b->is_write)\n        return false;\n\n    int a_end = a->offset + a->length;\n    int b_end = b->offset + b->length;\n\n    /* Adjacent or overlapping */\n    if (a_end == b->offset || b_end == a->offset)\n        return true;\n    if ((a->offset <= b->offset && a_end >= b->offset) ||\n        (b->offset <= a->offset && b_end >= a->offset))\n        return true;\n    return false;\n}\n\nstatic void merge_requests(struct io_request *dest, const struct io_request *src)\n{\n    int start = dest->offset < src->offset ? dest->offset : src->offset;\n    int end_a = dest->offset + dest->length;\n    int end_b = src->offset + src->length;\n    int end = end_a > end_b ? end_a : end_b;\n    dest->offset = start;\n    dest->length = end - start;\n    /* stripe, disk and is_write stay unchanged (they are equal) */\n}\n\nint coalesce_submit(struct coalescer *c, int stripe, int disk, int offset, int length, bool is_write)\n{\n    struct io_request new_req = { .stripe = stripe, .disk = disk, .offset = offset, .length = length, .is_write = is_write };\n    int i;\n\n    if (!c)\n        return -1;\n\n    /* Try to merge with an existing pending request */\n    for (i = 0; i < c->pending_count; ++i) {\n        if (can_merge(&c->pending[i], &new_req)) {\n            merge_requests(&c->pending[i], &new_req);\n            return 0; /* merged, no new entry */\n        }\n    }\n\n    /* No merge possible \u2013 add to pending list */\n    if (c->pending_count >= MAX_PENDING) {\n        /* Flush existing pending requests before adding new one */\n        coalesce_flush(c);\n    }\n\n    if (c->pending_count < MAX_PENDING) {\n        c->pending[c->pending_count++] = new_req;\n        return 0;\n    }\n\n    /* Should not reach here, but if we do, treat as error */\n    return -1;\n}\n\ndouble get_avg_io_size(struct coalescer *c)\n{\n    if (!c || c->disk_ops == 0)\n        return 0.0;\n    return (double)c->total_bytes / (double)c->disk_ops;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0
+  },
+  "error": null,
+  "error_traceback": null
+}

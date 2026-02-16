@@ -1,0 +1,71 @@
+# Inode Type Corruption
+
+## Background
+
+Each inode has a **type field** that indicates whether it represents:
+- A file ('f'): Data block contains raw file data
+- A directory ('d'): Data block contains (name, inode) tuples
+
+If the type field is corrupted, the file system will misinterpret the inode's data block contents:
+- A file treated as a directory: Raw data bytes are parsed as (name, inode) tuples, creating garbage entries
+- A directory treated as a file: Directory entries are interpreted as raw data
+
+This corruption is particularly dangerous because:
+1. It affects how the kernel interprets block contents
+2. It can cause system crashes or security vulnerabilities
+3. Detection requires examining data block contents
+
+Consider two corruption scenarios:
+
+**Scenario A (File type changed to Directory):**
+```
+Before: Inode 5: [f a:3 r:1] -- file with data "Hello World"
+After:  Inode 5: [d a:3 r:1] -- now claims to be a directory
+Data block 3 still contains: "Hello World" (text data, not directory entries)
+```
+
+**Scenario B (Directory type changed to File):**
+```
+Before: Inode 6: [d a:4 r:2] -- directory with entries [(.,6) (..,0) (readme,7)]
+After:  Inode 6: [f a:4 r:2] -- now claims to be a file
+Data block 4 still contains: directory structure bytes
+```
+
+Full file system state (Scenario B is active):
+```
+Inode bitmap: 1111111100000000
+Inodes:       [d a:0 r:3] [f a:1 r:1] [f a:2 r:1] [d a:3 r:2] [f a:-1 r:1] [f a:5 r:1] [f a:4 r:2] [f a:6 r:1] [] [] [] [] [] [] [] []
+Data bitmap:  1111111000000000
+Data:         [(.,0) (..,0) (docs,3) (config,6)] [file1_data] [file2_data] [(.,3) (..,0) (sub,4) (log,5)] [(.,4) (..,3)] [log_data] [(.,6) (..,0) (readme,7)] [readme_data] [] [] [] [] [] [] [] []
+```
+Note: Inode 6 was originally a directory but its type has been corrupted to 'f'.
+
+## Question
+
+**Part A**: In Scenario A, if the file system tries to read inode 5 as a directory, what happens?
+Options:
+A) The file data "Hello World" is correctly displayed
+B) The bytes of "Hello World" are parsed as directory entries, creating invalid or garbage entries
+C) The operation fails with a clear error message
+D) The file is automatically converted back to correct type
+
+**Part B**: In Scenario B (active in the file system state), what evidence in data block 4 proves inode 6 should be a directory?
+Options:
+A) The block contains binary data
+B) The block contains valid directory entries with '.' pointing to 6 and '..' pointing to 0
+C) The block is empty
+D) The block contains the text "readme"
+
+**Part C**: How can a repair tool detect that inode 6's type is wrong in Scenario B?
+Options:
+A) By checking if the reference count matches the file size
+B) By verifying that the data block contents match the expected format for the declared type
+C) By comparing the inode number with the data bitmap
+D) By checking if any other inode points to the same block
+
+**Part D**: What is the correct repair action for inode 6 in Scenario B?
+Options:
+A) Delete the inode and free its data block
+B) Change the type from 'f' back to 'd' to match the data block contents
+C) Reformat the data block to contain file data
+D) Move the file to lost+found

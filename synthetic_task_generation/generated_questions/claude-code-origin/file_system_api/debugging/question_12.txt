@@ -1,0 +1,175 @@
+# Debugging Question 12: Hard Link Count Underflow
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** File System API, Hard Links, Inode Management
+**Language:** C
+
+**Context:**
+The following code manages hard link counts but has underflow bugs.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3
+  4  typedef struct {
+  5      int nlink;
+  6      bool in_use;
+  7      uint8_t data[256];
+  8  } inode_t;
+  9
+ 10  void inode_init(inode_t *inode) {
+ 11      inode->nlink = 1;  /* Initial link (from directory entry) */
+ 12      inode->in_use = true;
+ 13  }
+ 14
+ 15  void inode_link(inode_t *inode) {
+ 16      inode->nlink++;
+ 17  }
+ 18
+ 19  int inode_unlink(inode_t *inode) {
+ 20      inode->nlink--;  /* BUG: No check for underflow */
+ 21
+ 22      /* BUG: Should check if nlink reaches 0 to free inode */
+ 23      return inode->nlink;
+ 24  }
+ 25
+ 26  bool inode_should_free(inode_t *inode) {
+ 27      /* BUG: Doesn't check in_use */
+ 28      return inode->nlink == 0;
+ 29  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 20 (no underflow check), line 22-23 (should handle zero case), line 28 (doesn't check in_use)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 19  int inode_unlink(inode_t *inode) {
+ 20      if (!inode->in_use) {
+ 21          return -1;  /* Already freed */
+ 22      }
+ 23
+ 24      if (inode->nlink <= 0) {
+ 25          return -1;  /* Underflow protection */
+ 26      }
+ 27
+ 28      inode->nlink--;
+ 29
+ 30      if (inode->nlink == 0) {
+ 31          inode->in_use = false;  /* Mark for freeing */
+ 32      }
+ 33
+ 34      return inode->nlink;
+ 35  }
+ 36
+ 37  bool inode_should_free(inode_t *inode) {
+ 38      return inode->in_use && inode->nlink == 0;
+ 39  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef struct {
+    int nlink;
+    bool in_use;
+    uint8_t data[256];
+} inode_t;
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    inode_t inode;
+
+    /* Test 1: Basic link/unlink */
+    inode_init(&inode);
+    inode_link(&inode);  /* nlink = 2 */
+    int ret = inode_unlink(&inode);  /* nlink = 1 */
+    if (ret == 1 && inode.nlink == 1) {
+        printf("Test 1 (basic link/unlink): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (basic link/unlink): FAIL\n");
+    }
+
+    /* Test 2: Unlink to zero */
+    inode_init(&inode);
+    ret = inode_unlink(&inode);  /* nlink = 0 */
+    if (ret == 0 && !inode.in_use) {
+        printf("Test 2 (unlink to zero): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (unlink to zero): FAIL (ret=%d, in_use=%d)\n", ret, inode.in_use);
+    }
+
+    /* Test 3: Prevent underflow */
+    inode_init(&inode);
+    inode_unlink(&inode);  /* nlink = 0 */
+    ret = inode_unlink(&inode);  /* Should fail */
+    if (ret == -1) {
+        printf("Test 3 (prevent underflow): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (prevent underflow): FAIL (ret=%d, nlink=%d)\n", ret, inode.nlink);
+    }
+
+    /* Test 4: should_free only when appropriate */
+    inode_init(&inode);
+    if (!inode_should_free(&inode)) {  /* nlink = 1, should not free */
+        printf("Test 4 (should not free): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (should not free): FAIL\n");
+    }
+
+    /* Test 5: Multiple links then unlink all */
+    inode_init(&inode);
+    inode_link(&inode);  /* nlink = 2 */
+    inode_link(&inode);  /* nlink = 3 */
+    inode_unlink(&inode);  /* nlink = 2 */
+    inode_unlink(&inode);  /* nlink = 1 */
+    inode_unlink(&inode);  /* nlink = 0 */
+    if (inode.nlink == 0 && !inode.in_use) {
+        printf("Test 5 (multiple links): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (multiple links): FAIL\n");
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed == 5 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+
+    # Check line identification (30%)
+    if any(str(l) in line_answer for l in [20, 22, 23, 28]):
+        score += 0.3
+
+    # Compile and run (70%)
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+
+    return {"score": score}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

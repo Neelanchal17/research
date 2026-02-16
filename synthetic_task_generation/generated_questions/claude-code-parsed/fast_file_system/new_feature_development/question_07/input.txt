@@ -1,0 +1,134 @@
+# New Feature Development Question 7: Hierarchical Block Groups (bigalloc)
+
+## Background
+The ext4 bigalloc feature allows allocation in units of clusters (multiple blocks) rather than individual blocks. This is similar to hierarchical block group management where multiple small units are grouped. The feature reduces metadata overhead for large filesystems while maintaining allocation flexibility.
+
+## Linux Source Files to Reference
+- `fs/ext4/balloc.c` - ext4_claim_free_clusters(), cluster allocation
+- `fs/ext4/mballoc.c` - Cluster-aware multiblock allocation
+- `fs/ext4/ext4.h` - EXT4_FEATURE_RO_COMPAT_BIGALLOC
+- `fs/ext4/super.c` - Cluster size initialization
+
+## Problem Statement
+
+Design a hierarchical block group structure for ext4 that organizes block groups into a multi-level hierarchy for efficient management of very large filesystems.
+
+## Requirements
+
+1. Support at least 3 levels of hierarchy (region, zone, block group)
+2. Enable different allocation policies at each level
+3. Efficient navigation from file to block group to region
+4. Support for region-level statistics and quotas
+5. Scalable to petabyte-scale filesystems
+
+## Expected Design
+
+Provide a design and implementation in C using kernel types:
+
+```c
+#include <linux/types.h>
+
+#define EXT4_LEVEL_REGION     0
+#define EXT4_LEVEL_ZONE       1
+#define EXT4_LEVEL_BLOCKGROUP 2
+
+#define EXT4_ZONES_PER_REGION     16
+#define EXT4_BGS_PER_ZONE         64
+
+struct ext4_region {
+    u32 region_id;
+    u64 free_clusters;
+    u32 zone_count;
+    u32 policy_flags;
+};
+
+struct ext4_zone {
+    u32 zone_id;
+    u32 region_id;
+    u64 free_clusters;
+    u32 bg_count;
+};
+
+struct ext4_hierarchical_bg {
+    struct ext4_region *regions;
+    struct ext4_zone *zones;
+    u32 region_count;
+    u32 zone_count;
+    u32 *zone_to_region;
+    u32 *bg_to_zone;
+};
+
+/*
+ * Key functions to implement:
+ * - ext4_hier_init(): Initialize hierarchical structure
+ * - ext4_get_hierarchy_path(): Get region/zone/bg for a block
+ * - ext4_find_allocation_target(): Find best location using hierarchy
+ * - ext4_update_hierarchy_stats(): Update statistics after allocation
+ */
+
+/**
+ * Initialize the hierarchical block group structure.
+ * @param hbg Pointer to the hierarchical block group structure. Must not be NULL.
+ * @param total_groups Total number of block groups in the filesystem.
+ */
+void ext4_hier_init(struct ext4_hierarchical_bg *hbg, u32 total_groups);
+
+/**
+ * Get the region and zone containing a specific block group.
+ * @param hbg Pointer to the hierarchical block group structure. Must not be NULL.
+ * @param bg Block group number to look up.
+ * @param region Pointer to store the region number.
+ * @param zone Pointer to store the zone number.
+ */
+void ext4_get_hierarchy_path(struct ext4_hierarchical_bg *hbg, u32 bg,
+                             u32 *region, u32 *zone);
+
+/**
+ * Find the best block group for allocation based on hierarchy and locality hints.
+ * @param hbg Pointer to the hierarchical block group structure. Must not be NULL.
+ * @param parent_inode_bg Block group of the parent inode.
+ * @param size_hint Expected size of the allocation in bytes.
+ * @return Target block group number for allocation.
+ */
+u32 ext4_find_allocation_target(struct ext4_hierarchical_bg *hbg,
+                                 u32 parent_inode_bg, u64 size_hint);
+
+/**
+ * Update hierarchy statistics after an allocation or deallocation.
+ * @param hbg Pointer to the hierarchical block group structure. Must not be NULL.
+ * @param bg Block group where the change occurred.
+ * @param cluster_delta Change in cluster count (positive for allocation, negative for deallocation).
+ */
+void ext4_update_hierarchy_stats(struct ext4_hierarchical_bg *hbg,
+                                  u32 bg, s64 cluster_delta);
+```
+
+## Submission Format
+
+Provide your design and implementation in C using kernel types and conventions. Your response should demonstrate understanding of:
+- The Linux ext4 block group architecture
+- Hierarchical organization for scalability
+- Multi-level allocation policies
+
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, layout is valid
+2. **Locality (30%)**: Data grouping, cylinder utilization
+3. **Performance (30%)**: Sequential and random access times
+
+Different allocation strategies may achieve different locality scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

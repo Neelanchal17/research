@@ -1,0 +1,27 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T23:01:43.905237",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "fast_file_system/debugging/question_12",
+  "input_tokens": 1108,
+  "output_tokens": 2386,
+  "total_tokens": 3494,
+  "prompt_length": 3976,
+  "llm_response": {
+    "answer": "A",
+    "code": "/*\n * Quota management implementation.\n *\n * The test harness provides the following definitions:\n *   typedef uint8_t  u8;   typedef uint16_t u16;   typedef uint32_t u32;   typedef uint64_t u64;\n *   typedef int8_t   s8;   typedef int16_t s16;   typedef int32_t s32;   typedef int64_t s64;\n *   struct quota {\n *       uint64_t uid;\n *       uint64_t bytes_used;\n *       uint64_t bytes_limit;\n *       uint32_t inodes_used;\n *       uint32_t inodes_limit;\n *   };\n *   struct quota_manager {\n *       struct quota *quotas;\n *       int count;\n *       int capacity;\n *   };\n *\n * The four functions below implement basic quota handling:\n *   - quota_get   : locate a quota entry for a given uid.\n *   - quota_set   : create or update a quota entry and its limits.\n *   - quota_charge: add consumption (bytes/inodes) while checking limits.\n *   - quota_check : preview consumption without modifying the entry.\n *\n * Limits of zero (0) are interpreted as \"no limit\".  The functions return\n * 0 on success and -1 on failure, setting errno to an appropriate value.\n */\n\n#include <errno.h>\n#include <stdlib.h>\n#include <string.h>\n\n/* Helper: find a quota entry. Returns pointer or NULL. */\nstatic struct quota *quota_find(struct quota_manager *mgr, uint64_t uid)\n{\n    if (!mgr || !mgr->quotas)\n        return NULL;\n    for (int i = 0; i < mgr->count; ++i) {\n        if (mgr->quotas[i].uid == uid)\n            return &mgr->quotas[i];\n    }\n    return NULL;\n}\n\nstruct quota *quota_get(struct quota_manager *mgr, uint64_t uid)\n{\n    return quota_find(mgr, uid);\n}\n\nint quota_set(struct quota_manager *mgr, uint64_t uid, uint64_t bytes_limit, uint32_t inodes_limit)\n{\n    struct quota *q;\n\n    if (!mgr)\n        return -1; /* invalid argument */\n\n    q = quota_find(mgr, uid);\n    if (q) {\n        /* Update existing entry \u2013 keep current usage */\n        q->bytes_limit = bytes_limit;\n        q->inodes_limit = inodes_limit;\n        return 0;\n    }\n\n    /* Need a new entry */\n    if (mgr->count == mgr->capacity) {\n        int new_cap = mgr->capacity ? mgr->capacity * 2 : 4;\n        struct quota *new_buf = realloc(mgr->quotas, new_cap * sizeof(*new_buf));\n        if (!new_buf) {\n            errno = ENOMEM;\n            return -1;\n        }\n        mgr->quotas = new_buf;\n        mgr->capacity = new_cap;\n    }\n\n    q = &mgr->quotas[mgr->count];\n    q->uid = uid;\n    q->bytes_used = 0;\n    q->inodes_used = 0;\n    q->bytes_limit = bytes_limit;\n    q->inodes_limit = inodes_limit;\n    mgr->count++;\n    return 0;\n}\n\nstatic int quota_check_limits(const struct quota *q, uint64_t add_bytes, uint32_t add_inodes, bool apply)\n{\n    uint64_t new_bytes;\n    uint32_t new_inodes;\n\n    /* Calculate prospective new usage, guarding against overflow */\n    if (add_bytes) {\n        if (q->bytes_used > UINT64_MAX - add_bytes) {\n            errno = EOVERFLOW;\n            return -1;\n        }\n        new_bytes = q->bytes_used + add_bytes;\n    } else {\n        new_bytes = q->bytes_used;\n    }\n\n    if (add_inodes) {\n        if (q->inodes_used > UINT32_MAX - add_inodes) {\n            errno = EOVERFLOW;\n            return -1;\n        }\n        new_inodes = q->inodes_used + add_inodes;\n    } else {\n        new_inodes = q->inodes_used;\n    }\n\n    /* Zero limit means \"no limit\" */\n    if (q->bytes_limit && new_bytes > q->bytes_limit) {\n        errno = ENOSPC;    /* out of quota */\n        return -1;\n    }\n    if (q->inodes_limit && new_inodes > q->inodes_limit) {\n        errno = ENOSPC;\n        return -1;\n    }\n\n    if (apply) {\n        /* Cast away constness \u2013 caller guarantees non\u2011const q */\n        struct quota *w = (struct quota *)q;\n        w->bytes_used = new_bytes;\n        w->inodes_used = new_inodes;\n    }\n    return 0;\n}\n\nint quota_charge(struct quota_manager *mgr, uint64_t uid, uint64_t bytes, uint32_t inodes)\n{\n    struct quota *q;\n\n    if (!mgr)\n        return -1;\n\n    q = quota_find(mgr, uid);\n    if (!q) {\n        /* No quota configured for this uid \u2013 treat as unlimited */\n        return 0;\n    }\n    return quota_check_limits(q, bytes, inodes, true);\n}\n\nint quota_check(struct quota_manager *mgr, uint64_t uid, uint64_t bytes, uint32_t inodes)\n{\n    struct quota *q;\n\n    if (!mgr)\n        return -1;\n\n    q = quota_find(mgr, uid);\n    if (!q) {\n        /* No quota -> always OK */\n        return 0;\n    }\n    return quota_check_limits(q, bytes, inodes, false);\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "mcq_correct": false,
+    "code_compiled": true,
+    "tests_passed": 4,
+    "tests_total": 4,
+    "output": "Test 1 (set): PASS\nTest 2 (within): PASS\nTest 3 (charge): PASS\nTest 4 (exceed): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

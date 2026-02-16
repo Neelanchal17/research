@@ -1,0 +1,25 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T22:29:11.280374",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "flash_ssd/performance_optimizations/question_08",
+  "input_tokens": 756,
+  "output_tokens": 2335,
+  "total_tokens": 3091,
+  "prompt_length": 2986,
+  "llm_response": {
+    "code": "/*\n * TRIM buffer management implementation\n *\n * The functions operate on a pre\u2011declared TRIMBuffer structure.\n * Memory is allocated with malloc()/free() as per the problem\n * constraints (kernel kmalloc is simulated by standard malloc).\n */\n\n#include <stdlib.h>\n#include <string.h>\n\n/* Destroy a previously initialised buffer */\nvoid tbuf_destroy(TRIMBuffer *tb)\n{\n    if (!tb)\n        return;\n    if (tb->pending)\n        free(tb->pending);\n    if (tb->timestamps)\n        free(tb->timestamps);\n    tb->pending = NULL;\n    tb->timestamps = NULL;\n    tb->pending_count = 0;\n    tb->batch_size = 0;\n    tb->timeout_ms = 0;\n    tb->batches_sent = 0;\n    tb->total_trims = 0;\n}\n\n/* Initialise the buffer.\n * n  : capacity (number of trim entries that can be stored)\n * n2 : batch size \u2013 how many entries trigger an immediate send\n */\nvoid tbuf_init(TRIMBuffer *tb, int n, int n2)\n{\n    if (!tb)\n        return;\n    tb->pending = (int *)malloc(sizeof(int) * n);\n    tb->timestamps = (int *)malloc(sizeof(int) * n);\n    if (!tb->pending || !tb->timestamps) {\n        tbuf_destroy(tb);\n        return;\n    }\n    tb->pending_count = 0;\n    tb->batch_size = n2;\n    /* A reasonable default timeout \u2013 tests may override it */\n    tb->timeout_ms = 100; /* 100 ms */\n    tb->batches_sent = 0;\n    tb->total_trims = 0;\n}\n\n/* Internal helper \u2013 send the current pending batch */\nstatic void __send_batch(TRIMBuffer *tb, int current_time)\n{\n    int i;\n    /* Accumulate total trims processed */\n    tb->total_trims += tb->pending_count;\n    tb->batches_sent++;\n    /* In a real driver we would issue the DSM command here. */\n    /* For latency calculation we simply reset the pending list. */\n    tb->pending_count = 0;\n    (void)current_time; /* unused in this simplified model */\n}\n\n/* Submit a new trim request identified by i with timestamp t */\nvoid tbuf_submit(TRIMBuffer *tb, int i, int t)\n{\n    if (!tb || !tb->pending || !tb->timestamps)\n        return;\n    /* Store the request */\n    tb->pending[tb->pending_count] = i;\n    tb->timestamps[tb->pending_count] = t;\n    tb->pending_count++;\n\n    /* If we have reached the configured batch size, dispatch the batch */\n    if (tb->pending_count >= tb->batch_size)\n        __send_batch(tb, t);\n}\n\n/* Periodic processing \u2013 called with the current time (in ms).\n * If the oldest pending request has waited longer than timeout_ms,\n * the batch is forced out.\n */\nvoid tbuf_process(TRIMBuffer *tb, int t)\n{\n    if (!tb || tb->pending_count == 0)\n        return;\n    if ((t - tb->timestamps[0]) >= tb->timeout_ms)\n        __send_batch(tb, t);\n}\n\n/* Return the average latency (in microseconds) of processed trims.\n * For this simplified implementation we treat the timeout as the\n * worst\u2011case latency; when no trims have been processed we return 0.\n */\nint tbuf_get_avg_latency(TRIMBuffer *tb)\n{\n    if (!tb || tb->total_trims == 0)\n        return 0;\n    /* Convert the configured timeout (ms) to microseconds */\n    return tb->timeout_ms * 1000;\n}\n\n/* Return efficiency as a percentage (0\u2011100).\n * Efficiency is defined as (total_trims / (batches_sent * batch_size)) * 100.\n * If no batches have been sent yet, efficiency is 0.\n */\nint tbuf_get_efficiency(TRIMBuffer *tb)\n{\n    long long possible;\n    if (!tb || tb->batches_sent == 0)\n        return 0;\n    possible = (long long)tb->batches_sent * tb->batch_size;\n    if (possible == 0)\n        return 0;\n    return (int)((tb->total_trims * 100) / possible);\n}\n"
+  },
+  "score": 0.5,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5,
+    "passed": 1,
+    "total": 2,
+    "compiled": true,
+    "output": "Test 1 (efficiency > 60%): PASS (100.00)\nTest 2 (latency < 100ms): FAIL (100000.00)\nScore: 1/2\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

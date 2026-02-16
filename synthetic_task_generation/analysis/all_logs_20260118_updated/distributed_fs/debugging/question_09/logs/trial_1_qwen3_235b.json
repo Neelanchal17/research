@@ -1,0 +1,19 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-13T18:51:42.701055",
+  "model": "sglang-qwen3-235b",
+  "question_path": "distributed_fs/debugging/question_09",
+  "input_tokens": 1792,
+  "output_tokens": 5214,
+  "llm_response": {
+    "code": "void invalidate_handle(handle_manager_t *mgr, uint64_t handle_id) {\n    pthread_mutex_lock(&mgr->lock);\n\n    for (int i = 0; i < mgr->num_handles; i++) {\n        if (mgr->handles[i]->handle_id == handle_id) {\n            file_handle_t *h = mgr->handles[i];\n            h->valid = false;\n\n            // Mark handle as invalid but don't free yet\n            // Freeing will be done after ensuring no operations are using it\n\n            // Remove from array\n            mgr->handles[i] = mgr->handles[mgr->num_handles - 1];\n            mgr->num_handles--;\n\n            // Check pending operations\n            for (int j = 0; j < mgr->num_pending; j++) {\n                if (mgr->pending_ops[j].handle == h) {\n                    // If there's a pending operation using this handle,\n                    // mark it as completed with error\n                    mgr->pending_ops[j].completed = true;\n                    // Don't free the handle yet, let the operation thread free it\n                    pthread_mutex_unlock(&mgr->lock);\n                    return;\n                }\n            }\n\n            // No pending operations using this handle, safe to free\n            free(h->path);\n            free(h);\n            pthread_mutex_unlock(&mgr->lock);\n            return;\n        }\n    }\n\n    pthread_mutex_unlock(&mgr->lock);\n}\n\nint do_file_operation(handle_manager_t *mgr, pending_op_t *op) {\n    pthread_mutex_lock(&mgr->lock);\n    file_handle_t *h = op->handle;\n    // Mark operation as in progress\n    op->completed = false;\n    pthread_mutex_unlock(&mgr->lock);\n\n    // Check if handle is still valid\n    if (!h->valid) {\n        // Handle was invalidated before we could use it\n        pthread_mutex_lock(&mgr->lock);\n        op->completed = true;\n        pthread_mutex_unlock(&mgr->lock);\n        return -1;\n    }\n\n    // Perform operation using handle\n    // ... uses h->path and other fields ...\n\n    // Mark operation as completed\n    pthread_mutex_lock(&mgr->lock);\n    op->completed = true;\n    pthread_mutex_unlock(&mgr->lock);\n\n    return 0;\n}\n\n// Additional function to clean up completed operations\nvoid cleanup_completed_ops(handle_manager_t *mgr) {\n    pthread_mutex_lock(&mgr->lock);\n\n    for (int i = 0; i < mgr->num_pending; i++) {\n        if (mgr->pending_ops[i].completed) {\n            file_handle_t *h = mgr->pending_ops[i].handle;\n            // Check if this handle is no longer valid and has no other pending operations\n            bool can_free = !h->valid;\n            for (int j = 0; j < mgr->num_pending; j++) {\n                if (j != i && mgr->pending_ops[j].handle == h && !mgr->pending_ops[j].completed) {\n                    can_free = false;\n                    break;\n                }\n            }\n\n            if (can_free) {\n                free(h->path);\n                free(h);\n            }\n\n            // Remove from pending operations\n            mgr->pending_ops[i] = mgr->pending_ops[mgr->num_pending - 1];\n            mgr->num_pending--;\n            i--; // Recheck current index\n        }\n    }\n\n    pthread_mutex_unlock(&mgr->lock);\n}"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0
+  },
+  "error": null,
+  "prompt_length": 2897,
+  "total_tokens": 7006
+}

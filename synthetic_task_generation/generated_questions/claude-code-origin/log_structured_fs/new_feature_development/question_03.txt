@@ -1,0 +1,168 @@
+# New Feature Development Question 3: Threaded Garbage Collection
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** LFS, Garbage Collection, Concurrent Cleaning
+**Language:** C
+
+**Task:**
+Implement GC state machine for background cleaning that doesn't block foreground writes.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_SEGMENTS 32
+
+typedef enum {
+    GC_IDLE,
+    GC_SELECTING,
+    GC_COPYING_LIVE,
+    GC_UPDATING_IMAP,
+    GC_FREEING
+} GCState;
+
+typedef struct {
+    GCState state;
+    int target_segment;
+    int live_blocks_remaining;
+    int blocks_copied;
+    int segments_cleaned;
+    bool foreground_waiting;
+} GCContext;
+
+/* Initialize GC context */
+void gc_init(GCContext *gc);
+
+/* Start GC on a segment */
+bool gc_start(GCContext *gc, int segment, int live_blocks);
+
+/* Process one step of GC. Returns true if more work to do */
+bool gc_step(GCContext *gc);
+
+/* Check if GC is active */
+bool gc_is_active(GCContext *gc);
+
+/* Get current state */
+GCState gc_get_state(GCContext *gc);
+
+/* Yield to foreground (pause GC) */
+void gc_yield(GCContext *gc);
+
+/* Resume GC */
+void gc_resume(GCContext *gc);
+
+/* Get segments cleaned count */
+int gc_get_cleaned(GCContext *gc);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_SEGMENTS 32
+
+typedef enum {
+    GC_IDLE,
+    GC_SELECTING,
+    GC_COPYING_LIVE,
+    GC_UPDATING_IMAP,
+    GC_FREEING
+} GCState;
+
+typedef struct {
+    GCState state;
+    int target_segment;
+    int live_blocks_remaining;
+    int blocks_copied;
+    int segments_cleaned;
+    bool foreground_waiting;
+} GCContext;
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    GCContext gc;
+
+    /* Test 1: Initial state */
+    gc_init(&gc);
+    if (gc_get_state(&gc) == GC_IDLE && !gc_is_active(&gc)) {
+        printf("Test 1 (initial state): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (initial state): FAIL\n");
+    }
+
+    /* Test 2: Start GC */
+    if (gc_start(&gc, 5, 10) && gc_is_active(&gc)) {
+        printf("Test 2 (start GC): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (start GC): FAIL\n");
+    }
+
+    /* Test 3: Step through states */
+    gc_init(&gc);
+    gc_start(&gc, 3, 2);
+    bool progressed = false;
+    for (int i = 0; i < 10 && gc_is_active(&gc); i++) {
+        if (gc_step(&gc)) progressed = true;
+    }
+    if (!gc_is_active(&gc) && gc_get_cleaned(&gc) == 1) {
+        printf("Test 3 (complete GC): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (complete GC): FAIL\n");
+    }
+
+    /* Test 4: Yield and resume */
+    gc_init(&gc);
+    gc_start(&gc, 1, 5);
+    gc_step(&gc);
+    GCState state_before = gc_get_state(&gc);
+    gc_yield(&gc);
+    if (gc.foreground_waiting) {
+        gc_resume(&gc);
+        if (!gc.foreground_waiting && gc_get_state(&gc) == state_before) {
+            printf("Test 4 (yield/resume): PASS\n");
+            passed++;
+        } else {
+            printf("Test 4 (yield/resume): FAIL\n");
+        }
+    } else {
+        printf("Test 4 (yield/resume): FAIL\n");
+    }
+
+    /* Test 5: Multiple cleans */
+    gc_init(&gc);
+    for (int i = 0; i < 3; i++) {
+        gc_start(&gc, i, 1);
+        while (gc_is_active(&gc)) gc_step(&gc);
+    }
+    if (gc_get_cleaned(&gc) == 3) {
+        printf("Test 5 (multiple cleans): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (multiple cleans): FAIL\n");
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed == 5 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 5, "passed": result.passed, "total": 5}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 5 points
+- Pass threshold: 4/5 (80%)

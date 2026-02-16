@@ -1,0 +1,30 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T08:48:01.368200",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "crash_consistency/new_feature_development/question_05",
+  "input_tokens": 1422,
+  "output_tokens": 3512,
+  "total_tokens": 4934,
+  "prompt_length": 5397,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdbool.h>\n#include <string.h>\n#include <errno.h>\n\nvoid wal_init(WriteAheadLog *wal) {\n    if (!wal) return;\n    \n    memset(wal, 0, sizeof(WriteAheadLog));\n    wal->next_lsn = 1;\n    wal->truncate_lsn = 0;\n    wal->flush_lsn = 0;\n    wal->truncated_count = 0;\n    wal->entry_count = 0;\n}\n\nuint64_t wal_append(WriteAheadLog *wal, int block_id, const uint8_t *data) {\n    if (!wal || !data) return 0;\n    if (wal->entry_count >= MAX_ENTRIES) return 0;\n    \n    int write_index = (wal->truncated_count + wal->entry_count) % MAX_ENTRIES;\n    \n    wal->entries[write_index].lsn = wal->next_lsn;\n    wal->entries[write_index].block_id = block_id;\n    memcpy(wal->entries[write_index].data, data, BLOCK_SIZE);\n    wal->entries[write_index].persistent = false;\n    \n    wal->entry_count++;\n    uint64_t assigned_lsn = wal->next_lsn;\n    wal->next_lsn++;\n    \n    return assigned_lsn;\n}\n\nbool wal_flush(WriteAheadLog *wal, uint64_t up_to_lsn) {\n    if (!wal) return false;\n    \n    if (up_to_lsn >= wal->next_lsn) {\n        up_to_lsn = wal->next_lsn - 1;\n    }\n    \n    for (int i = 0; i < wal->entry_count; i++) {\n        int idx = (wal->truncated_count + i) % MAX_ENTRIES;\n        if (wal->entries[idx].lsn <= up_to_lsn) {\n            wal->entries[idx].persistent = true;\n        } else {\n            break;\n        }\n    }\n    \n    wal->flush_lsn = up_to_lsn;\n    return true;\n}\n\nvoid wal_mark_safe(WriteAheadLog *wal, uint64_t lsn) {\n    if (!wal) return;\n    \n    if (lsn >= wal->next_lsn) {\n        wal->truncate_lsn = wal->next_lsn - 1;\n    } else {\n        wal->truncate_lsn = lsn;\n    }\n}\n\nint wal_truncate(WriteAheadLog *wal) {\n    if (!wal) return 0;\n    \n    int truncated = 0;\n    uint64_t min_safe = wal->truncate_lsn;\n    if (wal->flush_lsn < min_safe) {\n        min_safe = wal->flush_lsn;\n    }\n    \n    while (wal->entry_count > 0) {\n        int oldest_idx = wal->truncated_count % MAX_ENTRIES;\n        if (wal->entries[oldest_idx].lsn <= min_safe && \n            wal->entries[oldest_idx].persistent) {\n            wal->truncated_count++;\n            wal->entry_count--;\n            truncated++;\n        } else {\n            break;\n        }\n    }\n    \n    wal->truncated_count %= MAX_ENTRIES;\n    return truncated;\n}\n\nbool wal_replay(WriteAheadLog *wal, uint64_t from_lsn, void (*callback)(int, const uint8_t*)) {\n    if (!wal || !callback) return false;\n    \n    bool found_start = false;\n    for (int i = 0; i < wal->entry_count; i++) {\n        int idx = (wal->truncated_count + i) % MAX_ENTRIES;\n        if (!found_start && wal->entries[idx].lsn >= from_lsn) {\n            found_start = true;\n        }\n        if (found_start) {\n            callback(wal->entries[idx].block_id, wal->entries[idx].data);\n        }\n    }\n    \n    return found_start;\n}\n\nvoid wal_get_stats(WriteAheadLog *wal, uint64_t *current_lsn, uint64_t *flush_lsn, int *active) {\n    if (!wal) return;\n    \n    if (current_lsn) *current_lsn = wal->next_lsn;\n    if (flush_lsn) *flush_lsn = wal->flush_lsn;\n    if (active) *active = wal->entry_count;\n}\n"
+  },
+  "score": 0.8384615384615384,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8384615384615384,
+    "correctness_score": 0.7692307692307693,
+    "performance_score": 1.0,
+    "passed": 10,
+    "total": 13,
+    "compiled": true,
+    "student_time": 4.8e-05,
+    "reference_time": 4.5e-05,
+    "time_ratio": 1.0666666666666667,
+    "output": "Test 1: Initialize WAL... FAIL\nTest 2: Append entries... PASS\nTest 3: Flush updates flush_lsn... PASS\nTest 4: Truncate removes safe entries... FAIL\nTest 5: Replay from LSN... PASS\nTest 6: Stats tracking... PASS\nTest 7: Multiple truncates reduce entry count... FAIL\nTest 8: Replay after truncation... PASS\nTest 9: Flush marks entries persistent... PASS\nTest 10: Stress test - 200 appends with periodic truncation... PASS\nTest 11: Replay preserves order... PASS\nTest 12: Truncation cycles with more appends... PASS\nTest 13: Partial flush and replay... PASS\n\nScore: 10/13\nPERF_TIME: 0.000048\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

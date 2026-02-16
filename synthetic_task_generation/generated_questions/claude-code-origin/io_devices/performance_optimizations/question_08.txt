@@ -1,0 +1,229 @@
+# Performance Optimization Question 8: Batched Command Submission
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** I/O Devices, Command Batching, Performance
+**Language:** C
+
+**Performance Metric:** Submission reduction ratio and batch efficiency
+**Measurement Method:** Track device submissions vs commands submitted
+**Baseline:** 1 submission per command (no batching)
+**Target:** >70% batch efficiency, 5x submission reduction for burst workloads
+
+**Potential Optimization Methods:**
+- Aggregate commands until batch is full
+- Timer-based flush for sparse workloads
+- Adaptive batch size based on arrival rate
+- Doorbell coalescing
+
+**Task:**
+Implement batched command submission to reduce per-command overhead.
+
+**Unoptimized Code:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+/* No batching - submits each command individually */
+struct unbatched_queue {
+    int submission_count;
+};
+
+int submit_single_cmd(struct unbatched_queue *q, void *cmd) {
+    /* Submit directly to device - high overhead */
+    q->submission_count++;
+    return device_doorbell_ring();  /* Expensive operation per command */
+}
+```
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_BATCH_SIZE 64
+#define MAX_COMMANDS 1024
+
+struct command {
+    int cmd_id;
+    uint8_t data[64];
+};
+
+struct batched_queue {
+    int max_batch;
+    int max_delay_us;
+
+    struct command batch[MAX_BATCH_SIZE];
+    int batch_count;
+    int next_cmd_id;
+
+    /* Completed commands tracking */
+    int completed[MAX_COMMANDS];
+    int completed_count;
+
+    /* Statistics */
+    int total_commands;
+    int total_submissions;
+    uint64_t total_batch_size;
+};
+
+/* Initialize batched command queue.
+ * max_batch: Maximum commands per batch
+ * max_delay_us: Maximum delay before forcing batch submission
+ */
+void batch_init(struct batched_queue *q, int max_batch, int max_delay_us);
+
+/* Add command to batch. Returns command ID.
+ * Auto-submits batch if max_batch reached.
+ */
+int batch_submit_command(struct batched_queue *q, uint8_t *cmd_data, int data_len);
+
+/* Force submit current batch. Returns number of commands submitted. */
+int batch_flush(struct batched_queue *q);
+
+/* Poll for completed commands. Returns count of completions.
+ * Writes completed command IDs to output array.
+ */
+int batch_poll_completions(struct batched_queue *q, int *output, int max_output);
+
+/* Get batch efficiency (average batch size / max_batch) */
+double batch_get_efficiency(struct batched_queue *q);
+
+/* Get number of batch submissions to device */
+int batch_get_submission_count(struct batched_queue *q);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_BATCH_SIZE 64
+#define MAX_COMMANDS 1024
+
+struct command {
+    int cmd_id;
+    uint8_t data[64];
+};
+
+struct batched_queue {
+    int max_batch;
+    int max_delay_us;
+
+    struct command batch[MAX_BATCH_SIZE];
+    int batch_count;
+    int next_cmd_id;
+
+    int completed[MAX_COMMANDS];
+    int completed_count;
+
+    int total_commands;
+    int total_submissions;
+    uint64_t total_batch_size;
+};
+
+/* Simulated device submission */
+static int sim_device_submit(struct command *batch, int count) {
+    return count;  /* All commands accepted */
+}
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct batched_queue q;
+
+    /* Test 1: Burst workload - should batch efficiently */
+    batch_init(&q, 32, 100);
+    for (int i = 0; i < 100; i++) {
+        uint8_t data[8] = {0};
+        batch_submit_command(&q, data, 8);
+    }
+    batch_flush(&q);
+
+    double efficiency = batch_get_efficiency(&q);
+    if (efficiency >= 0.7) {
+        printf("Test 1 (batch efficiency %.2f): PASS\n", efficiency);
+        passed++;
+    } else {
+        printf("Test 1 (batch efficiency %.2f): FAIL (target: >=0.7)\n", efficiency);
+    }
+
+    /* Test 2: Check submission reduction */
+    int submissions = batch_get_submission_count(&q);
+    if (submissions <= 20) {  /* 100 cmds with batch 32 should be ~4 submissions */
+        printf("Test 2 (submissions %d): PASS\n", submissions);
+        passed++;
+    } else {
+        printf("Test 2 (submissions %d): FAIL (target: <=20)\n", submissions);
+    }
+
+    /* Test 3: Single command flush works */
+    batch_init(&q, 32, 100);
+    uint8_t data[8] = {0};
+    batch_submit_command(&q, data, 8);
+    int flushed = batch_flush(&q);
+    if (flushed == 1 && batch_get_submission_count(&q) >= 1) {
+        printf("Test 3 (single command flush): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (single command flush): FAIL\n");
+    }
+
+    /* Test 4: Verify commands complete */
+    batch_init(&q, 32, 100);
+    for (int i = 0; i < 10; i++) {
+        uint8_t cmd_data[8] = {0};
+        batch_submit_command(&q, cmd_data, 8);
+    }
+    batch_flush(&q);
+
+    int completed_ids[100];
+    int completed = batch_poll_completions(&q, completed_ids, 100);
+    if (completed == 10) {
+        printf("Test 4 (completions %d): PASS\n", completed);
+        passed++;
+    } else {
+        printf("Test 4 (completions %d): FAIL (expected 10)\n", completed);
+    }
+
+    /* Test 5: Auto-flush at max batch size */
+    batch_init(&q, 8, 100);
+    for (int i = 0; i < 24; i++) {  /* 3 full batches */
+        uint8_t cmd_data[8] = {0};
+        batch_submit_command(&q, cmd_data, 8);
+    }
+    /* Should have auto-submitted 3 batches */
+    submissions = batch_get_submission_count(&q);
+    if (submissions >= 3) {
+        printf("Test 5 (auto-flush, %d submissions): PASS\n", submissions);
+        passed++;
+    } else {
+        printf("Test 5 (auto-flush, %d submissions): FAIL (expected >=3)\n", submissions);
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed >= 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2")
+    if not result.success:
+        return {"score": 0, "error": "Compilation failed"}
+
+    return {
+        "score": result.passed / 5,
+        "passed": result.passed,
+        "total": 5
+    }
+```
+
+**Scoring:**
+- Each test: 20%
+- Pass threshold: 4/5 tests (80%)

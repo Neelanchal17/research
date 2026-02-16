@@ -1,0 +1,257 @@
+# New Feature Development Question 9: Add Device Virtualization Layer
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** I/O Devices, Virtualization, Abstraction
+**Language:** C
+
+**Task:**
+Implement a device virtualization layer for I/O multiplexing. The layer should
+allow multiple virtual devices to share a single physical device, with offset
+mapping and read-only enforcement.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+
+#define MAX_VDEVS 16
+#define MAX_ID_LEN 32
+#define PHYS_DEV_SIZE (10 * 1024 * 1024)  /* 10 MB physical device */
+
+struct vdev_config {
+    uint64_t capacity;
+    uint64_t offset;
+    bool readonly;
+};
+
+struct virtual_device {
+    char vdev_id[MAX_ID_LEN];
+    struct vdev_config config;
+    bool active;
+};
+
+struct physical_device {
+    uint8_t *data;
+    uint64_t capacity;
+};
+
+struct vdev_layer {
+    struct physical_device *pdev;
+    struct virtual_device vdevs[MAX_VDEVS];
+    int vdev_count;
+};
+
+/* Initialize virtual device layer over physical device */
+void vdl_init(struct vdev_layer *vdl, struct physical_device *pdev);
+
+/* Create virtual device.
+ * Returns true if successful.
+ */
+bool vdl_create_vdev(struct vdev_layer *vdl, const char *vdev_id,
+                     struct vdev_config *config);
+
+/* Destroy virtual device.
+ * Returns true if device was found and destroyed.
+ */
+bool vdl_destroy_vdev(struct vdev_layer *vdl, const char *vdev_id);
+
+/* Read from virtual device.
+ * buf: output buffer
+ * offset: offset within virtual device
+ * size: number of bytes to read
+ * Returns number of bytes read, or -1 on error.
+ */
+int vdl_read(struct vdev_layer *vdl, const char *vdev_id,
+             uint8_t *buf, uint64_t offset, uint32_t size);
+
+/* Write to virtual device.
+ * buf: data to write
+ * offset: offset within virtual device
+ * size: number of bytes to write
+ * Returns number of bytes written, or -1 on error (including readonly).
+ */
+int vdl_write(struct vdev_layer *vdl, const char *vdev_id,
+              const uint8_t *buf, uint64_t offset, uint32_t size);
+
+/* Get list of virtual device IDs.
+ * out_ids: output array
+ * max_ids: size of output array
+ * Returns number of virtual devices.
+ */
+int vdl_get_vdevs(struct vdev_layer *vdl, char out_ids[][MAX_ID_LEN],
+                  int max_ids);
+
+/* Get virtual device configuration.
+ * Returns true if device found.
+ */
+bool vdl_get_config(struct vdev_layer *vdl, const char *vdev_id,
+                    struct vdev_config *out_config);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_VDEVS 16
+#define MAX_ID_LEN 32
+#define PHYS_DEV_SIZE (10 * 1024 * 1024)
+
+struct vdev_config {
+    uint64_t capacity;
+    uint64_t offset;
+    bool readonly;
+};
+
+struct virtual_device {
+    char vdev_id[MAX_ID_LEN];
+    struct vdev_config config;
+    bool active;
+};
+
+struct physical_device {
+    uint8_t *data;
+    uint64_t capacity;
+};
+
+struct vdev_layer {
+    struct physical_device *pdev;
+    struct virtual_device vdevs[MAX_VDEVS];
+    int vdev_count;
+};
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+
+    /* Create physical device */
+    struct physical_device pdev;
+    pdev.data = (uint8_t *)calloc(1, PHYS_DEV_SIZE);
+    pdev.capacity = PHYS_DEV_SIZE;
+
+    struct vdev_layer vdl;
+    struct vdev_config config;
+
+    /* Test 1: Create virtual device */
+    vdl_init(&vdl, &pdev);
+    config.capacity = 1024 * 1024;
+    config.offset = 0;
+    config.readonly = false;
+    bool result = vdl_create_vdev(&vdl, "vdev1", &config);
+    char ids[MAX_VDEVS][MAX_ID_LEN];
+    int count = vdl_get_vdevs(&vdl, ids, MAX_VDEVS);
+    if (result && count == 1 && strcmp(ids[0], "vdev1") == 0) {
+        printf("Test 1 (create vdev): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (create vdev): FAIL\n");
+    }
+
+    /* Test 2: Read/write */
+    vdl_init(&vdl, &pdev);
+    config.capacity = 1024 * 1024;
+    config.offset = 0;
+    config.readonly = false;
+    vdl_create_vdev(&vdl, "vdev1", &config);
+    uint8_t write_buf[] = "hello";
+    uint8_t read_buf[10] = {0};
+    vdl_write(&vdl, "vdev1", write_buf, 0, 5);
+    int bytes = vdl_read(&vdl, "vdev1", read_buf, 0, 5);
+    if (bytes == 5 && memcmp(read_buf, "hello", 5) == 0) {
+        printf("Test 2 (read/write): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (read/write): FAIL (bytes=%d)\n", bytes);
+    }
+
+    /* Test 3: Readonly enforcement */
+    vdl_init(&vdl, &pdev);
+    config.capacity = 1024;
+    config.offset = 2 * 1024 * 1024;
+    config.readonly = true;
+    vdl_create_vdev(&vdl, "vdev2", &config);
+    int write_result = vdl_write(&vdl, "vdev2", write_buf, 0, 5);
+    if (write_result == -1) {
+        printf("Test 3 (readonly): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (readonly): FAIL (result=%d)\n", write_result);
+    }
+
+    /* Test 4: Destroy virtual device */
+    vdl_init(&vdl, &pdev);
+    config.capacity = 1024;
+    config.offset = 0;
+    config.readonly = false;
+    vdl_create_vdev(&vdl, "vdev1", &config);
+    vdl_create_vdev(&vdl, "vdev2", &config);
+    vdl_destroy_vdev(&vdl, "vdev2");
+    count = vdl_get_vdevs(&vdl, ids, MAX_VDEVS);
+    bool found_vdev2 = false;
+    for (int i = 0; i < count; i++) {
+        if (strcmp(ids[i], "vdev2") == 0) found_vdev2 = true;
+    }
+    if (!found_vdev2 && count == 1) {
+        printf("Test 4 (destroy vdev): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (destroy vdev): FAIL (count=%d)\n", count);
+    }
+
+    /* Test 5: Offset mapping (writes go to correct physical location) */
+    vdl_init(&vdl, &pdev);
+    memset(pdev.data, 0, PHYS_DEV_SIZE);
+    config.capacity = 1024;
+    config.offset = 4096;  /* Virtual device starts at offset 4096 in physical */
+    config.readonly = false;
+    vdl_create_vdev(&vdl, "vdev1", &config);
+    uint8_t marker[] = "TEST";
+    vdl_write(&vdl, "vdev1", marker, 0, 4);
+    /* Check physical device at offset 4096 */
+    if (memcmp(pdev.data + 4096, "TEST", 4) == 0) {
+        printf("Test 5 (offset mapping): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (offset mapping): FAIL\n");
+    }
+
+    /* Test 6: Get config */
+    vdl_init(&vdl, &pdev);
+    config.capacity = 2048;
+    config.offset = 8192;
+    config.readonly = true;
+    vdl_create_vdev(&vdl, "vdev1", &config);
+    struct vdev_config out_config;
+    result = vdl_get_config(&vdl, "vdev1", &out_config);
+    if (result && out_config.capacity == 2048 && out_config.offset == 8192 &&
+        out_config.readonly == true) {
+        printf("Test 6 (get config): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (get config): FAIL\n");
+    }
+
+    free(pdev.data);
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 6/6 (100%)

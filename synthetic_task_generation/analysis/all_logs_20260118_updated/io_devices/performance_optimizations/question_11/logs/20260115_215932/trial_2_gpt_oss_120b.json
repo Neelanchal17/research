@@ -1,0 +1,25 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T22:35:47.790154",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "io_devices/performance_optimizations/question_11",
+  "input_tokens": 844,
+  "output_tokens": 1488,
+  "total_tokens": 2332,
+  "prompt_length": 3247,
+  "llm_response": {
+    "code": "/*\n * Queue Depth Tuner implementation\n *\n * The functions below implement a simple automatic queue depth tuning\n * algorithm. They keep a ring buffer of latency samples, compute average\n * and 99th\u2011percentile latencies, and adjust the recommended queue depth\n * to stay close to the target latency while staying within the configured\n * min/max bounds.\n */\n\n#include <stdlib.h>\n#include <string.h>\n#include <stdint.h>\n\n/* Forward declaration of the comparator used by qsort */\nstatic int cmp_int(const void *a, const void *b)\n{\n    int ia = *(const int *)a;\n    int ib = *(const int *)b;\n    return (ia > ib) - (ia < ib);\n}\n\n/* Initialize tuner with min/max queue depth and target latency (us) */\nvoid tuner_init(struct qd_tuner *t, int n, int n2, int n3)\n{\n    if (!t)\n        return;\n    t->min_qd = n;\n    t->max_qd = n2;\n    t->target_latency_us = n3;\n    t->current_qd = n;               /* start at minimum */\n    t->recommended_qd = n;\n    t->sample_count = 0;\n    t->sample_index = 0;\n    t->total_latency_us = 0ULL;\n    t->completion_count = 0;\n    memset(t->latency_samples, 0, sizeof(t->latency_samples));\n}\n\n/* Record a completion latency (in microseconds) */\nvoid tuner_record_completion(struct qd_tuner *t, int n)\n{\n    if (!t)\n        return;\n\n    /* Update running totals */\n    t->total_latency_us += (uint64_t)n;\n    t->completion_count++;\n\n    /* Store the sample in a ring buffer */\n    if (t->sample_count < MAX_LATENCY_SAMPLES) {\n        t->latency_samples[t->sample_index] = n;\n        t->sample_count++;\n    } else {\n        t->latency_samples[t->sample_index] = n;\n    }\n    t->sample_index = (t->sample_index + 1) % MAX_LATENCY_SAMPLES;\n\n    /* Simple heuristic to adjust recommended queue depth */\n    if (t->completion_count > 0) {\n        uint64_t avg = t->total_latency_us / t->completion_count;\n        if ((int)avg > t->target_latency_us) {\n            /* Latency too high \u2013 try to reduce queue depth */\n            if (t->current_qd > t->min_qd)\n                t->recommended_qd = t->current_qd - 1;\n            else\n                t->recommended_qd = t->min_qd;\n        } else {\n            /* Latency below target \u2013 can increase queue depth */\n            if (t->current_qd < t->max_qd)\n                t->recommended_qd = t->current_qd + 1;\n            else\n                t->recommended_qd = t->max_qd;\n        }\n    }\n}\n\n/* Return the recommended queue depth based on observations */\nint tuner_get_recommended_qd(struct qd_tuner *t)\n{\n    if (!t)\n        return 0;\n    return t->recommended_qd;\n}\n\n/* Compute the 99th percentile latency from the stored samples */\nint tuner_get_p99_latency(struct qd_tuner *t)\n{\n    int i, idx;\n    int *tmp;\n    if (!t || t->sample_count == 0)\n        return 0;\n\n    tmp = (int *)malloc(t->sample_count * sizeof(int));\n    if (!tmp)\n        return 0; /* allocation failure \u2013 report 0 */\n\n    /* Copy samples */\n    for (i = 0; i < t->sample_count; i++)\n        tmp[i] = t->latency_samples[i];\n\n    qsort(tmp, t->sample_count, sizeof(int), cmp_int);\n\n    /* 99th percentile position \u2013 round up */\n    idx = (int)((99LL * t->sample_count + 99) / 100) - 1; /* ceil(0.99*n) - 1 */\n    if (idx < 0)\n        idx = 0;\n    if (idx >= t->sample_count)\n        idx = t->sample_count - 1;\n\n    int p99 = tmp[idx];\n    free(tmp);\n    return p99;\n}\n"
+  },
+  "score": 0.8,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8,
+    "passed": 4,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1 (increase QD from underutilized, rec=2): PASS\nTest 2 (decrease QD from overloaded, rec=1): PASS\nTest 3 (stability, delta=0): PASS\nTest 4 (P99 tracking): FAIL (p99=100, expected 400-600)\nTest 5 (bounds respected, rec=4): PASS\nScore: 4/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

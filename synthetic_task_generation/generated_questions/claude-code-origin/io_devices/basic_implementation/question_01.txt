@@ -1,0 +1,161 @@
+# Basic Implementation Question 1: Polling-Based Device Driver
+**Type:** UNIT_TEST
+**Difficulty:** Easy
+**Topics:** I/O Devices, Polling, Device Driver
+**Language:** C
+
+**Task:**
+Implement a polling-based device driver that reads data from a simulated device.
+
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define STATUS_BUSY  0
+#define STATUS_READY 1
+#define STATUS_ERROR 2
+#define BLOCK_SIZE   512
+
+struct device {
+    volatile uint32_t *status_reg;
+    volatile uint32_t *data_reg;
+    volatile uint32_t *command_reg;
+};
+
+struct polling_driver {
+    struct device *dev;
+    int poll_count;
+};
+
+/* Initialize the polling driver */
+void driver_init(struct polling_driver *drv, struct device *dev);
+
+/* Read a block from the device using polling.
+ * 1. Write READ command with block number to command register
+ * 2. Poll status until device is READY or ERROR
+ * 3. Copy data from data register to buffer
+ * Returns 0 on success, -1 on error
+ */
+int driver_read_block(struct polling_driver *drv, int block_num, void *buf);
+
+/* Return total number of status polls performed */
+int driver_get_poll_count(struct polling_driver *drv);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <assert.h>
+
+#define STATUS_BUSY  0
+#define STATUS_READY 1
+#define STATUS_ERROR 2
+#define BLOCK_SIZE   512
+
+/* Simulated device */
+static int ready_after = 5;
+static int poll_count_sim = 0;
+static int error_on_block = -1;
+static uint32_t sim_status = STATUS_BUSY;
+static uint32_t sim_data[BLOCK_SIZE/4];
+static uint32_t sim_command;
+
+struct device {
+    volatile uint32_t *status_reg;
+    volatile uint32_t *data_reg;
+    volatile uint32_t *command_reg;
+};
+
+struct polling_driver {
+    struct device *dev;
+    int poll_count;
+};
+
+static struct device sim_dev = {&sim_status, sim_data, &sim_command};
+
+void reset_simulation(int ready_at, int err_block) {
+    ready_after = ready_at;
+    error_on_block = err_block;
+    poll_count_sim = 0;
+    sim_status = STATUS_BUSY;
+    memset(sim_data, 0, sizeof(sim_data));
+}
+
+/* Hook called when status is read */
+uint32_t read_status_hook(void) {
+    poll_count_sim++;
+    if (error_on_block >= 0 && (int)sim_command == error_on_block) {
+        sim_status = STATUS_ERROR;
+    } else if (poll_count_sim >= ready_after) {
+        sim_status = STATUS_READY;
+        /* Fill data buffer */
+        for (int i = 0; i < BLOCK_SIZE/4; i++) {
+            sim_data[i] = 0xDEAD0000 | (sim_command << 8) | i;
+        }
+    }
+    return sim_status;
+}
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    struct polling_driver drv;
+    char buf[BLOCK_SIZE];
+    int passed = 0;
+
+    /* Test 1: Single block read with polling */
+    reset_simulation(5, -1);
+    driver_init(&drv, &sim_dev);
+    int ret = driver_read_block(&drv, 0, buf);
+    if (ret == 0 && driver_get_poll_count(&drv) >= 5) {
+        printf("Test 1 (single block read): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (single block read): FAIL\n");
+    }
+
+    /* Test 2: Multiple block reads */
+    reset_simulation(3, -1);
+    driver_init(&drv, &sim_dev);
+    for (int i = 0; i < 3; i++) {
+        poll_count_sim = 0;  /* Reset per block */
+        driver_read_block(&drv, i, buf);
+    }
+    if (driver_get_poll_count(&drv) >= 9) {
+        printf("Test 2 (multiple blocks): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (multiple blocks): FAIL\n");
+    }
+
+    /* Test 3: Error handling */
+    reset_simulation(5, 5);
+    driver_init(&drv, &sim_dev);
+    ret = driver_read_block(&drv, 5, buf);
+    if (ret == -1) {
+        printf("Test 3 (error handling): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (error handling): FAIL\n");
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed == 3 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 3, "passed": result.passed, "total": 3}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 3 points
+- Pass threshold: 3/3 (100%)

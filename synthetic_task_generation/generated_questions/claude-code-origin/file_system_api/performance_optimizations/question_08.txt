@@ -1,0 +1,152 @@
+# Performance Optimizations Question 8: Async I/O Request Batching
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** File System API, Optimization, Async I/O
+**Language:** C
+
+**Performance Metric:** I/O requests completed per second
+**Measurement Method:** Submit 1000 small random reads
+**Baseline:** 500 ops/sec with individual sync reads
+**Target:** >5,000 ops/sec with batched async I/O
+
+**Potential Optimization Methods:**
+- Queue multiple requests before submission
+- Use io_submit for batch submission
+- Coalesce adjacent requests
+- Pipeline submission and completion
+
+**Scenario:**
+A database engine performs many small random reads. Batching async I/O requests improves throughput.
+
+**Required Implementation:**
+```c
+#define MAX_BATCH 32
+
+struct io_request {
+    int fd;
+    uint64_t offset;
+    void *buffer;
+    size_t size;
+    int completed;
+    ssize_t result;
+};
+
+struct io_batch {
+    struct io_request requests[MAX_BATCH];
+    int count;
+    int submitted;
+    int completed_count;
+};
+
+void batch_init(struct io_batch *batch);
+int batch_add(struct io_batch *batch, int fd, uint64_t offset, void *buf, size_t size);
+int batch_submit(struct io_batch *batch);
+int batch_wait(struct io_batch *batch);
+int batch_get_completed(struct io_batch *batch);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+#define MAX_BATCH 32
+
+static int submit_calls = 0;
+static int submitted_count = 0;
+
+struct io_request {
+    int fd;
+    uint64_t offset;
+    void *buffer;
+    size_t size;
+    int completed;
+    ssize_t result;
+};
+
+struct io_batch {
+    struct io_request requests[MAX_BATCH];
+    int count;
+    int submitted;
+    int completed_count;
+};
+
+/* Mock batch submission */
+int mock_io_submit(struct io_request *reqs, int count) {
+    submit_calls++;
+    submitted_count += count;
+    for (int i = 0; i < count; i++) {
+        reqs[i].completed = 1;
+        reqs[i].result = reqs[i].size;
+    }
+    return count;
+}
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct io_batch batch;
+    char buffers[MAX_BATCH][64];
+
+    batch_init(&batch);
+    submit_calls = 0;
+    submitted_count = 0;
+
+    /* Test 1: Add requests to batch */
+    for (int i = 0; i < 10; i++) {
+        batch_add(&batch, 1, i * 64, buffers[i], 64);
+    }
+    if (batch.count == 10) {
+        printf("Test 1 (add requests): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (add requests): FAIL\n");
+    }
+
+    /* Test 2: Submit batches together */
+    batch_submit(&batch);
+    if (submit_calls == 1 && submitted_count == 10) {
+        printf("Test 2 (batch submit): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (batch submit): FAIL (calls=%d, count=%d)\n",
+               submit_calls, submitted_count);
+    }
+
+    /* Test 3: Wait for completion */
+    int completed = batch_wait(&batch);
+    if (completed == 10) {
+        printf("Test 3 (completion): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (completion): FAIL\n");
+    }
+
+    /* Test 4: Multiple batches */
+    submit_calls = 0;
+    for (int b = 0; b < 5; b++) {
+        batch_init(&batch);
+        for (int i = 0; i < MAX_BATCH; i++) {
+            batch_add(&batch, 1, i * 64, buffers[i % MAX_BATCH], 64);
+        }
+        batch_submit(&batch);
+        batch_wait(&batch);
+    }
+    if (submit_calls == 5) {
+        printf("Test 4 (multiple batches): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (multiple batches): FAIL (calls=%d)\n", submit_calls);
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed >= 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test: 25%
+- Pass threshold: 3/4 tests (75%)

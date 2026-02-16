@@ -1,0 +1,20 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-14T07:24:13.402688",
+  "model": "sglang-deepseek-v3.2",
+  "run_timestamp": "20260114_005633",
+  "question_path": "distributed_fs/debugging/question_02",
+  "input_tokens": 789,
+  "output_tokens": 615,
+  "llm_response": {
+    "code": "#include <pthread.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <unistd.h>\n#include <stdlib.h>\n\n// Called by callback thread when server recalls delegation\nint handle_delegation_recall(nfs_inode_t *inode, uint64_t stateid) {\n    pthread_mutex_lock(&inode->lock);\n    delegation_t *deleg = inode->delegation;\n    if (deleg == NULL) {\n        pthread_mutex_unlock(&inode->lock);\n        return -1;\n    }\n    if (deleg->stateid != stateid) {\n        pthread_mutex_unlock(&inode->lock);\n        return -1;\n    }\n    deleg->valid = false;\n    // Atomically get current refcount and set a flag to block new acquisitions\n    // We'll rely on the lock to prevent new acquisitions after invalidation\n    // Wait for existing users to release\n    while (deleg->refcount > 0) {\n        pthread_mutex_unlock(&inode->lock);\n        usleep(1000);\n        pthread_mutex_lock(&inode->lock);\n        // Re-check delegation pointer in case it changed while lock was released\n        if (inode->delegation != deleg) {\n            // Delegation was already freed by another callback? Should not happen, but be safe\n            pthread_mutex_unlock(&inode->lock);\n            return -1;\n        }\n    }\n    // Now safe to free\n    free(deleg);\n    inode->delegation = NULL;\n    pthread_mutex_unlock(&inode->lock);\n    return 0;\n}\n\n// Called by main thread to use delegation\ndelegation_t *acquire_delegation(nfs_inode_t *inode) {\n    pthread_mutex_lock(&inode->lock);\n    delegation_t *deleg = inode->delegation;\n    if (deleg && deleg->valid) {\n        deleg->refcount++;\n        pthread_mutex_unlock(&inode->lock);\n        return deleg;\n    }\n    pthread_mutex_unlock(&inode->lock);\n    return NULL;\n}\n\n// Release function (not in original code but must be implemented for correctness)\nvoid release_delegation(nfs_inode_t *inode, delegation_t *deleg) {\n    pthread_mutex_lock(&inode->lock);\n    if (deleg && inode->delegation == deleg) {\n        deleg->refcount--;\n    }\n    pthread_mutex_unlock(&inode->lock);\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0
+  },
+  "error": null,
+  "prompt_length": 2850,
+  "total_tokens": 1404
+}

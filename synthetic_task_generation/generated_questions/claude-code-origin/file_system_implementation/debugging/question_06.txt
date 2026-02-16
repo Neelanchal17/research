@@ -1,0 +1,189 @@
+# Debugging Question 6: Buffer Cache Double Write Bug
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** File System Implementation, Buffer Cache, Write Bug
+**Language:** C
+
+**Context:**
+Data corruption occurs during file writes. Investigation shows that some blocks
+are being written with stale data, overwriting newer updates.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3  #include <string.h>
+  4
+  5  #define CACHE_SIZE 16
+  6  #define BLOCK_SIZE 512
+  7
+  8  struct cache_entry {
+  9      int block_num;
+ 10      uint8_t data[BLOCK_SIZE];
+ 11      bool valid;
+ 12      bool dirty;
+ 13  };
+ 14
+ 15  static struct cache_entry cache[CACHE_SIZE];
+ 16  static uint8_t disk[1000][BLOCK_SIZE];
+ 17  static int write_count = 0;
+ 18
+ 19  void disk_write(int block, uint8_t *data) {
+ 20      memcpy(disk[block], data, BLOCK_SIZE);
+ 21      write_count++;
+ 22  }
+ 23
+ 24  int cache_write(int block_num, uint8_t *data) {
+ 25      /* Find or allocate cache entry */
+ 26      int slot = -1;
+ 27      for (int i = 0; i < CACHE_SIZE; i++) {
+ 28          if (cache[i].valid && cache[i].block_num == block_num) {
+ 29              slot = i;
+ 30              break;
+ 31          }
+ 32          if (!cache[i].valid && slot < 0) slot = i;
+ 33      }
+ 34
+ 35      if (slot < 0) slot = 0;  /* Evict first */
+ 36
+ 37      /* Bug: Write old dirty data AFTER updating cache */
+ 38      cache[slot].block_num = block_num;
+ 39      memcpy(cache[slot].data, data, BLOCK_SIZE);
+ 40      cache[slot].valid = true;
+ 41
+ 42      if (cache[slot].dirty) {
+ 43          disk_write(cache[slot].block_num, cache[slot].data);
+ 44      }
+ 45      cache[slot].dirty = true;
+ 46
+ 47      return 0;
+ 48  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 38-44 (dirty data written after cache update, should flush old dirty data before overwriting)
+
+**Question 2:** Provide the corrected code.
+
+**Expected Fix:**
+```c
+ 24  int cache_write(int block_num, uint8_t *data) {
+ 25      int slot = -1;
+ 26      for (int i = 0; i < CACHE_SIZE; i++) {
+ 27          if (cache[i].valid && cache[i].block_num == block_num) {
+ 28              slot = i;
+ 29              break;
+ 30          }
+ 31          if (!cache[i].valid && slot < 0) slot = i;
+ 32      }
+ 33
+ 34      if (slot < 0) slot = 0;
+ 35
+ 36      /* Fix: Flush dirty data BEFORE overwriting cache entry */
+ 37      if (cache[slot].valid && cache[slot].dirty &&
+ 38          cache[slot].block_num != block_num) {
+ 39          disk_write(cache[slot].block_num, cache[slot].data);
+ 40      }
+ 41
+ 42      cache[slot].block_num = block_num;
+ 43      memcpy(cache[slot].data, data, BLOCK_SIZE);
+ 44      cache[slot].valid = true;
+ 45      cache[slot].dirty = true;
+ 46
+ 47      return 0;
+ 48  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define CACHE_SIZE 4
+#define BLOCK_SIZE 64
+
+struct cache_entry {
+    int block_num;
+    uint8_t data[BLOCK_SIZE];
+    bool valid;
+    bool dirty;
+};
+
+static struct cache_entry cache[CACHE_SIZE];
+static uint8_t disk[100][BLOCK_SIZE];
+static int write_count = 0;
+
+void disk_write(int block, uint8_t *data) {
+    memcpy(disk[block], data, BLOCK_SIZE);
+    write_count++;
+}
+
+void reset_test() {
+    memset(cache, 0, sizeof(cache));
+    memset(disk, 0, sizeof(disk));
+    write_count = 0;
+}
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    uint8_t data[BLOCK_SIZE];
+
+    /* Test 1: Write to cache */
+    reset_test();
+    memset(data, 0xAA, BLOCK_SIZE);
+    cache_write(5, data);
+    if (memcmp(cache[0].data, data, BLOCK_SIZE) == 0) {
+        printf("Test 1 (cache write): PASS\n"); passed++;
+    } else { printf("Test 1 (cache write): FAIL\n"); }
+
+    /* Test 2: Eviction writes to disk */
+    reset_test();
+    for (int i = 0; i < CACHE_SIZE + 1; i++) {
+        memset(data, i, BLOCK_SIZE);
+        cache_write(i, data);
+    }
+    /* First block should have been evicted and written */
+    uint8_t expected[BLOCK_SIZE];
+    memset(expected, 0, BLOCK_SIZE);
+    if (memcmp(disk[0], expected, BLOCK_SIZE) == 0) {
+        printf("Test 2 (eviction write): PASS\n"); passed++;
+    } else { printf("Test 2 (eviction write): FAIL\n"); }
+
+    /* Test 3: Same block update doesn't cause extra disk write */
+    reset_test();
+    memset(data, 0xBB, BLOCK_SIZE);
+    cache_write(10, data);
+    int writes_before = write_count;
+    memset(data, 0xCC, BLOCK_SIZE);
+    cache_write(10, data);
+    if (write_count == writes_before) {
+        printf("Test 3 (no extra write): PASS\n"); passed++;
+    } else { printf("Test 3 (no extra write): FAIL\n"); }
+
+    /* Test 4: Correct data after eviction */
+    reset_test();
+    memset(data, 0xDD, BLOCK_SIZE);
+    cache_write(0, data);
+    for (int i = 1; i <= CACHE_SIZE; i++) {
+        memset(data, i, BLOCK_SIZE);
+        cache_write(i, data);
+    }
+    memset(expected, 0xDD, BLOCK_SIZE);
+    if (memcmp(disk[0], expected, BLOCK_SIZE) == 0) {
+        printf("Test 4 (correct evict data): PASS\n"); passed++;
+    } else { printf("Test 4 (correct evict data): FAIL\n"); }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

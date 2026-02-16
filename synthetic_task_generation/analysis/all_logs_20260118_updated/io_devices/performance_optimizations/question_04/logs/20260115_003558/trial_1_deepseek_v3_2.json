@@ -1,0 +1,25 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T02:17:22.686427",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_003558",
+  "question_path": "io_devices/performance_optimizations/question_04",
+  "input_tokens": 987,
+  "output_tokens": 3578,
+  "total_tokens": 4565,
+  "prompt_length": 3944,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdbool.h>\n#include <string.h>\n#include <stdlib.h>\n\nvoid merger_init(struct io_merger *m, int max_merge_size, int max_gap) {\n    m->max_merge_size = max_merge_size;\n    m->max_gap = max_gap;\n    m->pending_count = 0;\n    m->next_request_id = 1;\n    m->total_submitted = 0;\n    m->total_merged = 0;\n    m->total_merged_size = 0;\n}\n\nstatic void merge_pending(struct io_merger *m, struct merged_request *output, int *output_idx, int output_capacity) {\n    if (m->pending_count == 0) return;\n    \n    for (int i = 0; i < m->pending_count; ) {\n        if (*output_idx >= output_capacity) break;\n        \n        struct merged_request *merged = &output[(*output_idx)++];\n        merged->offset = m->pending[i].offset;\n        merged->size = m->pending[i].size;\n        merged->is_read = m->pending[i].is_read;\n        merged->original_count = 1;\n        merged->original_ids[0] = m->pending[i].request_id;\n        \n        int j = i + 1;\n        while (j < m->pending_count) {\n            if (m->pending[j].is_read != merged->is_read) break;\n            \n            uint64_t current_end = merged->offset + merged->size;\n            uint64_t next_start = m->pending[j].offset;\n            \n            if (next_start < current_end) {\n                j++;  \n                continue;\n            }\n            \n            uint64_t gap = next_start - current_end;\n            if (gap > m->max_gap) break;\n            \n            uint32_t combined_size = merged->size + gap + m->pending[j].size;\n            if (combined_size > m->max_merge_size) break;\n            \n            merged->size = combined_size;\n            merged->original_ids[merged->original_count++] = m->pending[j].request_id;\n            j++;\n        }\n        \n        m->total_merged++;\n        m->total_merged_size += merged->size;\n        i = j;\n    }\n}\n\nint merger_submit(struct io_merger *m, uint64_t offset, uint32_t size, bool is_read) {\n    if (m->pending_count >= MAX_PENDING_REQUESTS) {\n        return -1;\n    }\n    \n    struct io_request *req = &m->pending[m->pending_count++];\n    req->offset = offset;\n    req->size = size;\n    req->is_read = is_read;\n    req->request_id = m->next_request_id++;\n    \n    m->total_submitted++;\n    return req->request_id;\n}\n\nint merger_flush(struct io_merger *m, struct merged_request *output, int output_capacity) {\n    if (output_capacity <= 0) return 0;\n    \n    int output_idx = 0;\n    merge_pending(m, output, &output_idx, output_capacity);\n    \n    int flushed_count = m->pending_count;\n    m->pending_count = 0;\n    return output_idx;\n}\n\ndouble merger_get_merge_ratio(struct io_merger *m) {\n    if (m->total_merged == 0) {\n        return (m->total_submitted > 0) ? (double)m->total_submitted : 1.0;\n    }\n    return (double)m->total_submitted / (double)m->total_merged;\n}\n\ndouble merger_get_avg_request_size(struct io_merger *m) {\n    if (m->total_merged == 0) {\n        return 0.0;\n    }\n    return (double)m->total_merged_size / (double)m->total_merged;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1 (sequential merge ratio 14.29): PASS\nTest 2 (avg merged size 58514): PASS\nTest 3 (R/W boundary, 2 merged): PASS\nTest 4 (gap tolerance, merged to 1): PASS\nTest 5 (max size limit, 3 merged): PASS\nScore: 5/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

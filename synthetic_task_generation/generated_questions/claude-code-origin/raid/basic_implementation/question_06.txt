@@ -1,0 +1,269 @@
+# Basic Implementation Question 6: RAID Rebuild Process
+**Type:** UNIT_TEST
+**Difficulty:** Medium
+**Topics:** RAID, Disk Rebuild, Fault Recovery, XOR Reconstruction
+**Language:** C
+
+**Problem Statement:**
+Implement the RAID rebuild process that reconstructs data from a failed disk using parity and surviving disks. When a disk fails in a RAID-4/5 array, each block on the failed disk can be reconstructed by XORing all other blocks in the same stripe (including parity).
+
+Implement functions to:
+1. Initiate rebuild to a spare disk
+2. Reconstruct each stripe's missing block
+3. Track rebuild progress
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#define BLOCK_SIZE 64
+#define NUM_DISKS 5
+#define BLOCKS_PER_DISK 100
+
+typedef struct {
+    uint8_t data[NUM_DISKS][BLOCKS_PER_DISK][BLOCK_SIZE];
+    bool disk_failed[NUM_DISKS];
+    int failed_disk;
+} RAIDArray;
+
+typedef struct {
+    int stripes_total;
+    int stripes_rebuilt;
+    bool complete;
+    int target_disk;
+} RebuildStatus;
+
+/* Initialize RAID array with test data */
+void raid_init_test_data(RAIDArray *array);
+
+/* Mark a disk as failed */
+void raid_fail_disk(RAIDArray *array, int disk_num);
+
+/* Start rebuild to target disk (could be same as failed or spare) */
+int raid_start_rebuild(RAIDArray *array, int target_disk, RebuildStatus *status);
+
+/* Rebuild a single stripe, returns 0 on success */
+int raid_rebuild_stripe(RAIDArray *array, int stripe_num, int target_disk);
+
+/* Rebuild all stripes and update status */
+int raid_rebuild_all(RAIDArray *array, int target_disk, RebuildStatus *status);
+
+/* Verify array integrity (XOR of all blocks per stripe should be 0) */
+bool raid_verify_integrity(RAIDArray *array);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+
+#define BLOCK_SIZE 64
+#define NUM_DISKS 5
+#define BLOCKS_PER_DISK 100
+
+typedef struct {
+    uint8_t data[NUM_DISKS][BLOCKS_PER_DISK][BLOCK_SIZE];
+    bool disk_failed[NUM_DISKS];
+    int failed_disk;
+} RAIDArray;
+
+typedef struct {
+    int stripes_total;
+    int stripes_rebuilt;
+    bool complete;
+    int target_disk;
+} RebuildStatus;
+
+/* Student implementation */
+__STUDENT_CODE__
+
+int main() {
+    RAIDArray array;
+    RebuildStatus status;
+    int passed = 0;
+
+    /* Test 1: Array integrity before failure */
+    raid_init_test_data(&array);
+    if (raid_verify_integrity(&array)) {
+        printf("Test 1 (initial integrity): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (initial integrity): FAIL\n");
+    }
+
+    /* Test 2: Single stripe rebuild */
+    uint8_t original_block[BLOCK_SIZE];
+    memcpy(original_block, array.data[2][0], BLOCK_SIZE);
+    raid_fail_disk(&array, 2);
+    memset(array.data[2][0], 0xFF, BLOCK_SIZE);  /* Corrupt failed disk */
+
+    if (raid_rebuild_stripe(&array, 0, 2) == 0 &&
+        memcmp(array.data[2][0], original_block, BLOCK_SIZE) == 0) {
+        printf("Test 2 (single stripe rebuild): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (single stripe rebuild): FAIL\n");
+    }
+
+    /* Test 3: Full rebuild */
+    raid_init_test_data(&array);
+    raid_fail_disk(&array, 1);
+    /* Corrupt all blocks on failed disk */
+    memset(array.data[1], 0xFF, BLOCKS_PER_DISK * BLOCK_SIZE);
+
+    if (raid_rebuild_all(&array, 1, &status) == 0) {
+        printf("Test 3 (full rebuild): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (full rebuild): FAIL\n");
+    }
+
+    /* Test 4: Integrity after rebuild */
+    if (raid_verify_integrity(&array)) {
+        printf("Test 4 (integrity after rebuild): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (integrity after rebuild): FAIL\n");
+    }
+
+    /* Test 5: Rebuild status tracking */
+    if (status.complete && status.stripes_rebuilt == BLOCKS_PER_DISK) {
+        printf("Test 5 (rebuild status): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (rebuild status): FAIL (complete=%d, rebuilt=%d)\n",
+               status.complete, status.stripes_rebuilt);
+    }
+
+    /* Test 6: Cannot rebuild with two failed disks */
+    raid_init_test_data(&array);
+    raid_fail_disk(&array, 0);
+    raid_fail_disk(&array, 1);
+    if (raid_start_rebuild(&array, 0, &status) == -1) {
+        printf("Test 6 (double failure detection): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (double failure detection): FAIL\n");
+    }
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void raid_init_test_data(RAIDArray *array) {
+    memset(array->disk_failed, 0, sizeof(array->disk_failed));
+    array->failed_disk = -1;
+
+    /* Initialize data disks with pattern */
+    for (int d = 0; d < NUM_DISKS - 1; d++) {
+        for (int b = 0; b < BLOCKS_PER_DISK; b++) {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                array->data[d][b][i] = (uint8_t)(d * 100 + b + i);
+            }
+        }
+    }
+
+    /* Compute parity (last disk) */
+    for (int b = 0; b < BLOCKS_PER_DISK; b++) {
+        memset(array->data[NUM_DISKS-1][b], 0, BLOCK_SIZE);
+        for (int d = 0; d < NUM_DISKS - 1; d++) {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                array->data[NUM_DISKS-1][b][i] ^= array->data[d][b][i];
+            }
+        }
+    }
+}
+
+void raid_fail_disk(RAIDArray *array, int disk_num) {
+    array->disk_failed[disk_num] = true;
+    array->failed_disk = disk_num;
+}
+
+int raid_start_rebuild(RAIDArray *array, int target_disk, RebuildStatus *status) {
+    int failed_count = 0;
+    for (int d = 0; d < NUM_DISKS; d++) {
+        if (array->disk_failed[d]) failed_count++;
+    }
+
+    if (failed_count > 1) return -1;  /* Cannot rebuild with 2+ failures */
+
+    status->stripes_total = BLOCKS_PER_DISK;
+    status->stripes_rebuilt = 0;
+    status->complete = false;
+    status->target_disk = target_disk;
+    return 0;
+}
+
+int raid_rebuild_stripe(RAIDArray *array, int stripe_num, int target_disk) {
+    /* Reconstruct by XORing all other disks */
+    memset(array->data[target_disk][stripe_num], 0, BLOCK_SIZE);
+
+    for (int d = 0; d < NUM_DISKS; d++) {
+        if (d != target_disk) {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                array->data[target_disk][stripe_num][i] ^=
+                    array->data[d][stripe_num][i];
+            }
+        }
+    }
+    return 0;
+}
+
+int raid_rebuild_all(RAIDArray *array, int target_disk, RebuildStatus *status) {
+    if (raid_start_rebuild(array, target_disk, status) != 0) {
+        return -1;
+    }
+
+    for (int s = 0; s < BLOCKS_PER_DISK; s++) {
+        raid_rebuild_stripe(array, s, target_disk);
+        status->stripes_rebuilt++;
+    }
+
+    array->disk_failed[target_disk] = false;
+    status->complete = true;
+    return 0;
+}
+
+bool raid_verify_integrity(RAIDArray *array) {
+    for (int b = 0; b < BLOCKS_PER_DISK; b++) {
+        uint8_t xor_result[BLOCK_SIZE] = {0};
+        for (int d = 0; d < NUM_DISKS; d++) {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                xor_result[i] ^= array->data[d][b][i];
+            }
+        }
+        for (int i = 0; i < BLOCK_SIZE; i++) {
+            if (xor_result[i] != 0) return false;
+        }
+    }
+    return true;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 5/6 (83%)
+
+**Answer Derivation:**
+RAID rebuild uses XOR reconstruction: if D1 XOR D2 XOR D3 XOR P = 0, then
+any missing term can be recovered by XORing all remaining terms:
+- Missing = D1 XOR D2 XOR P (if D3 failed)
+
+The rebuild process iterates through all stripes and reconstructs each block
+on the failed disk. Progress tracking allows monitoring long rebuilds.

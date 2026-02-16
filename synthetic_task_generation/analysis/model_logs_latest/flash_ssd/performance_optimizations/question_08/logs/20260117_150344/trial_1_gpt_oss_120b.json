@@ -1,0 +1,30 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-17T15:33:56.845355",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "flash_ssd/performance_optimizations/question_08",
+  "input_tokens": 975,
+  "output_tokens": 2647,
+  "total_tokens": 3622,
+  "prompt_length": 3981,
+  "llm_response": {
+    "code": "/*\n * TRIM batching implementation (kernel\u2011style API) using standard C library.\n * The implementation tracks pending trim requests, flushes them when the\n * batch is full or a timeout expires, and computes simple statistics:\n *   - average latency (microseconds)\n *   - batching efficiency (percentage of batch capacity used)\n *\n * The code follows the function prototypes supplied in the test harness.\n */\n\n#include <stdlib.h>\n#include <stdint.h>\n\n/* Global accumulator for latency (microseconds).  The test harness uses a\n * single TRIMBuffer instance, so a simple global counter is sufficient.\n */\nstatic unsigned long long g_total_latency_us = 0ULL;\n\nvoid tbuf_init(TRIMBuffer *tb, int batch_size, int timeout_ms)\n{\n    if (!tb || batch_size <= 0)\n        return;\n\n    tb->pending = (int *)malloc(sizeof(int) * (size_t)batch_size);\n    tb->timestamps = (int *)malloc(sizeof(int) * (size_t)batch_size);\n    if (!tb->pending || !tb->timestamps) {\n        free(tb->pending);\n        free(tb->timestamps);\n        tb->pending = NULL;\n        tb->timestamps = NULL;\n        tb->pending_count = 0;\n        tb->batch_size = 0;\n        tb->timeout_ms = 0;\n        tb->batches_sent = 0;\n        tb->total_trims = 0;\n        return;\n    }\n\n    tb->pending_count = 0;\n    tb->batch_size = batch_size;\n    tb->timeout_ms = timeout_ms;\n    tb->batches_sent = 0;\n    tb->total_trims = 0;\n}\n\nvoid tbuf_destroy(TRIMBuffer *tb)\n{\n    if (!tb)\n        return;\n\n    free(tb->pending);\n    free(tb->timestamps);\n    tb->pending = NULL;\n    tb->timestamps = NULL;\n    tb->pending_count = 0;\n    tb->batch_size = 0;\n    tb->timeout_ms = 0;\n    tb->batches_sent = 0;\n    tb->total_trims = 0;\n}\n\nvoid tbuf_submit(TRIMBuffer *tb, int lba, int timestamp)\n{\n    if (!tb || !tb->pending || !tb->timestamps)\n        return;\n\n    /* If buffer is already full, flush it first to make room. */\n    if (tb->pending_count >= tb->batch_size) {\n        tbuf_process(tb, timestamp);\n    }\n\n    tb->pending[tb->pending_count] = lba;\n    tb->timestamps[tb->pending_count] = timestamp;\n    tb->pending_count++;\n}\n\nvoid tbuf_process(TRIMBuffer *tb, int timestamp)\n{\n    int i, to_flush;\n    int earliest_ts;\n\n    if (!tb || tb->pending_count == 0)\n        return;\n\n    earliest_ts = tb->timestamps[0];\n    to_flush = tb->pending_count;\n\n    /* Flush if batch is full OR timeout has elapsed. */\n    if (tb->pending_count < tb->batch_size &&\n        (timestamp - earliest_ts) < tb->timeout_ms) {\n        /* No need to flush yet. */\n        return;\n    }\n\n    /* Limit to the configured batch size \u2013 any excess will stay for the next\n     * round. */\n    if (to_flush > tb->batch_size)\n        to_flush = tb->batch_size;\n\n    for (i = 0; i < to_flush; i++) {\n        unsigned long long latency_us;\n        latency_us = (unsigned long long)(timestamp - tb->timestamps[i]) * 1000ULL;\n        g_total_latency_us += latency_us;\n    }\n\n    tb->total_trims += to_flush;\n    tb->batches_sent++;\n\n    /* Shift remaining entries (if any) to the front of the arrays. */\n    if (to_flush < tb->pending_count) {\n        int remaining = tb->pending_count - to_flush;\n        for (i = 0; i < remaining; i++) {\n            tb->pending[i] = tb->pending[i + to_flush];\n            tb->timestamps[i] = tb->timestamps[i + to_flush];\n        }\n        tb->pending_count = remaining;\n    } else {\n        tb->pending_count = 0;\n    }\n}\n\nint tbuf_get_avg_latency(TRIMBuffer *tb)\n{\n    if (!tb || tb->total_trims == 0)\n        return 0;\n\n    return (int)(g_total_latency_us / (unsigned long long)tb->total_trims);\n}\n\nint tbuf_get_efficiency(TRIMBuffer *tb)\n{\n    long double efficiency;\n    if (!tb || tb->batches_sent == 0)\n        return 0;\n\n    efficiency = (long double)tb->total_trims * 100.0L /\n                ((long double)tb->batches_sent * (long double)tb->batch_size);\n    if (efficiency > 100.0L)\n        efficiency = 100.0L;\n    if (efficiency < 0.0L)\n        efficiency = 0.0L;\n    return (int)efficiency;\n}\n"
+  },
+  "score": 0.6499999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6499999999999999,
+    "correctness_score": 0.5,
+    "performance_score": 1.0,
+    "passed": 1,
+    "total": 2,
+    "compiled": true,
+    "output": "Test 1 (efficiency > 60%): PASS (78.00)\nTest 2 (latency < 100ms): FAIL (25500.00)\nScore: 1/2\nPERF_TIME: 0.012069\n",
+    "student_time": 0.012069,
+    "ref_time": 0.009624,
+    "time_ratio": 1.2540523690773067
+  },
+  "error": null,
+  "error_traceback": null
+}

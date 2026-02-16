@@ -1,0 +1,21 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-16T05:37:31.887157",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "hard_disk_drives/new_feature_development/question_10",
+  "input_tokens": 771,
+  "output_tokens": 5449,
+  "total_tokens": 6220,
+  "prompt_length": 3245,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <string.h>\n#include <errno.h>\n\nstatic int find_free_slot(DiskRequestManager *mgr) {\n    for (int i = 0; i < MAX_REQUESTS; i++) {\n        if (!mgr->requests[i].active) return i;\n    }\n    return -1;\n}\n\nstatic int can_merge(DiskRequest *a, DiskRequest *b) {\n    if (a->is_read != b->is_read) return 0;\n    if (a->start_sector + a->num_sectors == b->start_sector) return 1;\n    if (b->start_sector + b->num_sectors == a->start_sector) return 2;\n    return 0;\n}\n\nstatic void do_merge(DiskRequest *into, DiskRequest *from) {\n    if (from->start_sector < into->start_sector) {\n        int diff = into->start_sector - from->start_sector;\n        into->start_sector = from->start_sector;\n        into->num_sectors += diff;\n    }\n    into->num_sectors += from->num_sectors;\n    from->active = false;\n}\n\nvoid reqmgr_init(DiskRequestManager *mgr, int max_request_size, int min_merge_gap) {\n    memset(mgr, 0, sizeof(DiskRequestManager));\n    mgr->max_request_size = max_request_size;\n    mgr->min_merge_gap = min_merge_gap;\n}\n\nint reqmgr_submit_request(DiskRequestManager *mgr, int start_sector, int num_sectors, bool is_read) {\n    if (num_sectors <= 0 || start_sector < 0) return -EINVAL;\n    if (num_sectors > mgr->max_request_size) {\n        int remaining = num_sectors;\n        int current = start_sector;\n        while (remaining > 0) {\n            int chunk = remaining > mgr->max_request_size ? mgr->max_request_size : remaining;\n            int rc = reqmgr_submit_request(mgr, current, chunk, is_read);\n            if (rc < 0) return rc;\n            current += chunk;\n            remaining -= chunk;\n            mgr->stats.requests_split++;\n        }\n        mgr->stats.requests_submitted++;\n        return 0;\n    }\n    \n    int slot = find_free_slot(mgr);\n    if (slot < 0) return -ENOMEM;\n    \n    DiskRequest *new_req = &mgr->requests[slot];\n    new_req->start_sector = start_sector;\n    new_req->num_sectors = num_sectors;\n    new_req->is_read = is_read;\n    new_req->request_id = mgr->next_id++;\n    new_req->active = true;\n    \n    mgr->stats.current_pending++;\n    mgr->stats.requests_submitted++;\n    \n    for (int i = 0; i < MAX_REQUESTS; i++) {\n        if (!mgr->requests[i].active || i == slot) continue;\n        \n        int merge_type = can_merge(&mgr->requests[i], new_req);\n        if (merge_type) {\n            DiskRequest *into = &mgr->requests[i];\n            DiskRequest *from = new_req;\n            if (merge_type == 2) {\n                into = new_req;\n                from = &mgr->requests[i];\n            }\n            \n            if (into->num_sectors + from->num_sectors > mgr->max_request_size) continue;\n            \n            do_merge(into, from);\n            mgr->stats.requests_merged++;\n            mgr->stats.current_pending--;\n            break;\n        }\n    }\n    \n    return 0;\n}\n\nint reqmgr_get_pending_requests(DiskRequestManager *mgr, DiskRequest *out, int max_count) {\n    int count = 0;\n    for (int i = 0; i < MAX_REQUESTS && count < max_count; i++) {\n        if (mgr->requests[i].active) {\n            out[count] = mgr->requests[i];\n            count++;\n        }\n    }\n    return count;\n}\n\nMergeStats reqmgr_get_merge_stats(DiskRequestManager *mgr) {\n    return mgr->stats;\n}"
+  },
+  "score": 0.8181818181818182,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8181818181818182
+  },
+  "error": null,
+  "error_traceback": null
+}

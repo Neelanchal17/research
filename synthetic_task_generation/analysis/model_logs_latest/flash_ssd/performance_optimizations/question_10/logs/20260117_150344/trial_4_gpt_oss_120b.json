@@ -1,0 +1,30 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T15:34:12.840305",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "flash_ssd/performance_optimizations/question_10",
+  "input_tokens": 947,
+  "output_tokens": 2255,
+  "total_tokens": 3202,
+  "prompt_length": 3929,
+  "llm_response": {
+    "code": "/*\n * Compressed mapping table implementation.\n * Uses standard C library functions (malloc/free) to simulate kernel kmalloc/kfree.\n */\n\n#include <stdlib.h>\n#include <string.h>\n#include <stdint.h>\n\n/* The struct definition is provided by the test harness, we only implement\n * the functions declared in the specification.\n */\n\nvoid cmap_init(CompressedMap *cm, int num_logical_pages, int pages_per_block)\n{\n    int num_blocks;\n\n    if (!cm || num_logical_pages <= 0 || pages_per_block <= 0)\n        return;\n\n    cm->num_logical_pages = num_logical_pages;\n    cm->pages_per_block   = pages_per_block;\n    cm->exception_count  = 0;\n    cm->max_exceptions    = num_logical_pages; /* worst\u2011case: every page is an exception */\n\n    /* Allocate block map: one entry per logical block */\n    num_blocks = (num_logical_pages + pages_per_block - 1) / pages_per_block;\n    cm->block_map = (int64_t *)malloc(num_blocks * sizeof(int64_t));\n    if (cm->block_map) {\n        /* Initialise to -1 to indicate \"unset\" */\n        for (int i = 0; i < num_blocks; i++)\n            cm->block_map[i] = -1LL;\n    }\n\n    /* Allocate exception arrays */\n    cm->exception_map = (int64_t *)malloc(cm->max_exceptions * sizeof(int64_t));\n    cm->exception_lba = (int *)malloc(cm->max_exceptions * sizeof(int));\n}\n\nvoid cmap_destroy(CompressedMap *cm)\n{\n    if (!cm)\n        return;\n\n    free(cm->block_map);\n    free(cm->exception_map);\n    free(cm->exception_lba);\n\n    cm->block_map      = NULL;\n    cm->exception_map  = NULL;\n    cm->exception_lba  = NULL;\n    cm->exception_count = 0;\n    cm->max_exceptions   = 0;\n}\n\nvoid cmap_insert(CompressedMap *cm, int lba, int ppa)\n{\n    int block_index, offset;\n    int64_t base;\n\n    if (!cm || lba < 0 || ppa < 0)\n        return;\n\n    block_index = lba / cm->pages_per_block;\n    offset      = lba % cm->pages_per_block;\n\n    if (!cm->block_map)\n        return; /* not initialised */\n\n    if (cm->block_map[block_index] == -1LL) {\n        /* First page of this block \u2013 store a base that allows\n         * reconstruction of any sequential page in the block.\n         */\n        cm->block_map[block_index] = (int64_t)ppa - (int64_t)offset;\n        return;\n    }\n\n    /* Compute expected physical address assuming sequential mapping */\n    base = cm->block_map[block_index];\n    if (base + (int64_t)offset == (int64_t)ppa) {\n        /* Sequential \u2013 no extra storage needed */\n        return;\n    }\n\n    /* Non\u2011sequential page: store it as an exception */\n    if (cm->exception_count >= cm->max_exceptions) {\n        /* No room \u2013 in a real kernel module we would grow the array;\n         * for this exercise we simply ignore the insert.\n         */\n        return;\n    }\n    cm->exception_lba[cm->exception_count] = lba;\n    cm->exception_map[cm->exception_count] = (int64_t)ppa;\n    cm->exception_count++;\n}\n\nint cmap_lookup(CompressedMap *cm, int lba)\n{\n    int block_index, offset;\n    int64_t base;\n\n    if (!cm || lba < 0)\n        return -1;\n\n    block_index = lba / cm->pages_per_block;\n    offset      = lba % cm->pages_per_block;\n\n    if (!cm->block_map)\n        return -1;\n\n    if (cm->block_map[block_index] != -1LL) {\n        /* Assume sequential mapping is valid for this block */\n        return (int)(cm->block_map[block_index] + (int64_t)offset);\n    }\n\n    /* Search exception list */\n    for (int i = 0; i < cm->exception_count; i++) {\n        if (cm->exception_lba[i] == lba)\n            return (int)cm->exception_map[i];\n    }\n    return -1; /* Not found */\n}\n\nint cmap_get_compression_ratio(CompressedMap *cm)\n{\n    int num_blocks;\n    int denominator;\n\n    if (!cm)\n        return 0;\n\n    num_blocks = (cm->num_logical_pages + cm->pages_per_block - 1) / cm->pages_per_block;\n    denominator = num_blocks + cm->exception_count;\n    if (denominator == 0)\n        return 0;\n\n    return (cm->num_logical_pages * 100) / denominator;\n}\n"
+  },
+  "score": 0.7666666666666666,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7666666666666666,
+    "correctness_score": 0.6666666666666666,
+    "performance_score": 1.0,
+    "passed": 2,
+    "total": 3,
+    "compiled": true,
+    "output": "Test 1 (lookup sequential): PASS\nTest 2 (exception handling): FAIL (got 100)\nTest 3 (compression >= 2x): PASS (6023.00x)\nScore: 2/3\nPERF_TIME: 0.011578\n",
+    "student_time": 0.011578,
+    "ref_time": 0.016565,
+    "time_ratio": 0.6989435556897072
+  },
+  "error": null,
+  "error_traceback": null
+}

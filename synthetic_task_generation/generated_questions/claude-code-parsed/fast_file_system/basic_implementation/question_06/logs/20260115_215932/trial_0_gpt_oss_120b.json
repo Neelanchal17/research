@@ -1,0 +1,25 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T23:06:23.153844",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "fast_file_system/basic_implementation/question_06",
+  "input_tokens": 866,
+  "output_tokens": 1708,
+  "total_tokens": 2574,
+  "prompt_length": 3134,
+  "llm_response": {
+    "code": "/*\n * Large file handling implementation \u2013 simulating ext4 large\u2011file block allocation\n * across multiple cylinder groups (CGs).\n *\n * The implementation follows a simple policy similar to the FFS large\u2011file\n * exception: a file may allocate at most MAX_BLOCKS_PER_CG blocks from a given\n * CG before the allocator starts using the next CG with free space.  Allocation\n * wraps around the CG index space.\n */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <errno.h>\n\n/* The structs and constants are provided by the test harness \u2013 do not repeat */\n/*\n#define NUM_CG 8\n#define BLOCKS_PER_CG 256\n#define MAX_BLOCKS_PER_CG 48\n*/\n\n/* Initialise the filesystem state.\n * Every CG receives BLOCKS_PER_CG free blocks and no files exist yet.\n */\nvoid large_init(struct ffs_large *lf)\n{\n    int i;\n\n    if (!lf)\n        return;\n\n    for (i = 0; i < NUM_CG; i++) {\n        lf->cg[i].free_blocks = BLOCKS_PER_CG;\n    }\n    memset(lf->files, 0, sizeof(lf->files));\n    lf->file_count = 0;\n}\n\n/* Create a new large file.\n * Returns the file identifier (index) on success, or \u20131 on error.\n * The preferred_cg becomes the inode's cylinder group and also the first CG\n * used for data allocation.\n */\nint large_file_create(struct ffs_large *lf, int preferred_cg)\n{\n    int id;\n\n    if (!lf)\n        return -1;\n    if (preferred_cg < 0 || preferred_cg >= NUM_CG)\n        return -EINVAL;               /* invalid group */\n    if (lf->file_count >= (int)(sizeof(lf->files) / sizeof(lf->files[0])))\n        return -ENOSPC;               /* no slot left for a new file */\n\n    id = lf->file_count;\n    lf->files[id].inode_cg = preferred_cg;\n    lf->files[id].current_cg = preferred_cg;\n    lf->files[id].blocks_in_current_cg = 0;\n    lf->files[id].total_blocks = 0;\n    lf->file_count++;\n    return id;\n}\n\n/* Allocate a single block for the file identified by file_id.\n * The allocator respects MAX_BLOCKS_PER_CG per CG and moves to the next CG\n * when the limit is reached or when the current CG runs out of free blocks.\n * Returns 0 on success, \u20131 (or a negative errno) on failure.\n */\nint large_file_alloc_block(struct ffs_large *lf, int file_id)\n{\n    struct large_file *f;\n    int attempts = 0;\n\n    if (!lf)\n        return -EINVAL;\n    if (file_id < 0 || file_id >= lf->file_count)\n        return -EINVAL;\n\n    f = &lf->files[file_id];\n\n    /* Try to find a CG that can give us a block. */\n    while (attempts < NUM_CG) {\n        struct cg_state *cg = &lf->cg[f->current_cg];\n\n        /* If we have hit the per\u2011CG block limit for this file or the CG is out\n         * of free blocks, move to the next CG.\n         */\n        if (f->blocks_in_current_cg >= MAX_BLOCKS_PER_CG || cg->free_blocks <= 0) {\n            f->current_cg = (f->current_cg + 1) % NUM_CG;\n            f->blocks_in_current_cg = 0;   /* reset count for new CG */\n            attempts++;\n            continue;\n        }\n\n        /* Allocate the block */\n        cg->free_blocks--;\n        f->blocks_in_current_cg++;\n        f->total_blocks++;\n        return 0;   /* success */\n    }\n\n    /* If we exhausted all CGs we cannot allocate more blocks. */\n    return -ENOSPC;\n}\n\n/* Return the current cylinder group used for allocation of the given file. */\nint large_file_get_cg(struct ffs_large *lf, int file_id)\n{\n    if (!lf)\n        return -EINVAL;\n    if (file_id < 0 || file_id >= lf->file_count)\n        return -EINVAL;\n    return lf->files[file_id].current_cg;\n}\n\n/* Return the total number of blocks allocated to the file. */\nint large_file_blocks(struct ffs_large *lf, int file_id)\n{\n    if (!lf)\n        return -EINVAL;\n    if (file_id < 0 || file_id >= lf->file_count)\n        return -EINVAL;\n    return lf->files[file_id].total_blocks;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "passed": 4,
+    "total": 4,
+    "output": "Test 1 (create): PASS\nTest 2 (same cg): PASS\nTest 3 (span cg): PASS\nTest 4 (block count): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

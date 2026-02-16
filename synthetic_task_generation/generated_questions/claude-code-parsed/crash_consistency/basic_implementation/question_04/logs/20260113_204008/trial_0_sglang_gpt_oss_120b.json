@@ -1,0 +1,23 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-13T20:40:08.715619",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "crash_consistency/basic_implementation/question_04",
+  "input_tokens": 981,
+  "output_tokens": 1173,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Assuming the pre\u2011declared structures and enums are visible here */\n\n/* Initialise an empty recovery manager */\nvoid recovery_init(RecoveryManager *rm)\n{\n    if (!rm)\n        return;\n    rm->record_count = 0;\n    rm->committed_count = 0;\n    rm->aborted_count = 0;\n    memset(rm->committed_txns, 0, sizeof(rm->committed_txns));\n    memset(rm->aborted_txns, 0, sizeof(rm->aborted_txns));\n}\n\n/* Add a log record to the manager.  The signature in the description is a\n   little confusing \u2013 we keep the same ordering as the prototype used by the\n   test harness. */\nvoid recovery_add_record(RecoveryManager *rm, RecordType type,\n                         int txn_id, int block_id,\n                         const uint8_t *data, size_t data_len)\n{\n    if (!rm || rm->record_count >= MAX_LOG_RECORDS)\n        return;\n\n    LogRecord *lr = &rm->records[rm->record_count];\n    lr->type = type;\n    lr->txn_id = txn_id;\n    lr->block_id = block_id;\n    if (data && data_len > 0) {\n        lr->data_len = data_len > MAX_DATA_SIZE ? MAX_DATA_SIZE : data_len;\n        memcpy(lr->data, data, lr->data_len);\n    } else {\n        lr->data_len = 0;\n    }\n    rm->record_count++;\n\n    /* Keep simple bookkeeping of commit/abort for quick lookup */\n    if (type == REC_COMMIT) {\n        // avoid duplicates\n        for (int i = 0; i < rm->committed_count; ++i) {\n            if (rm->committed_txns[i] == txn_id)\n                return;\n        }\n        if (rm->committed_count < 64)\n            rm->committed_txns[rm->committed_count++] = txn_id;\n    } else if (type == REC_ABORT) {\n        for (int i = 0; i < rm->aborted_count; ++i) {\n            if (rm->aborted_txns[i] == txn_id)\n                return;\n        }\n        if (rm->aborted_count < 64)\n            rm->aborted_txns[rm->aborted_count++] = txn_id;\n    }\n}\n\n/* Helper to decide whether a transaction is considered committed \u2013 it must\n   have a REC_COMMIT record and not be listed as aborted. */\nbool recovery_is_committed(RecoveryManager *rm, int txn_id)\n{\n    if (!rm)\n        return false;\n    for (int i = 0; i < rm->committed_count; ++i) {\n        if (rm->committed_txns[i] == txn_id) {\n            // ensure it is not also aborted\n            for (int j = 0; j < rm->aborted_count; ++j) {\n                if (rm->aborted_txns[j] == txn_id)\n                    return false;\n            }\n            return true;\n        }\n    }\n    return false;\n}\n\nbool recovery_is_aborted(RecoveryManager *rm, int txn_id)\n{\n    if (!rm)\n        return false;\n    for (int i = 0; i < rm->aborted_count; ++i) {\n        if (rm->aborted_txns[i] == txn_id)\n            return true;\n    }\n    return false;\n}\n\n/* Perform recovery: walk the recorded log, replay write records that belong\n   to committed transactions, and fill the out_writes array.  The function\n   returns the number of writes produced or a negative errno on error. */\nint recovery_recover(RecoveryManager *rm, ReplayWrite *out_writes, int max_writes)\n{\n    if (!rm)\n        return -EINVAL;\n    if (!out_writes || max_writes <= 0)\n        return -EINVAL;\n\n    int write_idx = 0;\n\n    for (int i = 0; i < rm->record_count; ++i) {\n        LogRecord *lr = &rm->records[i];\n        if (lr->type != REC_WRITE)\n            continue;\n        if (!recovery_is_committed(rm, lr->txn_id))\n            continue; // ignore writes from uncommitted txns\n\n        if (write_idx >= max_writes)\n            break; // no space left for more writes\n\n        ReplayWrite *rw = &out_writes[write_idx];\n        rw->block_id = lr->block_id;\n        rw->data_len = lr->data_len;\n        if (lr->data_len > 0) {\n            memcpy(rw->data, lr->data, lr->data_len);\n        }\n        write_idx++;\n    }\n    return write_idx;\n}\n"
+  },
+  "score": 0.6,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6,
+    "passed": 3,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Committed transaction replayed... PASS\nTest 2: Committed txn in set... PASS\nTest 3: Aborted not replayed... FAIL\nTest 4: Aborted in set... PASS\nTest 5: Uncommitted not replayed... FAIL\n\nScore: 3/5\n"
+  },
+  "error": null,
+  "prompt_length": 3509,
+  "total_tokens": 2154
+}

@@ -1,0 +1,95 @@
+# Debugging Question 8: Data Type Size Issue (Linux VFS Compatible)
+
+## Background
+The Linux kernel uses `loff_t` (typedef for long long) for file sizes and offsets to support files larger than 4 GiB. The `i_size` field in `struct inode` is of type `loff_t`. Integer truncation when converting between 32-bit and 64-bit types can cause silent data corruption or security issues. The kernel's `i_size_read()` and `i_size_write()` in `include/linux/fs.h` handle size access atomically on 32-bit systems. Always use proper 64-bit types for file operations.
+
+## Linux Source Files Reference
+- `include/linux/fs.h` - struct inode with loff_t i_size
+- `include/linux/types.h` - loff_t, sector_t definitions
+- `fs/stat.c` - File size handling in stat
+- `include/linux/fs.h` - i_size_read, i_size_write
+
+## Context
+An atomic file update function occasionally produces truncated files. The issue is more common during system crashes or power failures.
+
+
+## Buggy Code
+
+The following code contains a bug:
+
+```c
+ 1  #include <stdint.h>
+ 2  #include <stdbool.h>
+ 3  #include <sys/types.h>
+ 4
+ 5  struct file_info {
+ 6      int size;
+ 7      int block_count;
+ 8  };
+ 9
+10  #define BLOCK_SIZE 4096
+11
+12  int get_file_blocks(file_info_t *info) {
+13      int blocks = (info->size + BLOCK_SIZE - 1) / BLOCK_SIZE;
+14      return blocks;
+15  }
+16
+17  void update_file_size(file_info_t *info, size_t new_size) {
+18      info->size = new_size;
+19      info->block_count = get_file_blocks(info);
+20  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Buffer size calculation error at line 13
+B) Data type truncation at lines 5-8 and 17-18 - int cannot hold large file sizes
+C) File permission error at line 17
+D) Temporary file naming collision at line 18
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+## Required API
+
+For this debugging question, you must provide the complete fixed implementation including the corrected struct definition.
+
+**Pre-defined constants:**
+
+```c
+#define BLOCK_SIZE 4096
+
+/* You must define file_info_t and implement these functions */
+typedef struct {
+    int64_t size;           /* File size in bytes - must support large files */
+    int64_t block_count;    /* Number of blocks */
+} file_info_t;
+
+/**
+ * Calculates the number of blocks required to store the file based on its size.
+ * @param info Pointer to file info structure (must not be NULL)
+ * @return Number of BLOCK_SIZE blocks needed (ceiling division of size by BLOCK_SIZE)
+ */
+int64_t get_file_blocks(file_info_t *info);
+
+/**
+ * Updates the file size and recalculates the block count.
+ * @param info Pointer to file info structure (must not be NULL)
+ * @param new_size New file size in bytes (supports large files > 4 GiB)
+ */
+void update_file_size(file_info_t *info, uint64_t new_size);
+```
+
+## Important Implementation Guidelines
+
+1. **Fix the struct definition** - The bug is in the data types used. Provide the corrected struct and function implementations.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

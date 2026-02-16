@@ -1,0 +1,131 @@
+# Task: Linux md RAID-5 Degraded Mode Read Issue
+
+## Background
+In degraded mode, a RAID-5 array must handle reads differently depending on whether the requested block is on a healthy or failed disk. Reads from healthy disks proceed normally by copying data directly. Reads from the failed disk must be reconstructed by XORing all other blocks in the stripe together. The read logic must correctly identify when reconstruction is needed and invoke the appropriate code path.
+
+In the Linux kernel, RAID-5 degraded mode reads are handled in `drivers/md/raid5.c`. The `handle_stripe()` function checks the `R5_UPTODATE` flag to determine if a block needs reconstruction. When the failed disk's block is requested, `compute_block()` is called to reconstruct via XOR.
+
+**Language:** C (Linux Kernel Module Style)
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** RAID, Degraded Mode, Read Logic, Fault Handling, Linux md
+
+**Linux Source Files to Reference:**
+- `drivers/md/raid5.c` - handle_stripe() degraded read handling
+- `drivers/md/raid5.h` - R5_UPTODATE and stripe flags
+- `drivers/md/md.h` - struct disk failure flags
+
+## Context
+Scrubbing reports silent data errors on one disk, but the errors accumulate over time instead of being corrected.
+
+
+## Buggy Code
+
+```c
+ 1  #ifndef __KERNEL__
+ 2  #include <stdio.h>
+ 3  #include <stdlib.h>
+ 4  #include <string.h>
+ 5  #include <stdint.h>
+ 6  #include <stdbool.h>
+ 7
+ 8  typedef uint8_t  u8;
+ 9  typedef uint32_t u32;
+10  typedef uint64_t u64;
+11  typedef int32_t  s32;
+12
+13  #endif
+14
+15  #define BLOCK_SIZE 4096
+16  #define NUM_DISKS 5
+17
+18  struct raid5_array {
+19      u8 disks[NUM_DISKS][1000][BLOCK_SIZE];
+20      bool disk_failed[NUM_DISKS];
+21  };
+22
+23  void reconstruct(Raid5Array *array, s32 stripe, s32 failed,
+24                   u8 *output) {
+25      memset(output, 0, BLOCK_SIZE);
+26      for (s32 d = 0; d < NUM_DISKS; d++) {
+27          if (d != failed) {
+28              for (s32 i = 0; i < BLOCK_SIZE; i++) {
+29                  output[i] ^= array->disks[d][stripe][i];
+30              }
+31          }
+32      }
+33  }
+34
+35  s32 raid5_degraded_read(Raid5Array *array, s32 stripe, s32 disk,
+36                          u8 *output) {
+37      if (!array->disk_failed[disk]) {
+38          memcpy(output, array->disks[disk][stripe], BLOCK_SIZE);
+39          return 0;
+40      }
+41      if (array->disk_failed[disk]) {
+42          memcpy(output, array->disks[disk][stripe], BLOCK_SIZE);
+43          return 0;
+44      }
+45
+46      reconstruct(array, stripe, disk, output);
+47      return 0;
+48  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Scrub schedule not running at line 23
+B) Failed disk branch at lines 41-44 reads from failed disk instead of calling reconstruct function
+C) Error location tracking wrong at line 37
+D) Checksum algorithm mismatch at line 25
+
+## Part 2 - FIX_IMPLEMENTATION
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define BLOCK_SIZE 8
+#define NUM_DISKS 5
+
+struct raid5_array {
+    uint8_t disks[NUM_DISKS][100][BLOCK_SIZE];
+    bool disk_failed[NUM_DISKS];
+};
+
+/* Helper functions available */
+void reconstruct(struct raid5_array *array, int stripe, int failed,
+                 uint8_t *output);
+
+/* Function prototypes */
+
+/**
+ * raid5_degraded_read - Read a block from a RAID-5 array in degraded mode.
+ * @param array Pointer to the raid5_array structure
+ * @param stripe Stripe number to read from
+ * @param disk Disk number within the stripe (0 to NUM_DISKS-1)
+ * @param output Pointer to buffer where data will be stored (BLOCK_SIZE bytes)
+ * @return 0 on success
+ */
+int raid5_degraded_read(struct raid5_array *array, int stripe, int disk, uint8_t *output);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.

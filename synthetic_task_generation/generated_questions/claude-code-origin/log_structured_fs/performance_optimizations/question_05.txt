@@ -1,0 +1,168 @@
+# Performance Optimization Question 5: Read Ahead for Sequential Access
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** LFS, Read Optimization, Prefetching
+**Language:** C
+
+**Performance Metric:** Read latency reduction
+**Measurement Method:** Cache hits on sequential reads
+**Baseline:** 0% prefetch hit rate
+**Target:** >75% prefetch hit rate on sequential workload
+
+**Potential Optimization Methods:**
+- Detect sequential access patterns
+- Prefetch next N blocks on sequential read
+- Adaptive prefetch window size
+- Background prefetching
+
+**Task:**
+Implement read-ahead prefetching for sequential file access.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define PREFETCH_SIZE 4
+#define CACHE_SIZE 16
+
+typedef struct {
+    int32_t inode;
+    int32_t block_num;
+    bool valid;
+} CacheEntry;
+
+typedef struct {
+    CacheEntry cache[CACHE_SIZE];
+    int32_t last_inode;
+    int32_t last_block;
+    uint32_t sequential_count;
+    uint32_t prefetch_hits;
+    uint32_t total_reads;
+} ReadAhead;
+
+/* Initialize read ahead */
+void ra_init(ReadAhead *ra);
+
+/* Read a block. Returns true if in cache (hit) */
+bool ra_read(ReadAhead *ra, int32_t inode, int32_t block_num);
+
+/* Check if block is in cache */
+bool ra_is_cached(ReadAhead *ra, int32_t inode, int32_t block_num);
+
+/* Add block to cache (called after disk read) */
+void ra_add_to_cache(ReadAhead *ra, int32_t inode, int32_t block_num);
+
+/* Trigger prefetch if sequential pattern detected */
+void ra_prefetch(ReadAhead *ra, int32_t inode, int32_t start_block);
+
+/* Get prefetch hit rate */
+double ra_get_hit_rate(ReadAhead *ra);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <math.h>
+
+#define PREFETCH_SIZE 4
+#define CACHE_SIZE 16
+
+typedef struct {
+    int32_t inode;
+    int32_t block_num;
+    bool valid;
+} CacheEntry;
+
+typedef struct {
+    CacheEntry cache[CACHE_SIZE];
+    int32_t last_inode;
+    int32_t last_block;
+    uint32_t sequential_count;
+    uint32_t prefetch_hits;
+    uint32_t total_reads;
+} ReadAhead;
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    ReadAhead ra;
+
+    /* Test 1: Sequential read triggers prefetch */
+    ra_init(&ra);
+    ra_read(&ra, 1, 0);
+    ra_add_to_cache(&ra, 1, 0);
+    ra_read(&ra, 1, 1);  /* Sequential */
+    ra_add_to_cache(&ra, 1, 1);
+    ra_prefetch(&ra, 1, 2);  /* Should prefetch 2,3,4,5 */
+    ra_add_to_cache(&ra, 1, 2);
+    ra_add_to_cache(&ra, 1, 3);
+    ra_add_to_cache(&ra, 1, 4);
+    ra_add_to_cache(&ra, 1, 5);
+    if (ra_is_cached(&ra, 1, 3)) {
+        printf("Test 1 (prefetch): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (prefetch): FAIL\n");
+    }
+
+    /* Test 2: Prefetch hit detection */
+    ra_init(&ra);
+    ra_add_to_cache(&ra, 1, 0);
+    ra_add_to_cache(&ra, 1, 1);
+    ra_add_to_cache(&ra, 1, 2);
+    bool hit = ra_read(&ra, 1, 0);
+    if (hit) {
+        printf("Test 2 (hit detection): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (hit detection): FAIL\n");
+    }
+
+    /* Test 3: Miss on non-cached block */
+    if (!ra_read(&ra, 1, 10)) {
+        printf("Test 3 (miss): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (miss): FAIL\n");
+    }
+
+    /* Test 4: Hit rate on sequential workload */
+    ra_init(&ra);
+    /* Simulate sequential read with prefetching */
+    for (int i = 0; i < 20; i++) {
+        if (!ra_read(&ra, 1, i)) {
+            ra_add_to_cache(&ra, 1, i);
+            ra_prefetch(&ra, 1, i + 1);
+            for (int j = 1; j <= PREFETCH_SIZE && i + j < 24; j++) {
+                ra_add_to_cache(&ra, 1, i + j);
+            }
+        }
+    }
+    double hr = ra_get_hit_rate(&ra);
+    if (hr >= 0.6) {
+        printf("Test 4 (hit rate %.2f): PASS\n", hr);
+        passed++;
+    } else {
+        printf("Test 4 (hit rate %.2f): FAIL\n", hr);
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed >= 3 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2 -lm")
+    return {"score": result.passed / 4, "passed": result.passed, "total": 4}
+```
+
+**Scoring:**
+- Each test: 25%
+- Pass threshold: 3/4 tests (75%)

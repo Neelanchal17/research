@@ -1,0 +1,32 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-13T16:45:01.787382",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "data_integrity/performance_optimizations/question_04",
+  "input_tokens": 947,
+  "output_tokens": 801,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/*\n * Inline mode support for dm\u2011integrity.\n * The harness provides the definitions of struct dm_integrity_c, struct bio,\n * sector_t and the helper functions used by the original driver.  We only need\n * to fill in the behaviour required for the task \u2013 reading data and its tag\n * in a single I/O and configuring the device when the SB_FLAG_INLINE flag is\n * present in the super\u2011block.\n */\n\n#define SB_FLAG_INLINE 0x20U\n#define SECTOR_SIZE   512U               /* typical sector size used by the driver */\n\n/* Forward declaration of helper used by the original driver.  It is supplied\n * by the test harness \u2013 we just need to call it with the proper parameters.\n */\nextern int verify_tag_inline(struct dm_integrity_c *ic,\n                             struct bio *bio,\n                             sector_t sector);\n\n/*-------------------------------------------------------------------\n * configure_inline_mode \u2013 examine the super\u2011block flags and enable the\n *                         inline mode flag inside the dm_integrity_c\n *                         structure.  The super\u2011block lives in ic->sb and\n *                         its flags field is in little\u2011endian format.\n *-------------------------------------------------------------------*/\nint configure_inline_mode(struct dm_integrity_c *ic)\n{\n    if (!ic || !ic->sb)\n        return -EINVAL;\n\n    /* The flags field in the superblock is a 32\u2011bit little\u2011endian value.\n     * The harness provides cpu_to_le32 \u2013 we assume it is available.  If the\n     * flag is set we record the mode and clear any separate metadata run.\n     */\n    if (ic->sb->flags & cpu_to_le32(SB_FLAG_INLINE)) {\n        ic->inline_mode = true;\n        ic->metadata_run = 0;        /* no separate metadata area */\n    } else {\n        ic->inline_mode = false;\n    }\n    return 0;\n}\n\n/*-------------------------------------------------------------------\n * integrity_read_inline \u2013 perform a single\u2011I/O read that brings both the\n *                         data block and its integrity tag.  The caller\n *                         supplies a bio that already points at the first\n *                         sector of the block.  We simply forward the call\n *                         to the verification helper after confirming that\n *                         we are really in inline mode.\n *-------------------------------------------------------------------*/\nint integrity_read_inline(struct dm_integrity_c *ic,\n                          struct bio *bio)\n{\n    sector_t sector;\n    unsigned int tag_size;\n\n    if (!ic || !bio)\n        return -EINVAL;\n\n    if (!ic->inline_mode)\n        return -EINVAL;          /* Inline mode not configured */\n\n    sector = bio->bi_iter.bi_sector;\n    tag_size = ic->tag_size;\n\n    /* The tag is located immediately after the data block.  The driver\n     * guarantees that the underlying block device can service the request\n     * because the number of sectors covered equals\n     *   sectors_per_block + (tag_size / SECTOR_SIZE).\n     * No extra work is required here \u2013 the verification routine knows the\n     * layout and will read the appropriate amount of data.\n     */\n    return verify_tag_inline(ic, bio, sector);\n}\n\n/* The remaining functions required by the original driver (e.g. write\n * handling) are untouched \u2013 they are either not part of the inline\u2011mode\n * optimisation or are provided by the harness.\n */\n"
+  },
+  "score": 0.55,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.55,
+    "layout_covered": true,
+    "io_reduction_covered": false,
+    "tradeoff_covered": false,
+    "layout_keywords_found": [
+      "inline",
+      "layout",
+      "format",
+      "sector"
+    ],
+    "io_keywords_found": [
+      "single i/o"
+    ],
+    "tradeoff_keywords_found": []
+  },
+  "error": null,
+  "prompt_length": 3264,
+  "total_tokens": 1748
+}

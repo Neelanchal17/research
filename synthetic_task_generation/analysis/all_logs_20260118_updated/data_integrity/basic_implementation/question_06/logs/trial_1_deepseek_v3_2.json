@@ -1,0 +1,43 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-13T01:50:58.069591",
+  "model": "sglang-deepseek-v3.2",
+  "question_path": "data_integrity/basic_implementation/question_06",
+  "input_tokens": 1522,
+  "output_tokens": 2195,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Provided structs from test harness - DO NOT MODIFY */\nstruct btrfs_fs_info;\nstruct rb_node;\nstruct rb_root;\nstruct list_head {\n    struct list_head *next, *prev;\n};\nstruct checksum_version {\n    struct list_head list;\n    uint64_t generation;\n    unsigned long timestamp_jiffies;\n    uint32_t checksum;\n    uint8_t data_hash[32];\n};\nstruct versioned_block {\n    struct rb_node node;\n    uint64_t block_id;\n    struct list_head versions;\n    int version_count;\n    /* spinlock_t lock; */\n};\nstruct multi_version_integrity {\n    struct btrfs_fs_info *fs_info;\n    struct rb_root blocks;\n    /* rwlock_t tree_lock; */\n    int max_versions;\n    /* kmem_cache *version_cache; */\n};\nstruct corruption_timeline {\n    uint64_t corrupted_since_gen;\n    unsigned long corrupted_since_jiffies;\n    uint64_t last_good_gen;\n    bool recoverable;\n};\n\n/* Helper functions for RB tree operations */\nstatic struct rb_node **find_versioned_block_rb(struct rb_root *root, uint64_t block_id, struct rb_node **parent) {\n    struct rb_node **node = &root->rb_node;\n    *parent = NULL;\n    while (*node) {\n        struct versioned_block *vb = (struct versioned_block *)*node;\n        if (block_id < vb->block_id)\n            node = &(*node)->rb_left;\n        else if (block_id > vb->block_id)\n            node = &(*node)->rb_right;\n        else\n            return node;\n        *parent = *node;\n    }\n    return node;\n}\n\nstatic struct versioned_block *find_versioned_block(struct multi_version_integrity *mvi, uint64_t block_id) {\n    struct rb_node **node = &mvi->blocks.rb_node;\n    while (*node) {\n        struct versioned_block *vb = (struct versioned_block *)*node;\n        if (block_id < vb->block_id)\n            node = &(*node)->rb_left;\n        else if (block_id > vb->block_id)\n            node = &(*node)->rb_right;\n        else\n            return vb;\n    }\n    return NULL;\n}\n\nstatic struct versioned_block *create_versioned_block(uint64_t block_id) {\n    struct versioned_block *vb = (struct versioned_block *)malloc(sizeof(struct versioned_block));\n    if (!vb)\n        return NULL;\n    memset(vb, 0, sizeof(struct versioned_block));\n    vb->block_id = block_id;\n    vb->versions.next = &vb->versions;\n    vb->versions.prev = &vb->versions;\n    vb->version_count = 0;\n    return vb;\n}\n\nstatic struct versioned_block *find_or_create_versioned_block(struct multi_version_integrity *mvi, uint64_t block_id) {\n    struct rb_node *parent;\n    struct rb_node **node = find_versioned_block_rb(&mvi->blocks, block_id, &parent);\n    if (*node) {\n        return (struct versioned_block *)*node;\n    }\n    struct versioned_block *new_vb = create_versioned_block(block_id);\n    if (!new_vb)\n        return NULL;\n    struct rb_node *rb_node = (struct rb_node *)new_vb;\n    rb_node->rb_left = rb_node->rb_right = NULL;\n    rb_link_node(rb_node, parent, node);\n    rb_insert_color(rb_node, &mvi->blocks);\n    return new_vb;\n}\n\n/* CRC32 and SHA256 stubs */\nstatic uint32_t crc32(uint32_t crc, const void *data, size_t len) {\n    /* Simple stub for CRC32 - use a library or implement actual CRC32 */\n    const uint8_t *bytes = (const uint8_t *)data;\n    for (size_t i = 0; i < len; i++) {\n        crc ^= bytes[i];\n        for (int j = 0; j < 8; j++) {\n            if (crc & 1)\n                crc = (crc >> 1) ^ 0xEDB88320;\n            else\n                crc >>= 1;\n        }\n    }\n    return crc ^ 0xFFFFFFFF;\n}\n\nstatic void compute_sha256(const void *data, size_t len, uint8_t hash[32]) {\n    /* Stub for SHA-256 - would use a real implementation */\n    memset(hash, 0, 32);\n    const uint8_t *bytes = (const uint8_t *)data;\n    for (size_t i = 0; i < len && i < 32; i++) {\n        hash[i] = bytes[i];\n    }\n}\n\n/* Main functions to implement */\nstatic int mvi_record_version(struct multi_version_integrity *mvi,\n                               uint64_t block_id, const void *data, size_t len,\n                               uint64_t generation) {\n    if (!mvi || !data || len == 0)\n        return -EINVAL;\n    \n    struct versioned_block *vb;\n    vb = find_or_create_versioned_block(mvi, block_id);\n    if (!vb)\n        return -ENOMEM;\n    \n    struct checksum_version *cv = (struct checksum_version *)malloc(sizeof(struct checksum_version));\n    if (!cv)\n        return -ENOMEM;\n    \n    cv->generation = generation;\n    cv->timestamp_jiffies = 0; /* jiffies stub */\n    cv->checksum = crc32(0, data, len);\n    compute_sha256(data, len, cv->data_hash);\n    \n    /* Add to tail of versions list */\n    cv->list.next = &vb->versions;\n    cv->list.prev = vb->versions.prev;\n    vb->versions.prev->next = &cv->list;\n    vb->versions.prev = &cv->list;\n    vb->version_count++;\n    \n    /* Trim old versions */\n    int max_versions = mvi->max_versions > 0 ? mvi->max_versions : 10;\n    while (vb->version_count > max_versions) {\n        struct list_head *old_head = vb->versions.next;\n        struct checksum_version *old = (struct checksum_version *)old_head;\n        old_head->next->prev = old_head->prev;\n        old_head->prev->next = old_head->next;\n        free(old);\n        vb->version_count--;\n    }\n    return 0;\n}\n\nstatic int mvi_find_corruption_point(struct multi_version_integrity *mvi,\n                                      uint64_t block_id,\n                                      const void *current_data, size_t len,\n                                      struct corruption_timeline *result) {\n    if (!mvi || !current_data || len == 0 || !result)\n        return -EINVAL;\n    \n    memset(result, 0, sizeof(struct corruption_timeline));\n    \n    struct versioned_block *vb = find_versioned_block(mvi, block_id);\n    if (!vb) {\n        result->recoverable = false;\n        return -ENOENT;\n    }\n    \n    uint32_t current_cs = crc32(0, current_data, len);\n    \n    /* Traverse from newest to oldest (list tail to head) */\n    struct list_head *pos;\n    for (pos = vb->versions.prev; pos != &vb->versions; pos = pos->prev) {\n        struct checksum_version *cv = (struct checksum_version *)pos;\n        if (cv->checksum == current_cs) {\n            result->corrupted_since_gen = cv->generation;\n            result->corrupted_since_jiffies = cv->timestamp_jiffies;\n            result->recoverable = false;\n            return 0;\n        }\n    }\n    \n    /* Current doesn't match any version - corruption occurred after last recorded version */\n    if (vb->versions.prev != &vb->versions) {\n        struct checksum_version *last = (struct checksum_version *)vb->versions.prev;\n        result->corrupted_since_gen = last->generation;\n        result->corrupted_since_jiffies = last->timestamp_jiffies;\n        result->last_good_gen = last->generation;\n        result->recoverable = true;\n    } else {\n        result->recoverable = false;\n    }\n    \n    return 0;\n}\n\n/* Test harness helper functions */\nstatic void rb_link_node(struct rb_node *node, struct rb_node *parent, struct rb_node **link) {\n    /* Stub for RB tree linking */\n    if (parent)\n        *link = node;\n}\n\nstatic void rb_insert_color(struct rb_node *node, struct rb_root *root) {\n    /* Stub for RB tree insertion */\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "version_covered": true,
+    "timeline_covered": true,
+    "storage_covered": true,
+    "recovery_covered": true,
+    "version_keywords_found": [
+      "version",
+      "record",
+      "timestamp"
+    ],
+    "timeline_keywords_found": [
+      "corruption",
+      "timeline",
+      "point",
+      "occurred",
+      "find",
+      "since"
+    ],
+    "storage_keywords_found": [
+      "trim",
+      "max"
+    ],
+    "recovery_keywords_found": [
+      "recover"
+    ]
+  },
+  "error": null,
+  "prompt_length": 5751,
+  "total_tokens": 3717
+}

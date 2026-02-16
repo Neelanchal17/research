@@ -1,0 +1,30 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-17T15:47:41.003686",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "crash_consistency/performance_optimizations/question_06",
+  "input_tokens": 1055,
+  "output_tokens": 2303,
+  "total_tokens": 3358,
+  "prompt_length": 4273,
+  "llm_response": {
+    "code": "/*\n * Ordered Batch Write implementation\n * Implements simple batching with barrier reduction.\n * The implementation follows the API described in the task.\n */\n\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n\n/* Pre\u2011declared structures and prototypes are assumed to be present */\n\nvoid ob_init(OrderedBatcher *ob)\n{\n    if (!ob)\n        return;\n    ob->batch_size = 0;\n    ob->current_group = 0;\n    ob->barriers_issued = 0;\n    ob->barriers_saved = 0;\n}\n\nvoid ob_add_write(OrderedBatcher *ob, uint64_t block_id, const uint8_t *data, bool needs_barrier)\n{\n    if (!ob || !data)\n        return;\n\n    if (ob->batch_size >= MAX_BATCH)\n        return; /* batch full \u2013 caller can flush and retry */\n\n    OrderedWrite *w = &ob->batch[ob->batch_size];\n    w->block_id = block_id;\n    memcpy(w->data, data, BLOCK_SIZE);\n    w->order_group = ob->current_group;\n    ob->batch_size++;\n\n    if (needs_barrier) {\n        /* A barrier would have been required after this write.\n         * We postpone it by moving subsequent writes into a new group.\n         */\n        ob->current_group++;\n        /* Count this as a barrier we have saved for now. */\n        ob->barriers_saved++;\n    }\n}\n\nint ob_flush(OrderedBatcher *ob)\n{\n    if (!ob)\n        return 0;\n\n    if (ob->batch_size == 0) {\n        ob->barriers_issued = 0;\n        return 0;\n    }\n\n    /* Number of distinct groups is current_group + 1 (groups start at 0).\n     * We need a barrier between groups, i.e., (groups - 1) barriers.\n     */\n    int groups = ob->current_group + 1;\n    int barriers = (groups > 1) ? (groups - 1) : 0;\n\n    ob->barriers_issued = barriers;\n\n    /* Adjust saved\u2011barrier count: only the barriers we actually avoided\n     * remain counted as saved.\n     */\n    if (ob->barriers_saved >= barriers)\n        ob->barriers_saved -= barriers;\n    else\n        ob->barriers_saved = 0;\n\n    /* In a real kernel we would now issue the actual I/O and call\n     * blkdev_issue_flush() the required number of times.  Here we just\n     * clear the batch.\n     */\n    ob->batch_size = 0;\n    ob->current_group = 0;\n\n    return barriers;\n}\n\nvoid ob_get_stats(OrderedBatcher *ob, int *total_writes, int *barriers_issued, int *barriers_saved)\n{\n    if (!ob)\n        return;\n    if (total_writes)\n        *total_writes = ob->batch_size;\n    if (barriers_issued)\n        *barriers_issued = ob->barriers_issued;\n    if (barriers_saved)\n        *barriers_saved = ob->barriers_saved;\n}\n\nvoid ob_destroy(OrderedBatcher *ob)\n{\n    if (!ob)\n        return;\n    /* No dynamic allocation, simply reset the structure. */\n    ob_init(ob);\n}\n"
+  },
+  "score": 0.8599999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8599999999999999,
+    "correctness_score": 0.8,
+    "performance_score": 1.0,
+    "passed": 4,
+    "total": 5,
+    "compiled": true,
+    "student_time": 5.3e-05,
+    "reference_time": 5.3e-05,
+    "time_ratio": 1.0,
+    "output": "Test 1: Initialize ordered batcher... PASS\nTest 2: Add writes without barrier... PASS\nTest 3: Barrier creates new group... PASS\nTest 4: Flush issues correct barriers... PASS\nTest 5: Barriers saved tracking... FAIL\n\nScore: 4/5\nPERF_TIME: 0.000053\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

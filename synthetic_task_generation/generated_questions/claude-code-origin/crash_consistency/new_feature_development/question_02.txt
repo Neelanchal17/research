@@ -1,0 +1,168 @@
+## Task: Copy-on-Write Snapshot System
+**Language:** C
+**Difficulty:** Hard
+**Topics:** Copy-on-Write, Snapshots, Version Management
+
+Implement instant snapshots using Copy-on-Write semantics.
+
+**Provided Code Structure:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <time.h>
+
+#define BLOCK_SIZE 4096
+#define MAX_BLOCKS 512
+#define MAX_SNAPSHOTS 16
+#define MAX_COW_BLOCKS 256
+
+typedef struct {
+    uint8_t data[BLOCK_SIZE];
+    int ref_count;
+} PhysicalBlock;
+
+typedef struct {
+    int physical_block;  // -1 if unmapped
+} BlockMapping;
+
+typedef struct {
+    int id;
+    char name[64];
+    time_t timestamp;
+    BlockMapping mappings[MAX_BLOCKS];
+    bool valid;
+} Snapshot;
+
+typedef struct {
+    PhysicalBlock physical[MAX_COW_BLOCKS];
+    int physical_count;
+    BlockMapping current[MAX_BLOCKS];
+    Snapshot snapshots[MAX_SNAPSHOTS];
+    int snapshot_count;
+    int next_snapshot_id;
+    int freed_blocks;
+} SnapshotFS;
+
+void sfs_init(SnapshotFS *fs);
+bool sfs_write_block(SnapshotFS *fs, int block_id, const uint8_t *data);
+bool sfs_read_block(SnapshotFS *fs, int block_id, uint8_t *out);
+int sfs_create_snapshot(SnapshotFS *fs, const char *name);  // Returns snapshot ID
+bool sfs_read_from_snapshot(SnapshotFS *fs, int snap_id, int block_id, uint8_t *out);
+int sfs_delete_snapshot(SnapshotFS *fs, int snap_id);  // Returns blocks freed
+int sfs_list_snapshots(SnapshotFS *fs, int *out_ids, int max);
+void sfs_get_space_usage(SnapshotFS *fs, int *total, int *unique, int *shared);
+```
+
+**Your Task:**
+
+```c
+__STUDENT_CODE__
+```
+
+**Test Harness:**
+
+```c
+int main() {
+    int passed = 0, total = 6;
+
+    printf("Test 1: Initialize snapshot filesystem... ");
+    {
+        SnapshotFS fs;
+        sfs_init(&fs);
+        if (fs.snapshot_count == 0 && fs.physical_count == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 2: Write and read block... ");
+    {
+        SnapshotFS fs;
+        sfs_init(&fs);
+        uint8_t data[BLOCK_SIZE] = "original";
+        sfs_write_block(&fs, 0, data);
+        uint8_t read_buf[BLOCK_SIZE];
+        sfs_read_block(&fs, 0, read_buf);
+        if (memcmp(read_buf, "original", 8) == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 3: Snapshot preserves data... ");
+    {
+        SnapshotFS fs;
+        sfs_init(&fs);
+        uint8_t data[BLOCK_SIZE] = "v1";
+        sfs_write_block(&fs, 0, data);
+        int snap = sfs_create_snapshot(&fs, "snap1");
+        uint8_t new_data[BLOCK_SIZE] = "v2";
+        sfs_write_block(&fs, 0, new_data);
+        uint8_t snap_buf[BLOCK_SIZE], curr_buf[BLOCK_SIZE];
+        sfs_read_from_snapshot(&fs, snap, 0, snap_buf);
+        sfs_read_block(&fs, 0, curr_buf);
+        if (memcmp(snap_buf, "v1", 2) == 0 && memcmp(curr_buf, "v2", 2) == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 4: Multiple snapshots... ");
+    {
+        SnapshotFS fs;
+        sfs_init(&fs);
+        uint8_t d1[BLOCK_SIZE] = "version1";
+        sfs_write_block(&fs, 0, d1);
+        int s1 = sfs_create_snapshot(&fs, "s1");
+        uint8_t d2[BLOCK_SIZE] = "version2";
+        sfs_write_block(&fs, 0, d2);
+        int s2 = sfs_create_snapshot(&fs, "s2");
+        uint8_t d3[BLOCK_SIZE] = "version3";
+        sfs_write_block(&fs, 0, d3);
+        uint8_t b1[BLOCK_SIZE], b2[BLOCK_SIZE], b3[BLOCK_SIZE];
+        sfs_read_from_snapshot(&fs, s1, 0, b1);
+        sfs_read_from_snapshot(&fs, s2, 0, b2);
+        sfs_read_block(&fs, 0, b3);
+        if (memcmp(b1, "version1", 8) == 0 &&
+            memcmp(b2, "version2", 8) == 0 &&
+            memcmp(b3, "version3", 8) == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 5: Delete snapshot frees space... ");
+    {
+        SnapshotFS fs;
+        sfs_init(&fs);
+        uint8_t data[BLOCK_SIZE] = "data";
+        sfs_write_block(&fs, 0, data);
+        int snap = sfs_create_snapshot(&fs, "snap");
+        uint8_t new_data[BLOCK_SIZE] = "new";
+        sfs_write_block(&fs, 0, new_data);
+        int freed = sfs_delete_snapshot(&fs, snap);
+        if (freed >= 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 6: List snapshots... ");
+    {
+        SnapshotFS fs;
+        sfs_init(&fs);
+        sfs_create_snapshot(&fs, "a");
+        sfs_create_snapshot(&fs, "b");
+        sfs_create_snapshot(&fs, "c");
+        int ids[10];
+        int count = sfs_list_snapshots(&fs, ids, 10);
+        if (count == 3) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Scoring:** Total 6 points, Pass threshold 5/6 (83%)

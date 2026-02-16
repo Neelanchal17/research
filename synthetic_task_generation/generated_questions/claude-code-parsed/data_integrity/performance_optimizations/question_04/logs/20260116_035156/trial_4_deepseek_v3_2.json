@@ -1,0 +1,39 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-16T04:20:45.012090",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "data_integrity/performance_optimizations/question_04",
+  "input_tokens": 846,
+  "output_tokens": 4461,
+  "total_tokens": 5307,
+  "prompt_length": 3264,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n\n#define SECTOR_SIZE 512\n#define SB_FLAG_INLINE 0x20\n\n/* Helper function to extract tag from inline buffer */\nstatic uint64_t extract_tag_from_buffer(const char *buffer, size_t data_size)\n{\n    uint64_t tag;\n    memcpy(&tag, buffer + data_size, sizeof(tag));\n    return tag;\n}\n\n/* Calculate checksum for verification */\nstatic uint64_t calculate_checksum(const char *data, size_t size)\n{\n    uint64_t sum = 0;\n    for (size_t i = 0; i < size; i++) {\n        sum = (sum * 31) + (uint8_t)data[i];\n    }\n    return sum;\n}\n\n/* Verify tag inline */\nstatic int verify_tag_inline(struct dm_integrity_c *ic, struct bio *bio, sector_t sector)\n{\n    /* Assume bio buffer contains both data and tag */\n    char *bio_buffer = bio_data(bio);\n    size_t data_size = 4096; /* Standard block size */\n    \n    /* Extract expected tag from end of buffer */\n    uint64_t expected_tag = extract_tag_from_buffer(bio_buffer, data_size);\n    \n    /* Calculate actual checksum from data portion */\n    uint64_t actual_checksum = calculate_checksum(bio_buffer, data_size);\n    \n    /* Compare with stored tag */\n    if (expected_tag != actual_checksum) {\n        return -EIO; /* Integrity check failed */\n    }\n    \n    /* Strip tag from bio for upper layers */\n    bio->bi_iter.bi_size = data_size;\n    return 0;\n}\n\n/* Read data with inline integrity tag */\nstatic int integrity_read_inline(struct dm_integrity_c *ic, struct bio *bio)\n{\n    sector_t sector = bio->bi_iter.bi_sector;\n    unsigned int tag_size = ic->tag_size;\n    unsigned int sectors_per_block = ic->sectors_per_block;\n    \n    /* Calculate actual I/O size: data + tag */\n    size_t total_size = (sectors_per_block * SECTOR_SIZE) + tag_size;\n    \n    /* Adjust bio size to read both data and tag */\n    bio->bi_iter.bi_size = total_size;\n    \n    /* Submit the single I/O request */\n    int result = submit_bio_noacct(bio);\n    if (result != 0) {\n        return result;\n    }\n    \n    /* Verify integrity after read completes */\n    return verify_tag_inline(ic, bio, sector);\n}\n\n/* Configure inline mode based on superblock flag */\nstatic int configure_inline_mode(struct dm_integrity_c *ic)\n{\n    if (ic->sb->flags & cpu_to_le32(SB_FLAG_INLINE)) {\n        ic->inline_mode = true;\n        /* No separate metadata runs in inline mode */\n        ic->metadata_run = 0;\n        \n        /* Adjust logical block size to include tag */\n        ic->sectors_per_block = (4096 + ic->tag_size + SECTOR_SIZE - 1) / SECTOR_SIZE;\n    } else {\n        ic->inline_mode = false;\n    }\n    return 0;\n}\n\n/* I/O reduction calculation (50% for verified reads) */\nstatic unsigned int calculate_io_reduction(struct dm_integrity_c *ic)\n{\n    if (ic->inline_mode) {\n        /* Inline mode: 1 I/O vs 2 I/Os in separate mode */\n        return 50; /* 50% reduction */\n    }\n    return 0;\n}\n\n/* Space overhead calculation */\nstatic float calculate_space_overhead(struct dm_integrity_c *ic)\n{\n    if (ic->inline_mode) {\n        float data_size = 4096.0f;\n        float tag_size = (float)ic->tag_size;\n        return (tag_size / data_size) * 100.0f; /* Percentage */\n    }\n    return 0.0f;\n}\n\n/* Trade-off analysis function */\nstatic void analyze_tradeoffs(struct dm_integrity_c *ic)\n{\n    unsigned int io_reduction = calculate_io_reduction(ic);\n    float space_overhead = calculate_space_overhead(ic);\n    \n    /* These values would be used for system reporting */\n    (void)io_reduction;  /* Mark as used */\n    (void)space_overhead; /* Mark as used */\n}\n\n/* Main integrity check function */\nstatic int dm_integrity_checksum(struct dm_integrity_c *ic, struct bio *bio)\n{\n    if (ic->inline_mode) {\n        return integrity_read_inline(ic, bio);\n    } else {\n        /* Legacy path with separate metadata I/O */\n        return legacy_integrity_read(ic, bio);\n    }\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "layout_covered": true,
+    "io_reduction_covered": true,
+    "tradeoff_covered": true,
+    "layout_keywords_found": [
+      "inline",
+      "4096",
+      "sector"
+    ],
+    "io_keywords_found": [
+      "single i/o",
+      "50%",
+      "reduction",
+      "2 i/o"
+    ],
+    "tradeoff_keywords_found": [
+      "space",
+      "trade-off"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

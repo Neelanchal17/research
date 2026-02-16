@@ -1,0 +1,134 @@
+## Task: Write Cache Ignore Bug
+**Language:** C
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** Crash Consistency, Disk Write Caching
+
+**Buggy Code:**
+
+```c
+#include <stdio.h>
+
+typedef struct {
+    int log;
+    int head;
+} Journal;
+
+typedef struct {
+    void *blocks[64];
+    int num_blocks;
+    void *commit_block;
+} Transaction;
+
+void write_block(int addr, void *data);
+void sync(void);  // BUG: sync() may not flush disk write cache
+
+int journal_commit(Journal *j, Transaction *txn) {
+    for (int i = 0; i < txn->num_blocks; i++) {
+        write_block(j->log + j->head + i, txn->blocks[i]);
+    }
+
+    sync();  // BUG: May not flush hardware cache!
+
+    write_block(j->log + j->head + txn->num_blocks, txn->commit_block);
+    sync();
+
+    return 0;
+}
+```
+
+**Part 1 - LINE_IDENTIFICATION:**
+
+Why might sync() be insufficient for crash consistency?
+A) sync() only flushes the OS buffer cache, not the disk's internal write cache
+B) sync() is asynchronous and returns immediately
+C) sync() doesn't update the journal superblock
+D) sync() can only flush one file at a time
+
+**Expected Answer:** A
+
+**Part 2 - FIX_IMPLEMENTATION:**
+
+```c
+__STUDENT_CODE__
+```
+
+**Provided Code Structure:**
+
+```c
+#include <stdio.h>
+#include <stdbool.h>
+
+typedef struct {
+    int log_start;
+    int head;
+} Journal;
+
+typedef struct {
+    void *blocks[64];
+    int num_blocks;
+    void *commit_block;
+} Transaction;
+
+void write_block(int addr, void *data);
+void fsync_with_cache_flush(void);  // Proper flush including hardware cache
+int journal_commit(Journal *j, Transaction *txn);
+```
+
+**Test Harness:**
+
+```c
+#include <stdio.h>
+
+int write_count = 0;
+int flush_count = 0;
+int flush_positions[10];
+
+void write_block(int addr, void *data) { write_count++; }
+void fsync_with_cache_flush(void) { flush_positions[flush_count++] = write_count; }
+
+int main() {
+    int passed = 0, total = 3;
+
+    printf("Test 1: Flush after data writes... ");
+    {
+        write_count = 0; flush_count = 0;
+        Journal j = {0, 0};
+        Transaction txn = {0};
+        txn.num_blocks = 2;
+        journal_commit(&j, &txn);
+        if (flush_count > 0 && flush_positions[0] == 2) { printf("PASS\n"); passed++; }
+        else printf("FAIL\n");
+    }
+
+    printf("Test 2: Flush after commit block... ");
+    {
+        write_count = 0; flush_count = 0;
+        Journal j = {0, 0};
+        Transaction txn = {0};
+        txn.num_blocks = 2;
+        journal_commit(&j, &txn);
+        if (flush_count >= 2) { printf("PASS\n"); passed++; }
+        else printf("FAIL (expected 2+ flushes, got %d)\n", flush_count);
+    }
+
+    printf("Test 3: Correct write count... ");
+    {
+        write_count = 0; flush_count = 0;
+        Journal j = {0, 0};
+        Transaction txn = {0};
+        txn.num_blocks = 3;
+        journal_commit(&j, &txn);
+        if (write_count == 4) { printf("PASS\n"); passed++; }
+        else printf("FAIL (expected 4 writes, got %d)\n", write_count);
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Answer Derivation:**
+sync() only flushes OS buffers, not disk's internal write cache. Use fsync() with cache flush commands.
+
+**Scoring:** Total 3 points, Pass threshold 2/3 (67%)

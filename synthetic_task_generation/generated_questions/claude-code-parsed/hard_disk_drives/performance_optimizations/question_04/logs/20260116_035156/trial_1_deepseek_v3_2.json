@@ -1,0 +1,25 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-16T05:43:18.842469",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "hard_disk_drives/performance_optimizations/question_04",
+  "input_tokens": 1047,
+  "output_tokens": 4823,
+  "total_tokens": 5870,
+  "prompt_length": 4107,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n\n#define INITIAL_PREFETCH_SIZE 8\n#define MIN_PREFETCH_SIZE 4\n#define MAX_SEQUENTIAL_COUNT 5\n\nstatic int min(int a, int b) { return a < b ? a : b; }\nstatic int max(int a, int b) { return a > b ? a : b; }\n\nvoid prefetcher_init(struct read_ahead_prefetcher *pf, int max_prefetch_sectors) {\n    memset(pf, 0, sizeof(*pf));\n    pf->max_prefetch_sectors = max_prefetch_sectors;\n    pf->last_track = -1;\n    pf->last_end_sector = -1;\n    pf->prefetch_size = INITIAL_PREFETCH_SIZE;\n}\n\nint prefetcher_on_read(struct read_ahead_prefetcher *pf, int track, int start_sector, int num_sectors,\n                       struct prefetch_request *prefetch_list, int max_prefetch) {\n    int prefetch_count = 0;\n    int current_end = start_sector + num_sectors;\n    \n    // Check for sequential access\n    bool sequential = false;\n    if (pf->last_track == track) {\n        if (start_sector == pf->last_end_sector) {\n            sequential = true;\n            pf->sequential_count = min(pf->sequential_count + 1, MAX_SEQUENTIAL_COUNT);\n        } else if (start_sector > pf->last_end_sector && \n                   start_sector < pf->last_end_sector + pf->prefetch_size) {\n            // Access within prefetched range - still consider sequential\n            sequential = true;\n            pf->sequential_count = min(pf->sequential_count + 1, MAX_SEQUENTIAL_COUNT);\n        } else {\n            // Random access\n            pf->sequential_count = 0;\n            pf->prefetch_size = INITIAL_PREFETCH_SIZE;\n        }\n    } else {\n        // Different track - reset\n        pf->sequential_count = 0;\n        pf->prefetch_size = INITIAL_PREFETCH_SIZE;\n    }\n    \n    // Update prefetch size based on sequential pattern\n    if (sequential && pf->sequential_count >= 2) {\n        pf->prefetch_size = min(pf->prefetch_size * 2, pf->max_prefetch_sectors);\n    } else if (!sequential) {\n        pf->prefetch_size = INITIAL_PREFETCH_SIZE;\n    }\n    \n    // Generate prefetch requests if we have a sequential pattern\n    if (sequential && pf->sequential_count >= 1) {\n        int prefetch_start = current_end;\n        int sectors_to_prefetch = pf->prefetch_size;\n        \n        while (sectors_to_prefetch > 0 && prefetch_count < max_prefetch) {\n            int chunk_size = min(sectors_to_prefetch, pf->max_prefetch_sectors);\n            \n            prefetch_list[prefetch_count].track = track;\n            prefetch_list[prefetch_count].start_sector = prefetch_start;\n            prefetch_list[prefetch_count].num_sectors = chunk_size;\n            \n            prefetch_start += chunk_size;\n            sectors_to_prefetch -= chunk_size;\n            prefetch_count++;\n        }\n    }\n    \n    // Update last accessed position\n    pf->last_track = track;\n    pf->last_end_sector = current_end;\n    \n    return prefetch_count;\n}\n\nvoid prefetcher_on_hit(struct read_ahead_prefetcher *pf, int track, int sector) {\n    (void)track; // Unused in this implementation\n    (void)sector; // Unused in this implementation\n    pf->prefetch_hits++;\n}\n\nvoid prefetcher_on_evict(struct read_ahead_prefetcher *pf, int track, int sector) {\n    (void)track; // Unused in this implementation\n    (void)sector; // Unused in this implementation\n    pf->wasted_prefetches++;\n}\n\nvoid prefetcher_get_stats(struct read_ahead_prefetcher *pf, struct prefetch_stats *stats) {\n    stats->prefetch_hits = pf->prefetch_hits;\n    stats->prefetch_misses = pf->prefetch_misses;\n    stats->wasted_prefetches = pf->wasted_prefetches;\n    \n    int total_prefetched = pf->prefetch_hits + pf->prefetch_misses + pf->wasted_prefetches;\n    if (total_prefetched > 0) {\n        stats->hit_rate = (double)pf->prefetch_hits / total_prefetched;\n    } else {\n        stats->hit_rate = 0.0;\n    }\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 4,
+    "total": 4,
+    "compiled": true,
+    "output": "Test 1 (hit rate 1.00 > 0.80): PASS\nTest 2 (adaptive prefetch 1 > 0): PASS\nTest 3 (stats tracking): PASS\nTest 4 (reset on random): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,47 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T15:09:18.628559",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "data_integrity/basic_implementation/question_07",
+  "input_tokens": 1649,
+  "output_tokens": 2502,
+  "total_tokens": 4151,
+  "prompt_length": 6426,
+  "llm_response": {
+    "code": "/*\n * Distributed Integrity Consensus \u2013 User\u2011space implementation\n *\n * This file provides the core logic required by the test harness for the\n * \"distributed_integrity\" feature.  All data structures (distributed_integrity,\n * consensus_request, replica_response, etc.) are defined in the harness, so we\n * only implement the function bodies.\n *\n * The implementation uses only standard C library facilities; kernel\u2011specific\n * constructs (spinlocks, completions, workqueues, pr_* macros) are replaced by\n * simple equivalents suitable for a userspace test environment.\n */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Forward declarations for external helpers supplied by the harness */\nextern int submit_checksum_request(struct distributed_integrity *di,\n                                    struct consensus_request *req,\n                                    int node_id);\nextern int read_from_node(struct distributed_integrity *di,\n                          int node_id,\n                          uint64_t object_id,\n                          void *buffer,\n                          size_t len);\nextern void queue_repair_work(struct distributed_integrity *di,\n                               struct consensus_request *req,\n                               uint32_t majority_cs);\nextern void atomic64_inc(void *addr);   /* addr points to atomic64_t */\n\n/* Simple replacement for kernel's pr_warn */\n#define pr_warn(fmt, ...) fprintf(stderr, fmt, ##__VA_ARGS__)\n\n/* Helper macro \u2013 compute quorum size */\n#ifndef QUORUM_SIZE\n#define QUORUM_SIZE(n) ((n) / 2 + 1)\n#endif\n\n/*--------------------------------------------------------------------------*/\n/* di_init \u2013 initialise a distributed_integrity instance\n *\n * The real kernel version would create a workqueue; for the test harness we\n * merely store the supplied arguments and set the workqueue pointer to NULL.\n */\nstatic int di_init(struct distributed_integrity *di,\n                   struct ceph_client *client,\n                   int num_nodes)\n{\n    if (!di || !client || num_nodes <= 0)\n        return -EINVAL;\n\n    di->client = client;\n    di->num_nodes = num_nodes;\n    di->quorum_size = QUORUM_SIZE(num_nodes);\n    atomic64_inc(&di->consensus_failures);   /* initialise to 0 */\n    di->consensus_wq = NULL;                /* not used in userspace */\n    return 0;\n}\n\n/*--------------------------------------------------------------------------*/\n/* di_gather_checksums \u2013 request a checksum from each replica\n *\n * The harness supplies submit_checksum_request which is expected to fill the\n * corresponding entry in req->responses[].  In this simplified version we\n * perform the calls synchronously and count the replies.\n */\nstatic int di_gather_checksums(struct distributed_integrity *di,\n                                struct consensus_request *req)\n{\n    int i, ret;\n\n    if (!di || !req || req->num_replicas <= 0)\n        return -EINVAL;\n\n    /* Initialise bookkeeping fields */\n    req->responses_received = 0;\n    req->all_done = 0;   /* dummy \u2013 not used */\n\n    for (i = 0; i < req->num_replicas; i++) {\n        /* Initialise the per\u2011response structure */\n        req->responses[i].node_id = i;\n        req->responses[i].valid = false;\n        req->responses[i].checksum = 0;\n        req->responses[i].done = 0;   /* dummy */\n\n        ret = submit_checksum_request(di, req, i);\n        if (ret == 0) {\n            req->responses_received++;\n        } else {\n            /* Treat a failure as an invalid response */\n            req->responses[i].valid = false;\n        }\n    }\n\n    /* In the real kernel code we would wait for a completion; here we simply\n     * check whether enough responses were collected.\n     */\n    if (req->responses_received >= di->quorum_size)\n        return 0;\n    else\n        return -ETIMEDOUT;\n}\n\n/*--------------------------------------------------------------------------*/\n/* di_find_consensus \u2013 determine the majority checksum among the replies */\nstatic int di_find_consensus(struct consensus_request *req, uint32_t *majority_cs)\n{\n    uint32_t checksums[5];   /* MAX_REPLICAS is 5 */\n    int      counts[5] = {0};\n    int      unique = 0;\n    int      i, j;\n    int      best_count = 0;\n    int      best_idx = 0;\n\n    if (!req || !majority_cs)\n        return -EINVAL;\n\n    for (i = 0; i < req->num_replicas; i++) {\n        if (!req->responses[i].valid)\n            continue;\n\n        uint32_t cs = req->responses[i].checksum;\n        for (j = 0; j < unique; j++) {\n            if (checksums[j] == cs) {\n                counts[j]++;\n                goto next_response;\n            }\n        }\n        /* New checksum */\n        checksums[unique] = cs;\n        counts[unique] = 1;\n        unique++;\n    next_response:\n        ;\n    }\n\n    for (i = 0; i < unique; i++) {\n        if (counts[i] > best_count) {\n            best_count = counts[i];\n            best_idx = i;\n        }\n    }\n\n    if (unique == 0) {\n        *majority_cs = 0;\n        return 0;\n    }\n\n    *majority_cs = checksums[best_idx];\n    return best_count;\n}\n\n/*--------------------------------------------------------------------------*/\n/* di_read_with_consensus \u2013 read an object after verifying checksum consensus */\nstatic int di_read_with_consensus(struct distributed_integrity *di,\n                                   uint64_t object_id,\n                                   void *buffer,\n                                   size_t len)\n{\n    struct consensus_request *req;\n    uint32_t majority_cs;\n    int consensus_count;\n    int i, ret;\n\n    if (!di || !buffer || len == 0)\n        return -EINVAL;\n\n    req = calloc(1, sizeof(*req));\n    if (!req)\n        return -ENOMEM;\n\n    req->object_id = object_id;\n    req->num_replicas = di->num_nodes;\n\n    ret = di_gather_checksums(di, req);\n    if (ret) {\n        free(req);\n        return ret;        /* timeout or other error */\n    }\n\n    consensus_count = di_find_consensus(req, &majority_cs);\n    if (consensus_count < di->quorum_size) {\n        atomic64_inc(&di->consensus_failures);\n        pr_warn(\"di: consensus failure for object %llu\\n\", (unsigned long long)object_id);\n        free(req);\n        return -EIO;\n    }\n\n    /* Fetch data from any replica that reported the majority checksum */\n    ret = -EIO;\n    for (i = 0; i < req->num_replicas; i++) {\n        if (req->responses[i].valid &&\n            req->responses[i].checksum == majority_cs) {\n            ret = read_from_node(di, i, object_id, buffer, len);\n            if (ret == 0)\n                break;\n        }\n    }\n\n    /* If some replicas disagreed, trigger asynchronous repair.  The repair\n     * work is queued by the harness; we do not wait for its completion.\n     */\n    if (consensus_count < req->num_replicas) {\n        queue_repair_work(di, req, majority_cs);\n    }\n\n    free(req);\n    return ret;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "consensus_covered": true,
+    "conflict_covered": true,
+    "byzantine_covered": true,
+    "repair_covered": true,
+    "consensus_keywords_found": [
+      "consensus",
+      "quorum",
+      "majority",
+      "agree",
+      "replicas",
+      "nodes",
+      "distributed",
+      "gather",
+      "collect"
+    ],
+    "conflict_keywords_found": [
+      "disagree",
+      "verify"
+    ],
+    "byzantine_keywords_found": [
+      "signed"
+    ],
+    "repair_keywords_found": [
+      "repair",
+      "sync"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

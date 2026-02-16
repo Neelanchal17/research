@@ -1,0 +1,141 @@
+## Task: Metadata-Only Journaling
+**Language:** C
+**Difficulty:** Medium
+**Topics:** Journaling, Metadata, Performance Trade-offs
+
+Implement metadata-only journaling to reduce journal I/O for data-heavy workloads.
+
+**Provided Code Structure:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#define BLOCK_SIZE 4096
+#define MAX_ENTRIES 256
+
+typedef enum { BLOCK_METADATA, BLOCK_DATA } BlockType;
+
+typedef struct {
+    uint64_t block_id;
+    BlockType type;
+    uint8_t data[BLOCK_SIZE];
+} JournalEntry;
+
+typedef struct {
+    JournalEntry entries[MAX_ENTRIES];
+    int entry_count;
+    bool metadata_only;
+    uint64_t metadata_journaled;
+    uint64_t data_skipped;
+    uint64_t bytes_saved;
+} MetadataJournal;
+
+void mj_init(MetadataJournal *mj, bool metadata_only);
+bool mj_journal_write(MetadataJournal *mj, uint64_t block_id, BlockType type, const uint8_t *data);
+bool mj_commit(MetadataJournal *mj);
+void mj_get_stats(MetadataJournal *mj, uint64_t *meta_count, uint64_t *data_skipped, uint64_t *saved);
+void mj_destroy(MetadataJournal *mj);
+```
+
+**Baseline Metrics:**
+- Full data journaling: All blocks journaled
+- 2x write amplification
+
+**Target Metrics:**
+- Metadata only: Skip data blocks
+- Write reduction: >= 70% for data-heavy workloads
+- Metadata consistency: 100% guaranteed
+
+**Potential Optimization Methods:**
+1. Classify blocks as metadata vs data
+2. Journal only metadata blocks
+3. Order data writes before metadata commits
+4. Track statistics on savings
+
+**Your Task:**
+
+```c
+__STUDENT_CODE__
+```
+
+**Test Harness:**
+
+```c
+int main() {
+    int passed = 0, total = 5;
+
+    printf("Test 1: Initialize metadata journal... ");
+    {
+        MetadataJournal mj;
+        mj_init(&mj, true);  // Metadata-only mode
+        if (mj.metadata_only && mj.entry_count == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        mj_destroy(&mj);
+    }
+
+    printf("Test 2: Metadata blocks are journaled... ");
+    {
+        MetadataJournal mj;
+        mj_init(&mj, true);
+        uint8_t data[BLOCK_SIZE] = {0};
+        mj_journal_write(&mj, 0, BLOCK_METADATA, data);
+        if (mj.entry_count == 1 && mj.metadata_journaled == 1) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        mj_destroy(&mj);
+    }
+
+    printf("Test 3: Data blocks skipped in metadata-only mode... ");
+    {
+        MetadataJournal mj;
+        mj_init(&mj, true);
+        uint8_t data[BLOCK_SIZE] = {0};
+        mj_journal_write(&mj, 0, BLOCK_DATA, data);
+        if (mj.entry_count == 0 && mj.data_skipped == 1) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        mj_destroy(&mj);
+    }
+
+    printf("Test 4: Full journaling mode journals all... ");
+    {
+        MetadataJournal mj;
+        mj_init(&mj, false);  // Full journaling
+        uint8_t data[BLOCK_SIZE] = {0};
+        mj_journal_write(&mj, 0, BLOCK_METADATA, data);
+        mj_journal_write(&mj, 1, BLOCK_DATA, data);
+        if (mj.entry_count == 2) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        mj_destroy(&mj);
+    }
+
+    printf("Test 5: Bytes saved tracking... ");
+    {
+        MetadataJournal mj;
+        mj_init(&mj, true);
+        uint8_t data[BLOCK_SIZE] = {0};
+        mj_journal_write(&mj, 0, BLOCK_METADATA, data);
+        mj_journal_write(&mj, 1, BLOCK_DATA, data);
+        mj_journal_write(&mj, 2, BLOCK_DATA, data);
+        mj_journal_write(&mj, 3, BLOCK_DATA, data);
+        uint64_t meta, skipped, saved;
+        mj_get_stats(&mj, &meta, &skipped, &saved);
+        // 3 data blocks skipped = 3 * BLOCK_SIZE saved
+        if (skipped == 3 && saved == 3 * BLOCK_SIZE) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        mj_destroy(&mj);
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Scoring:** Total 5 points, Pass threshold 4/5 (80%)

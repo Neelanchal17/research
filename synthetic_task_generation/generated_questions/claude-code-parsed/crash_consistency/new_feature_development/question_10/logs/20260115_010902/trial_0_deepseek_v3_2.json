@@ -1,0 +1,25 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T03:10:32.026477",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "crash_consistency/new_feature_development/question_10",
+  "input_tokens": 815,
+  "output_tokens": 3591,
+  "total_tokens": 4406,
+  "prompt_length": 3198,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\nvoid ojw_init(OrderedJournalWriter *ojw) {\n    if (!ojw) return;\n    memset(ojw, 0, sizeof(OrderedJournalWriter));\n    ojw->next_entry_id = 1;\n    ojw->current_group = 0;\n}\n\nint ojw_add_entry(OrderedJournalWriter *ojw, int block_id, const uint8_t *data, int depends_on) {\n    if (!ojw || block_id < 0 || !data || ojw->entry_count >= MAX_ENTRIES) {\n        return -1;\n    }\n    if (depends_on >= ojw->next_entry_id || depends_on < -1) {\n        return -1;\n    }\n\n    JournalEntry *entry = &ojw->entries[ojw->entry_count];\n    entry->entry_id = ojw->next_entry_id;\n    entry->block_id = block_id;\n    memcpy(entry->data, data, BLOCK_SIZE);\n    entry->depends_on = depends_on;\n    entry->written = false;\n    entry->order_group = ojw->current_group;\n\n    ojw->entry_count++;\n    ojw->next_entry_id++;\n    return entry->entry_id;\n}\n\nvoid ojw_insert_barrier(OrderedJournalWriter *ojw) {\n    if (!ojw) return;\n    ojw->current_group++;\n}\n\nstatic void write_entry(JournalEntry *entry, OrderedJournalWriter *ojw) {\n    if (entry->written) return;\n    \n    entry->written = true;\n    ojw->writes_performed++;\n}\n\nstatic bool can_write_entry(const JournalEntry *entry, const OrderedJournalWriter *ojw) {\n    if (entry->written) return false;\n    \n    if (entry->depends_on == -1) return true;\n    \n    for (int i = 0; i < ojw->entry_count; i++) {\n        if (ojw->entries[i].entry_id == entry->depends_on) {\n            return ojw->entries[i].written;\n        }\n    }\n    return false;\n}\n\nint ojw_flush(OrderedJournalWriter *ojw) {\n    if (!ojw) return -EINVAL;\n    \n    int max_group = 0;\n    for (int i = 0; i < ojw->entry_count; i++) {\n        if (ojw->entries[i].order_group > max_group) {\n            max_group = ojw->entries[i].order_group;\n        }\n    }\n    \n    for (int group = 0; group <= max_group; group++) {\n        bool progress = true;\n        while (progress) {\n            progress = false;\n            \n            for (int i = 0; i < ojw->entry_count; i++) {\n                if (ojw->entries[i].order_group != group) continue;\n                \n                if (can_write_entry(&ojw->entries[i], ojw)) {\n                    write_entry(&ojw->entries[i], ojw);\n                    progress = true;\n                }\n            }\n        }\n        \n        for (int i = 0; i < ojw->entry_count; i++) {\n            if (ojw->entries[i].order_group == group && !ojw->entries[i].written) {\n                return -ERANGE;\n            }\n        }\n        \n        ojw->flushes_performed++;\n    }\n    \n    return 0;\n}\n\nbool ojw_is_written(OrderedJournalWriter *ojw, int entry_id) {\n    if (!ojw || entry_id < 1) return false;\n    \n    for (int i = 0; i < ojw->entry_count; i++) {\n        if (ojw->entries[i].entry_id == entry_id) {\n            return ojw->entries[i].written;\n        }\n    }\n    return false;\n}\n\nvoid ojw_get_stats(OrderedJournalWriter *ojw, int *entries, int *writes, int *flushes) {\n    if (!ojw || !entries || !writes || !flushes) return;\n    \n    *entries = ojw->entry_count;\n    *writes = ojw->writes_performed;\n    *flushes = ojw->flushes_performed;\n}\n"
+  },
+  "score": 0.8,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8,
+    "passed": 4,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Initialize ordered writer... PASS\nTest 2: Add entries... PASS\nTest 3: Barrier creates new group... PASS\nTest 4: Flush writes entries... FAIL\nTest 5: Dependencies respected... PASS\n\nScore: 4/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

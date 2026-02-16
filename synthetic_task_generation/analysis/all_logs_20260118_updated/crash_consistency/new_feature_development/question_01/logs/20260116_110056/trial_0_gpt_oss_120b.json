@@ -1,0 +1,25 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-16T11:43:41.980711",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "crash_consistency/new_feature_development/question_01",
+  "input_tokens": 964,
+  "output_tokens": 1685,
+  "total_tokens": 2649,
+  "prompt_length": 3574,
+  "llm_response": {
+    "code": "/*\n * Simple JBD2\u2011style journaled file system implementation.\n * All structures are defined by the test harness.  This file provides\n * implementations for the required API functions.\n */\n\n#include <stddef.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n\nbool jfs_abort(JournaledFS *jfs, int txn_id)\n{\n    bool found = false;\n    for (int i = 0; i < jfs->entry_count; ++i) {\n        JournalEntry *e = &jfs->entries[i];\n        if (e->txn_id == txn_id && e->state == TXN_ACTIVE) {\n            /* No need to revert disk because the change has not been made. */\n            e->state = TXN_ABORTED;\n            found = true;\n        }\n    }\n    return found;\n}\n\nint jfs_begin_txn(JournaledFS *jfs)\n{\n    int id = jfs->next_txn_id;\n    jfs->next_txn_id++;\n    return id;\n}\n\nbool jfs_commit(JournaledFS *jfs, int txn_id)\n{\n    bool any = false;\n    for (int i = 0; i < jfs->entry_count; ++i) {\n        JournalEntry *e = &jfs->entries[i];\n        if (e->txn_id != txn_id)\n            continue;\n        if (e->state != TXN_ACTIVE && e->state != TXN_COMMITTED)\n            continue;\n        /* First transition to COMMITTED if still ACTIVE */\n        if (e->state == TXN_ACTIVE) {\n            e->state = TXN_COMMITTED;\n        }\n        /* Apply the new data to the on\u2011disk image */\n        memcpy(jfs->disk[e->block_id], e->new_data, BLOCK_SIZE);\n        e->state = TXN_CHECKPOINTED;\n        any = true;\n    }\n    return any;\n}\n\nvoid jfs_init(JournaledFS *jfs)\n{\n    jfs->entry_count = 0;\n    jfs->next_lsn = 1;\n    jfs->next_txn_id = 1;\n    memset(jfs->entries, 0, sizeof(jfs->entries));\n    memset(jfs->disk, 0, sizeof(jfs->disk));\n}\n\nbool jfs_read_block(JournaledFS *jfs, int block_id, uint8_t *out)\n{\n    if (block_id < 0 || block_id >= MAX_BLOCKS)\n        return false;\n    memcpy(out, jfs->disk[block_id], BLOCK_SIZE);\n    return true;\n}\n\nint jfs_recover(JournaledFS *jfs)\n{\n    for (int i = 0; i < jfs->entry_count; ++i) {\n        JournalEntry *e = &jfs->entries[i];\n        switch (e->state) {\n        case TXN_COMMITTED:\n            /* Apply committed changes that were not checkpointed */\n            memcpy(jfs->disk[e->block_id], e->new_data, BLOCK_SIZE);\n            e->state = TXN_CHECKPOINTED;\n            break;\n        case TXN_ACTIVE:\n            /* Roll back incomplete transaction */\n            memcpy(jfs->disk[e->block_id], e->old_data, BLOCK_SIZE);\n            e->state = TXN_ABORTED;\n            break;\n        default:\n            /* TXN_CHECKPOINTED or TXN_ABORTED \u2013 nothing to do */\n            break;\n        }\n    }\n    return 0; /* success */\n}\n\nbool jfs_write(JournaledFS *jfs, int txn_id, int block_id, const uint8_t *data)\n{\n    if (block_id < 0 || block_id >= MAX_BLOCKS)\n        return false;\n    if (jfs->entry_count >= MAX_JOURNAL_ENTRIES)\n        return false;\n    JournalEntry *e = &jfs->entries[jfs->entry_count];\n    e->lsn = jfs->next_lsn++;\n    e->txn_id = txn_id;\n    e->block_id = block_id;\n    memcpy(e->old_data, jfs->disk[block_id], BLOCK_SIZE);\n    memcpy(e->new_data, data, BLOCK_SIZE);\n    e->state = TXN_ACTIVE;\n    jfs->entry_count++;\n    return true;\n}\n"
+  },
+  "score": 0.8461538461538461,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8461538461538461,
+    "passed": 11,
+    "total": 13,
+    "compiled": true,
+    "output": "Test 1: Initialize journaled filesystem... FAIL\nTest 2: Begin transaction... PASS\nTest 3: Write and commit transaction... PASS\nTest 4: Read after commit... PASS\nTest 5: Abort discards changes... PASS\nTest 6: Recovery replays committed... PASS\nTest 7: Boundary block IDs (first and last)... PASS\nTest 8: Multiple writes to same block in transaction... PASS\nTest 9: Concurrent transactions isolation... PASS\nTest 10: Stress test - 100 sequential transactions... PASS\nTest 11: Interleaved commit/abort pattern... PASS\nTest 12: Recovery after multiple partial transactions... FAIL\nTest 13: Large transaction with max journal entries... PASS\n\nScore: 11/13\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

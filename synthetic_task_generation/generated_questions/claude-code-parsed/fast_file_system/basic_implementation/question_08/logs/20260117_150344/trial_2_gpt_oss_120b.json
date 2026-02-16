@@ -1,0 +1,25 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T16:10:44.978098",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "fast_file_system/basic_implementation/question_08",
+  "input_tokens": 1219,
+  "output_tokens": 1883,
+  "total_tokens": 3102,
+  "prompt_length": 4353,
+  "llm_response": {
+    "code": "/*\n * Per-Group Inode Table Management (ext2 style)\n *\n * Implements initialization, allocation, freeing and lookup of inodes\n * distributed across NUM_CG cylinder groups.\n */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* The structs and constants are supplied by the test harness; we only\n * implement the required functions.\n */\n\nvoid ffs_inode_init(struct ffs_inodes *fi)\n{\n    int cg, i;\n    if (!fi)\n        return; /* caller error \u2013 nothing to init */\n\n    fi->total_free = TOTAL_INODES;\n    for (cg = 0; cg < NUM_CG; ++cg) {\n        struct cg_inode_table *tbl = &fi->cg_tables[cg];\n        tbl->free_count = INODES_PER_CG;\n        /* bitmap 0 = free, 1 = allocated */\n        memset(tbl->bitmap, 0, sizeof(tbl->bitmap));\n        for (i = 0; i < INODES_PER_CG; ++i) {\n            tbl->inodes[i].allocated = false;\n            tbl->inodes[i].mode = 0;\n            tbl->inodes[i].size = 0;\n            memset(tbl->inodes[i].blocks, 0, sizeof(tbl->inodes[i].blocks));\n        }\n    }\n}\n\nint ffs_inode_cg(int inum)\n{\n    if (inum < 0 || inum >= TOTAL_INODES)\n        return -1; /* invalid inode number */\n    return inum / INODES_PER_CG;\n}\n\nstatic inline int bitmap_find_free(const uint8_t *bitmap)\n{\n    /* Return the index of the first clear bit, or -1 if none.\n     * The bitmap size is INODES_PER_CG bits (always a multiple of 8).\n     */\n    for (int i = 0; i < INODES_PER_CG; ++i) {\n        int byte = i >> 3;          // i / 8\n        int bit  = i & 7;           // i % 8\n        if ((bitmap[byte] & (1u << bit)) == 0)\n            return i;\n    }\n    return -1;\n}\n\nstatic inline void bitmap_set(uint8_t *bitmap, int idx)\n{\n    int byte = idx >> 3;\n    int bit  = idx & 7;\n    bitmap[byte] |= (1u << bit);\n}\n\nstatic inline void bitmap_clear(uint8_t *bitmap, int idx)\n{\n    int byte = idx >> 3;\n    int bit  = idx & 7;\n    bitmap[byte] &= ~(1u << bit);\n}\n\nint ffs_inode_alloc(struct ffs_inodes *fi, int preferred_cg)\n{\n    if (!fi)\n        return -1;\n    if (preferred_cg < 0 || preferred_cg >= NUM_CG)\n        preferred_cg = 0; /* fall back to first group */\n\n    if (fi->total_free == 0)\n        return -1; /* no free inodes anywhere */\n\n    /* Try preferred group first, then scan others wrapping around. */\n    for (int pass = 0; pass < NUM_CG; ++pass) {\n        int cg = (preferred_cg + pass) % NUM_CG;\n        struct cg_inode_table *tbl = &fi->cg_tables[cg];\n        if (tbl->free_count == 0)\n            continue; /* this group is full */\n\n        int idx = bitmap_find_free(tbl->bitmap);\n        if (idx < 0)\n            continue; /* should not happen if free_count>0 */\n\n        /* Mark bitmap, update counters */\n        bitmap_set(tbl->bitmap, idx);\n        tbl->free_count--;\n        fi->total_free--;\n\n        /* Initialise inode structure */\n        struct inode *ino = &tbl->inodes[idx];\n        ino->allocated = true;\n        ino->mode = 0;\n        ino->size = 0;\n        memset(ino->blocks, 0, sizeof(ino->blocks));\n\n        return cg * INODES_PER_CG + idx;\n    }\n\n    /* No free inode found (should not reach here if total_free>0) */\n    return -1;\n}\n\nvoid ffs_inode_free(struct ffs_inodes *fi, int inum)\n{\n    if (!fi)\n        return;\n    if (inum < 0 || inum >= TOTAL_INODES)\n        return; /* invalid inode number */\n\n    int cg = ffs_inode_cg(inum);\n    int idx = inum % INODES_PER_CG;\n    struct cg_inode_table *tbl = &fi->cg_tables[cg];\n    uint8_t *bm = tbl->bitmap;\n\n    /* Only clear if the bit is currently set (i.e., inode is allocated). */\n    int byte = idx >> 3;\n    int bit  = idx & 7;\n    if ((bm[byte] & (1u << bit)) == 0)\n        return; /* already free \u2013 nothing to do */\n\n    bitmap_clear(bm, idx);\n    tbl->free_count++;\n    fi->total_free++;\n\n    struct inode *ino = &tbl->inodes[idx];\n    ino->allocated = false;\n    ino->mode = 0;\n    ino->size = 0;\n    memset(ino->blocks, 0, sizeof(ino->blocks));\n}\n\nstruct inode* ffs_inode_get(struct ffs_inodes *fi, int inum)\n{\n    if (!fi)\n        return NULL;\n    if (inum < 0 || inum >= TOTAL_INODES)\n        return NULL;\n    int cg = ffs_inode_cg(inum);\n    int idx = inum % INODES_PER_CG;\n    return &fi->cg_tables[cg].inodes[idx];\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "passed": 4,
+    "total": 4,
+    "output": "Test 1 (init): PASS\nTest 2 (preferred cg): PASS\nTest 3 (get inode): PASS\nTest 4 (free): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

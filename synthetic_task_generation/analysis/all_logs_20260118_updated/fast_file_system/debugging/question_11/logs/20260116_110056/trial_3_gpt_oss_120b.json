@@ -1,0 +1,27 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-16T12:04:50.929604",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "fast_file_system/debugging/question_11",
+  "input_tokens": 908,
+  "output_tokens": 2440,
+  "total_tokens": 3348,
+  "prompt_length": 3287,
+  "llm_response": {
+    "answer": "A",
+    "code": "/*\n * resolve_symlink.c\n *\n * Implementation of resolve_symlink based on the provided structures.\n * The function follows a chain of symbolic links represented by their\n * inode numbers.  Each symlink entry contains an inode identifier and a\n * target string.  If the target string consists solely of decimal digits,\n * it is interpreted as the inode of the next symlink in the chain; any\n * other string is considered the final resolved pathname.\n *\n * The resolver may limit the recursion depth via resolver->max_depth and\n * also protects against loops by detecting repeated inodes.\n *\n * Return values:\n *   0            \u2013 success, the final target is copied into *result.\n *   -EINVAL      \u2013 invalid arguments (null pointers, zero max_depth, etc.).\n *   -ENOENT      \u2013 the supplied inode does not exist in the resolver.\n *   -ELOOP       \u2013 too many symbolic\u2011link levels (exceeds max_depth) or a\n *                  cyclic reference is detected.\n */\n\n#include <errno.h>\n\n/* Pre\u2011declared types and structures are assumed to be present from the test harness */\n\n/* Helper: locate a symlink entry by its inode number. Returns pointer or NULL. */\nstatic const struct symlink *find_symlink(const struct symlink_resolver *resolver,\n                                          uint32_t inode)\n{\n    if (!resolver || !resolver->links)\n        return NULL;\n    for (int i = 0; i < resolver->count; ++i) {\n        if (resolver->links[i].inode == inode)\n            return &resolver->links[i];\n    }\n    return NULL;\n}\n\n/* Helper: determine whether a string is a decimal representation of an inode. */\nstatic bool is_decimal_inode(const char *s, uint32_t *out)\n{\n    if (!s || *s == '\\0')\n        return false;\n    uint64_t val = 0;\n    while (*s) {\n        if (*s < '0' || *s > '9')\n            return false;\n        val = val * 10 + (*s - '0');\n        if (val > UINT32_MAX)\n            return false;   // overflow, not a valid inode number\n        ++s;\n    }\n    if (out)\n        *out = (uint32_t)val;\n    return true;\n}\n\nint resolve_symlink(struct symlink_resolver *resolver, uint32_t inode, char *result)\n{\n    if (!resolver || !result)\n        return -EINVAL;\n    if (resolver->max_depth == 0)\n        return -EINVAL;\n\n    /* Simple visited\u2011inode list to detect cycles; the maximum size is\n       resolver->max_depth, which is guaranteed to be reasonable for the\n       test environment. */\n    uint32_t *visited = (uint32_t *)malloc(sizeof(uint32_t) * resolver->max_depth);\n    if (!visited)\n        return -ENOMEM;\n\n    uint32_t depth = 0;\n    uint32_t current_inode = inode;\n\n    while (depth < resolver->max_depth) {\n        /* Cycle detection */\n        for (uint32_t i = 0; i < depth; ++i) {\n            if (visited[i] == current_inode) {\n                free(visited);\n                return -ELOOP;   // cycle detected\n            }\n        }\n        visited[depth] = current_inode;\n\n        const struct symlink *link = find_symlink(resolver, current_inode);\n        if (!link) {\n            /* No more symlink entries \u2013 treat the current inode as a regular\n               file.  The caller expects the result to contain the final\n               pathname; however we have no pathname for a non\u2011symlink inode.\n               Return ENOENT to indicate the inode was not known. */\n            free(visited);\n            return -ENOENT;\n        }\n\n        /* Copy the target to a temporary buffer because we may need to\n           inspect it before deciding whether to continue recursion. */\n        char temp[256];\n        strncpy(temp, link->target, sizeof(temp) - 1);\n        temp[sizeof(temp) - 1] = '\\0';\n\n        /* Determine if the target looks like another inode number. */\n        uint32_t next_inode;\n        if (is_decimal_inode(temp, &next_inode)) {\n            /* Continue resolution with the next inode. */\n            current_inode = next_inode;\n            ++depth;\n            continue;\n        } else {\n            /* Final target reached \u2013 copy it to the caller's buffer. */\n            strcpy(result, temp);\n            free(visited);\n            return 0;   // success\n        }\n    }\n\n    /* Exceeded the permitted depth. */\n    free(visited);\n    return -ELOOP;\n}\n"
+  },
+  "score": 0.5249999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5249999999999999,
+    "mcq_correct": false,
+    "code_compiled": true,
+    "tests_passed": 3,
+    "tests_total": 4,
+    "output": "Test 1 (simple): PASS\nTest 2 (chain): PASS\nTest 3 (not found): PASS\nTest 4 (loop): FAIL\nScore: 3/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

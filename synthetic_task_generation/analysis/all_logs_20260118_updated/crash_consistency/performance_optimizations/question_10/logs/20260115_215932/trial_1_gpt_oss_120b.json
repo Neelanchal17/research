@@ -1,0 +1,25 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T22:43:42.621681",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "crash_consistency/performance_optimizations/question_10",
+  "input_tokens": 839,
+  "output_tokens": 1767,
+  "total_tokens": 2606,
+  "prompt_length": 3220,
+  "llm_response": {
+    "code": "\n#include <stddef.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <time.h>\n#include <sys/types.h>\n#include <stdio.h>\n\n/* Assume the structs are defined elsewhere as per the test harness */\n\nvoid lw_destroy(LazyWriteback *lw)\n{\n    if (!lw)\n        return;\n    /* Reset the structure; no dynamic allocations to free */\n    memset(lw, 0, sizeof(*lw));\n}\n\nvoid lw_get_stats(LazyWriteback *lw, int *dirty_count, int *writebacks, uint64_t *bytes)\n{\n    if (!lw)\n        return;\n    if (dirty_count)\n        *dirty_count = lw->dirty_count;\n    if (writebacks)\n        *writebacks = lw->writebacks_performed;\n    if (bytes)\n        *bytes = lw->bytes_written;\n}\n\nvoid lw_init(LazyWriteback *lw, double max_age_ms, int max_blocks)\n{\n    if (!lw)\n        return;\n    memset(lw, 0, sizeof(*lw));\n    lw->max_dirty_age_ms = max_age_ms;\n    lw->max_dirty_blocks = max_blocks;\n    lw->dirty_count = 0;\n    lw->writebacks_performed = 0;\n    lw->bytes_written = 0;\n    /* Mark all slots as clean */\n    for (int i = 0; i < MAX_DIRTY; ++i) {\n        lw->dirty[i].synced = true;\n        lw->dirty[i].dirty_time = 0;\n    }\n}\n\nstatic time_t current_time_seconds(void)\n{\n    return time(NULL);\n}\n\nbool lw_mark_dirty(LazyWriteback *lw, uint64_t block_id, const uint8_t *data)\n{\n    if (!lw || !data)\n        return false;\n\n    /* Search if the block is already tracked */\n    for (int i = 0; i < lw->dirty_count; ++i) {\n        if (lw->dirty[i].block_id == block_id) {\n            memcpy(lw->dirty[i].data, data, BLOCK_SIZE);\n            lw->dirty[i].dirty_time = current_time_seconds();\n            lw->dirty[i].synced = false;\n            return true;\n        }\n    }\n\n    /* Not found \u2013 add new entry if there is space */\n    if (lw->dirty_count >= lw->max_dirty_blocks || lw->dirty_count >= MAX_DIRTY)\n        return false;\n\n    DirtyBlock *blk = &lw->dirty[lw->dirty_count];\n    blk->block_id = block_id;\n    memcpy(blk->data, data, BLOCK_SIZE);\n    blk->dirty_time = current_time_seconds();\n    blk->synced = false;\n    lw->dirty_count++;\n    return true;\n}\n\nbool lw_sync_block(LazyWriteback *lw, uint64_t block_id)\n{\n    if (!lw)\n        return false;\n\n    for (int i = 0; i < lw->dirty_count; ++i) {\n        if (lw->dirty[i].block_id == block_id) {\n            if (lw->dirty[i].synced)\n                return true; // already synced\n            /* Simulate a write \u2013 in real code this would issue I/O */\n            lw->bytes_written += BLOCK_SIZE;\n            lw->writebacks_performed++;\n            lw->dirty[i].synced = true;\n            return true;\n        }\n    }\n    return false; // block not found\n}\n\nint lw_writeback_all(LazyWriteback *lw)\n{\n    if (!lw)\n        return -1;\n\n    int written = 0;\n    time_t now = current_time_seconds();\n\n    for (int i = 0; i < lw->dirty_count; ++i) {\n        DirtyBlock *blk = &lw->dirty[i];\n        if (blk->synced)\n            continue;\n\n        /* Age based decision \u2013 if max age is set and block is older, or forced */\n        double age_ms = (double)(now - blk->dirty_time) * 1000.0;\n        if (lw->max_dirty_age_ms <= 0.0 || age_ms >= lw->max_dirty_age_ms) {\n            /* Perform sync */\n            lw->bytes_written += BLOCK_SIZE;\n            lw->writebacks_performed++;\n            blk->synced = true;\n            written++;\n        }\n    }\n\n    return written;\n}\n"
+  },
+  "score": 0.6,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6,
+    "passed": 3,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Initialize lazy writeback... PASS\nTest 2: Mark blocks dirty... PASS\nTest 3: Writeback all forces sync... FAIL\nTest 4: Sync specific block... PASS\nTest 5: Stats tracking... FAIL\n\nScore: 3/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

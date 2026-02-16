@@ -1,0 +1,30 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T16:08:50.621610",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "fast_file_system/performance_optimizations/question_02",
+  "input_tokens": 902,
+  "output_tokens": 1917,
+  "total_tokens": 2819,
+  "prompt_length": 3436,
+  "llm_response": {
+    "code": "/*\n * Fragment manager implementation for contiguous fragment allocation,\n * freeing, and utilization measurement.\n *\n * The manager stores a bitmap per block (8 fragments per block) in\n * fm->frag_bitmap[].  A linear fragment address is used where\n *   address = block_index * FRAGS_PER_BLOCK + fragment_offset\n *\n * Allocation scans the entire bitmap for a free run of the requested\n * length.  Freeing clears the bits and records a coalesce event when the\n * freed range bridges two existing free runs.\n */\n\n#include <stddef.h>\n#include <stdbool.h>\n\n/* Helper macros */\n#define TOTAL_FRAGMENTS (MAX_BLOCKS * FRAGS_PER_BLOCK)\n\nstatic inline bool get_frag_bit(const struct frag_manager *fm, int idx)\n{\n    int block = idx / FRAGS_PER_BLOCK;\n    int off   = idx % FRAGS_PER_BLOCK;\n    return (fm->frag_bitmap[block] >> off) & 1U;\n}\n\nstatic inline void set_frag_bit(struct frag_manager *fm, int idx)\n{\n    int block = idx / FRAGS_PER_BLOCK;\n    int off   = idx % FRAGS_PER_BLOCK;\n    fm->frag_bitmap[block] |= (1U << off);\n}\n\nstatic inline void clear_frag_bit(struct frag_manager *fm, int idx)\n{\n    int block = idx / FRAGS_PER_BLOCK;\n    int off   = idx % FRAGS_PER_BLOCK;\n    fm->frag_bitmap[block] &= ~(1U << off);\n}\n\n/**\n * Initialize the fragment manager.\n */\nvoid fm_init(struct frag_manager *fm)\n{\n    if (!fm)\n        return;\n    for (int i = 0; i < MAX_BLOCKS; i++)\n        fm->frag_bitmap[i] = 0;\n    fm->total_frags_used = 0;\n    fm->total_allocs = 0;\n    fm->coalesce_count = 0;\n}\n\n/**\n * Allocate a contiguous range of fragments.\n * Returns the starting linear fragment index or -1 on failure.\n */\nint fm_alloc_frags(struct frag_manager *fm, int count)\n{\n    if (!fm || count <= 0 || count > TOTAL_FRAGMENTS)\n        return -1;\n\n    int limit = TOTAL_FRAGMENTS - count;\n    for (int start = 0; start <= limit; start++) {\n        bool ok = true;\n        for (int i = 0; i < count; i++) {\n            if (get_frag_bit(fm, start + i)) { /* already used */\n                ok = false;\n                break;\n            }\n        }\n        if (ok) {\n            /* mark bits */\n            for (int i = 0; i < count; i++)\n                set_frag_bit(fm, start + i);\n            fm->total_frags_used += count;\n            fm->total_allocs++;\n            return start;\n        }\n    }\n    return -1; /* no suitable range */\n}\n\n/**\n * Free a range of fragments.\n */\nvoid fm_free_frags(struct frag_manager *fm, int start, int count)\n{\n    if (!fm || count <= 0 || start < 0 || start + count > TOTAL_FRAGMENTS)\n        return;\n\n    /* Determine if this free operation will coalesce two free runs */\n    bool left_free = false, right_free = false;\n    if (start > 0) {\n        left_free = !get_frag_bit(fm, start - 1);\n    }\n    if (start + count < TOTAL_FRAGMENTS) {\n        right_free = !get_frag_bit(fm, start + count);\n    }\n    if (left_free && right_free)\n        fm->coalesce_count++;\n\n    for (int i = 0; i < count; i++)\n        clear_frag_bit(fm, start + i);\n\n    fm->total_frags_used -= count;\n    if (fm->total_frags_used < 0)\n        fm->total_frags_used = 0; // safety guard\n}\n\n/**\n * Calculate the fragment utilization ratio.\n */\ndouble fm_utilization(struct frag_manager *fm)\n{\n    if (!fm)\n        return 0.0;\n    return (double)fm->total_frags_used / (double)TOTAL_FRAGMENTS;\n}\n"
+  },
+  "score": 0.85,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.85,
+    "compiled": true,
+    "correctness_score": 1.0,
+    "perf_score": 0.5,
+    "student_time": 0.166237,
+    "ref_time": 0.071487,
+    "time_ratio": 2.3254158098675286,
+    "passed": 3,
+    "total": 3,
+    "output": "Test 1 (basic alloc): PASS\nTest 2 (reuse): PASS\nTest 3 (utilization 0.32): PASS\nScore: 3/3\nPERF_TIME: 0.166237\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

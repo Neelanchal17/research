@@ -1,0 +1,127 @@
+# Debugging Question 11: Symbolic Link Resolution Issue
+
+## Background
+When creating a new directory in ext2, the Orlov allocator selects a block group that has few directories and sufficient free space. Symbolic links provide a way to reference files across the filesystem. Proper resolution of symbolic links requires handling both absolute and relative paths, as well as detecting loops.
+
+## Linux Source Files to Reference
+- `fs/ext2/ialloc.c` - find_group_orlov(), directory placement
+- `fs/ext2/ext2.h` - struct ext2_group_desc
+- `fs/ext4/ialloc.c` - ext4_find_group_orlov()
+- `include/linux/ext2_fs.h` - Block group descriptor fields
+
+## Context
+Moving a file within the same filesystem copies the data instead of just updating directory entries. The operation is much slower than expected.
+
+
+## Buggy Code
+
+The following code contains a bug:
+
+```c
+ 1  #include <stdio.h>
+ 2  #include <stdint.h>
+ 3  #include <string.h>
+ 4
+ 5  struct symlink {
+ 6      char target[256];
+ 7      uint32_t inode;
+ 8  };
+ 9
+10  struct symlink_resolver {
+11      struct symlink *links;
+12      int count;
+13      int max_depth;
+14  };
+15
+16  int resolve_symlink(struct symlink_resolver *resolver, uint32_t inode, char *result) {
+17      int depth = 0;
+18
+19      while (depth < resolver->max_depth) {
+20          int found = 0;
+21          for (int i = 0; i < resolver->count; i++) {
+22              if (resolver->links[i].inode == inode) {
+23                  strcpy(result, resolver->links[i].target);
+24                  found = 1;
+25                  if (result[0] == '/') {
+26                      return 0;
+27                  }
+28                  break;
+29              }
+30          }
+31          if (!found) return -1;
+32          depth++;
+33      }
+34      return -1;
+35  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Cross-device detection wrong at line 16
+B) Symlink chain not followed at lines 19-33 - loop continues but doesn't update inode to follow the chain
+C) Directory entry size mismatch at line 22
+D) Inode reference count error at line 23
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+## Required API
+
+The following types and structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined types and structs (DO NOT REDEFINE):**
+
+```c
+/* Standard includes already provided */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+/* Kernel-style type aliases */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+/* Structs */
+struct symlink {
+    char target[256];
+    uint32_t inode;
+};
+
+struct symlink_resolver {
+    struct symlink *links;
+    int count;
+    int max_depth;
+};
+
+/**
+ * Resolve a symbolic link to its final target path.
+ * @param resolver Pointer to the symlink resolver structure. Must not be NULL.
+ * @param inode Inode number of the symlink to resolve.
+ * @param result Buffer to store the resolved target path. Must not be NULL.
+ * @return 0 on successful resolution, -1 if symlink not found, max depth exceeded, or loop detected.
+ */
+int resolve_symlink(struct symlink_resolver *resolver, uint32_t inode, char *result);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

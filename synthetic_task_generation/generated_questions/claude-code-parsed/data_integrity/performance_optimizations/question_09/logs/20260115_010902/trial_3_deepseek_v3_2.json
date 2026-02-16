@@ -1,0 +1,40 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-15T11:31:30.861161",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "data_integrity/performance_optimizations/question_09",
+  "input_tokens": 1005,
+  "output_tokens": 3642,
+  "total_tokens": 4647,
+  "prompt_length": 4197,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdbool.h>\n#include <stdlib.h>\n#include <string.h>\n\n/* Assume these structures are pre-declared as per guidelines */\nstruct lazy_verified_block {\n    void *page;\n    uint32_t stored_checksum;\n    bool verified;\n    bool valid;\n    void *lock; /* spinlock_t represented as void* for abstraction */\n};\n\nstruct lazy_read_ctx {\n    void *ic; /* dm_integrity_c* */\n    void *bio; /* bio* */\n    struct lazy_verified_block *block;\n    void (*original_bi_end_io)(void *bio);\n    void *original_bi_private;\n};\n\n/* Mock CRC32 function for demonstration */\nstatic uint32_t crc32(uint32_t crc, const void *buf, size_t len) {\n    /* Simplified implementation - real kernel would use crypto API */\n    const unsigned char *p = buf;\n    crc = ~crc;\n    while (len--) {\n        crc ^= *p++;\n        for (int k = 0; k < 8; k++)\n            crc = crc & 1 ? (crc >> 1) ^ 0xedb88320 : crc >> 1;\n    }\n    return ~crc;\n}\n\nstatic void spin_lock_irqsave(void *lock, unsigned long *flags) {\n    /* Placeholder for spinlock implementation */\n}\n\nstatic void spin_unlock_irqrestore(void *lock, unsigned long flags) {\n    /* Placeholder for spinlock implementation */\n}\n\nstatic void *kmap_atomic(void *page) {\n    /* Simplified: return page address */\n    return page;\n}\n\nstatic void kunmap_atomic(void *addr) {\n    /* No-op for this implementation */\n}\n\n/*\n * lazy_block_alloc - Allocate lazy verification wrapper\n * @page: page containing data\n * @checksum: stored checksum value\n *\n * Data is not verified until explicitly requested\n */\nstatic struct lazy_verified_block *lazy_block_alloc(void *page, uint32_t checksum)\n{\n    struct lazy_verified_block *block;\n    block = malloc(sizeof(*block));\n    if (!block)\n        return NULL;\n    block->page = page;\n    block->stored_checksum = checksum;\n    block->verified = false;\n    block->valid = false;\n    block->lock = malloc(sizeof(unsigned long)); /* Simplified lock allocation */\n    if (!block->lock) {\n        free(block);\n        return NULL;\n    }\n    return block;\n}\n\n/*\n * lazy_block_verify - Verify checksum on demand\n * @block: lazy block to verify\n *\n * Thread-safe verification - only computed once\n */\nstatic bool lazy_block_verify(struct lazy_verified_block *block)\n{\n    unsigned long flags;\n    bool result;\n    if (!block || !block->lock) return false;\n    spin_lock_irqsave(block->lock, &flags);\n    if (!block->verified) {\n        void *data = kmap_atomic(block->page);\n        uint32_t computed = crc32(0, data, 4096); /* PAGE_SIZE */\n        kunmap_atomic(data);\n        block->valid = (computed == block->stored_checksum);\n        block->verified = true;\n    }\n    result = block->valid;\n    spin_unlock_irqrestore(block->lock, flags);\n    return result;\n}\n\n/*\n * lazy_block_get_data - Get data with optional verification\n * @block: lazy block\n * @force_verify: if true, verify before returning\n *\n * Returns page or NULL if verification fails\n */\nstatic void *lazy_block_get_data(struct lazy_verified_block *block, bool force_verify)\n{\n    if (!block) return NULL;\n    if (force_verify && !block->verified) {\n        if (!lazy_block_verify(block))\n            return NULL;  /* Corruption detected */\n    }\n    return block->page;\n}\n\n/*\n * lazy_read_endio - Bio completion callback for lazy verification\n * @bio: completed bio\n *\n * Restores original bio end_io and calls it.\n * Verification is deferred until data access.\n */\nstatic void lazy_read_endio(void *bio)\n{\n    struct lazy_read_ctx *ctx = ((struct bio*)bio)->bi_private;\n    if (!ctx) return;\n    /* Restore original bio fields */\n    ((struct bio*)bio)->bi_end_io = ctx->original_bi_end_io;\n    ((struct bio*)bio)->bi_private = ctx->original_bi_private;\n    /* Free context after use */\n    free(ctx);\n    /* Call original completion */\n    if (((struct bio*)bio)->bi_end_io)\n        ((struct bio*)bio)->bi_end_io(bio);\n}\n\n/*\n * dm_integrity_lazy_read - Modified read path for dm-integrity\n * @ic: integrity context\n * @bio: read bio\n * @checksum: stored checksum from disk\n *\n * Returns 0 on success, error code otherwise\n */\nstatic int dm_integrity_lazy_read(void *ic, void *bio, uint32_t checksum)\n{\n    struct lazy_read_ctx *ctx;\n    struct lazy_verified_block *block;\n    /* Allocate lazy block with page from bio (simplified: assume single page) */\n    void *page = ((struct bio*)bio)->bi_io_vec[0].bv_page;\n    block = lazy_block_alloc(page, checksum);\n    if (!block) return -ENOMEM;\n    /* Allocate context */\n    ctx = malloc(sizeof(*ctx));\n    if (!ctx) {\n        free(block->lock);\n        free(block);\n        return -ENOMEM;\n    }\n    ctx->ic = ic;\n    ctx->bio = bio;\n    ctx->block = block;\n    /* Save original bio completion */\n    ctx->original_bi_end_io = ((struct bio*)bio)->bi_end_io;\n    ctx->original_bi_private = ((struct bio*)bio)->bi_private;\n    /* Hook our completion */\n    ((struct bio*)bio)->bi_end_io = lazy_read_endio;\n    ((struct bio*)bio)->bi_private = ctx;\n    /* Submit bio to underlying device (not shown) */\n    return 0;\n}\n\n/*\n * dm_integrity_ensure_verified - Force verification before data leaves boundary\n * @block: lazy block to verify\n *\n * Must be called before copying data to user space or untrusted context.\n */\nstatic bool dm_integrity_ensure_verified(struct lazy_verified_block *block)\n{\n    return lazy_block_verify(block);\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "lazy_pattern_covered": true,
+    "security_covered": true,
+    "performance_covered": false,
+    "lazy_keywords_found": [
+      "lazy",
+      "defer",
+      "on demand",
+      "verify",
+      "_verified",
+      "get_data"
+    ],
+    "security_keywords_found": [
+      "trust",
+      "boundary",
+      "before",
+      "leave",
+      "use"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

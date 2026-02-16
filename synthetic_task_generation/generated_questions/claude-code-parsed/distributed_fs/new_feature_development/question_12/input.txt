@@ -1,0 +1,284 @@
+# Client Failover with Session Migration Implementation
+
+## Background
+In distributed file systems, client failover allows applications to continue operating when the original server becomes unavailable. NFSv4.1 introduced session trunking and migration capabilities. When a server fails, clients need to migrate their sessions (including open files, locks, and state) to a backup server while maintaining data consistency and minimizing disruption.
+
+## Required Implementation
+
+Implement the following functions for a client failover session manager:
+
+```c
+/**
+ * Initialize the session manager for a specific server.
+ * @param mgr Pointer to the session manager structure to initialize; must not be NULL
+ * @param server_id Unique identifier for this server
+ */
+void session_manager_init(session_manager_t *mgr, const char *server_id);
+
+/**
+ * Create a new session for a client.
+ * @param mgr Pointer to the initialized session manager
+ * @param client_id Unique identifier for the client
+ * @param session_out Output parameter that receives the created session; must not be NULL
+ * @return 0 on success with session_out populated, -1 on failure
+ */
+int create_session(session_manager_t *mgr, const char *client_id, session_t *session_out);
+
+/**
+ * Open a file in a session.
+ * @param mgr Pointer to the initialized session manager
+ * @param session_id ID of the session
+ * @param file_handle Pointer to the file handle to open
+ * @param mode Open mode ("r", "w", or "rw")
+ * @return 0 on success, -1 on failure
+ */
+int open_file(session_manager_t *mgr, const char *session_id,
+              const file_handle_t *file_handle, const char *mode);
+
+/**
+ * Close a file in a session.
+ * @param mgr Pointer to the initialized session manager
+ * @param session_id ID of the session
+ * @param inode_num Inode number of the file to close
+ * @return 0 on success, -1 on failure
+ */
+int close_file(session_manager_t *mgr, const char *session_id, uint32_t inode_num);
+
+/**
+ * Update the file position for an open file.
+ * @param mgr Pointer to the initialized session manager
+ * @param session_id ID of the session
+ * @param inode_num Inode number of the file
+ * @param position New file position
+ * @return 0 on success, -1 on failure
+ */
+int update_position(session_manager_t *mgr, const char *session_id,
+                    uint32_t inode_num, int64_t position);
+
+/**
+ * Acquire a lock on a file.
+ * @param mgr Pointer to the initialized session manager
+ * @param session_id ID of the session
+ * @param inode_num Inode number of the file to lock
+ * @return 0 on success, -1 on failure
+ */
+int acquire_lock(session_manager_t *mgr, const char *session_id, uint32_t inode_num);
+
+/**
+ * Release a lock on a file.
+ * @param mgr Pointer to the initialized session manager
+ * @param session_id ID of the session
+ * @param inode_num Inode number of the file to unlock
+ * @return 0 on success, -1 on failure
+ */
+int release_lock(session_manager_t *mgr, const char *session_id, uint32_t inode_num);
+
+/**
+ * Serialize session state for migration.
+ * @param mgr Pointer to the initialized session manager
+ * @param session_id ID of the session to serialize
+ * @param serialized_data Output parameter that receives the serialized session; must not be NULL
+ * @return 0 on success with serialized_data filled, -1 on failure
+ */
+int serialize_session(session_manager_t *mgr, const char *session_id,
+                      serialized_session_t *serialized_data);
+
+/**
+ * Deserialize and restore a session from serialized data.
+ * @param mgr Pointer to the initialized session manager
+ * @param session_data Pointer to the serialized session data
+ * @param session_out Output parameter that receives the restored session; must not be NULL
+ * @return 0 on success with session_out populated, -1 on failure
+ */
+int deserialize_session(session_manager_t *mgr, const serialized_session_t *session_data,
+                        session_t *session_out);
+
+/**
+ * Initiate session migration to a target server.
+ * @param mgr Pointer to the initialized session manager
+ * @param session_id ID of the session to migrate
+ * @param target_server ID of the target server
+ * @return 0 on success, -1 on failure
+ */
+int initiate_migration(session_manager_t *mgr, const char *session_id,
+                       const char *target_server);
+
+/**
+ * Mark session migration as complete.
+ * @param mgr Pointer to the initialized session manager
+ * @param session_id ID of the migrated session
+ * @return 0 on success, -1 on failure
+ */
+int complete_migration(session_manager_t *mgr, const char *session_id);
+
+/**
+ * Get session by ID.
+ * @param mgr Pointer to the initialized session manager
+ * @param session_id ID of the session to retrieve
+ * @param session_out Output parameter that receives the session; must not be NULL
+ * @return 0 on success with session_out filled, -1 if not found
+ */
+int get_session(session_manager_t *mgr, const char *session_id, session_t *session_out);
+
+/**
+ * Get all sessions for a client.
+ * @param mgr Pointer to the initialized session manager
+ * @param client_id Client ID to query
+ * @param sessions Output array to receive session copies
+ * @param max_sessions Maximum number of sessions the array can hold
+ * @return Count of sessions found
+ */
+int get_client_sessions(session_manager_t *mgr, const char *client_id,
+                        session_t sessions[], int max_sessions);
+
+/**
+ * Update session's last_active timestamp via heartbeat.
+ * @param mgr Pointer to the initialized session manager
+ * @param session_id ID of the session
+ * @return 0 if session exists and updated, -1 otherwise
+ */
+int heartbeat(session_manager_t *mgr, const char *session_id);
+
+/**
+ * Expire sessions that have been inactive longer than the timeout.
+ * @param mgr Pointer to the initialized session manager
+ * @param timeout Inactivity timeout in seconds
+ * @param expired_ids Output array to receive IDs of expired sessions; each entry is MAX_SESSION_ID bytes
+ * @param max_expired Maximum number of IDs the array can hold
+ * @return Count of expired sessions
+ */
+int expire_inactive_sessions(session_manager_t *mgr, double timeout,
+                             char expired_ids[][MAX_SESSION_ID], int max_expired);
+```
+
+## Requirements
+1. `session_manager_init`: Initialize with server_id, set session_count to 0
+2. `create_session`: Create new session with ACTIVE state, generate unique session_id
+3. `open_file`: Add file to session's open_files array with specified mode
+4. `close_file`: Remove file from session's open_files
+5. `update_position`: Update file position for open file
+6. `acquire_lock`/`release_lock`: Set/clear lock_held flag on open file
+7. `serialize_session`: Copy session state to serialized_session_t structure
+8. `deserialize_session`: Restore session from serialized data with MIGRATING state
+9. `initiate_migration`: Change session state to MIGRATING
+10. `complete_migration`: Change session state to RECOVERED
+11. `get_session`: Find and return session by ID
+12. `heartbeat`: Update last_active timestamp
+13. `expire_inactive_sessions`: Remove and return sessions past timeout
+
+## Scoring
+
+Total 10 points, Pass threshold 5/10 (50%)
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define MAX_SESSIONS 64
+#define MAX_OPEN_FILES 32
+#define MAX_SESSION_ID 64
+#define MAX_CLIENT_ID 64
+#define MAX_SERVER_ID 64
+#define MAX_MODE_LEN 8
+
+/* Session states */
+#define SESSION_STATE_ACTIVE    0
+#define SESSION_STATE_MIGRATING 1
+#define SESSION_STATE_FAILED    2
+#define SESSION_STATE_RECOVERED 3
+
+typedef struct {
+    uint32_t volume_id;
+    uint32_t inode_num;
+    uint32_t generation;
+} file_handle_t;
+
+typedef struct {
+    file_handle_t file_handle;
+    char mode[MAX_MODE_LEN];  /* "r", "w", "rw" */
+    int64_t position;
+    bool lock_held;
+    bool in_use;
+} open_file_t;
+
+typedef struct {
+    char session_id[MAX_SESSION_ID];
+    char client_id[MAX_CLIENT_ID];
+    char server_id[MAX_SERVER_ID];
+    int state;  /* SESSION_STATE_* */
+    double created_at;
+    double last_active;
+    open_file_t open_files[MAX_OPEN_FILES];
+    int open_file_count;
+    int sequence_num;
+    bool in_use;
+} session_t;
+
+typedef struct {
+    char server_id[MAX_SERVER_ID];
+    int session_count;
+    session_t sessions[MAX_SESSIONS];
+} session_manager_t;
+
+/* Serialized session for migration */
+typedef struct {
+    char session_id[MAX_SESSION_ID];
+    char client_id[MAX_CLIENT_ID];
+    char server_id[MAX_SERVER_ID];
+    int state;
+    double created_at;
+    double last_active;
+    int sequence_num;
+    int open_file_count;
+    open_file_t open_files[MAX_OPEN_FILES];
+} serialized_session_t;
+
+/* Helper function to get current time as double */
+static inline double get_current_time(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+/* Simple session ID generator */
+static int session_id_counter = 0;
+static inline void generate_session_id(char *buf, size_t size) {
+    snprintf(buf, size, "session_%d_%ld", session_id_counter++, (long)time(NULL));
+}
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, consistency maintained
+2. **Performance (30%)**: Latency, throughput
+3. **Fault Tolerance (30%)**: Handles failures gracefully
+
+Different distributed system approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

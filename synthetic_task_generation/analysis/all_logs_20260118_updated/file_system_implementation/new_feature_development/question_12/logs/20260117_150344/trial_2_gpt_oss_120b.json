@@ -1,0 +1,30 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T16:01:55.548907",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "file_system_implementation/new_feature_development/question_12",
+  "input_tokens": 1196,
+  "output_tokens": 1962,
+  "total_tokens": 3158,
+  "prompt_length": 4796,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n\n/* The test harness provides these definitions */\n/*\ntypedef uint8_t u8;\ntypedef uint16_t u16;\ntypedef uint32_t u32;\ntypedef uint64_t u64;\ntypedef int8_t s8;\ntypedef int16_t s16;\ntypedef int32_t s32;\ntypedef int64_t s64;\n\n#define BLOCK_SIZE 64\n#define MAX_PENDING 16\n\nstruct pending_write {\n    int file_id;\n    uint32_t offset;\n    uint32_t length;\n    uint8_t data[BLOCK_SIZE];\n    bool valid;\n};\n\nstruct delalloc_state {\n    struct pending_write pending[MAX_PENDING];\n    int pending_count;\n    uint32_t reserved_blocks;\n    uint32_t allocated_blocks;\n};\n*/\n\n/* Helper: calculate how many full blocks a length occupies */\nstatic inline uint32_t blocks_needed(uint32_t len)\n{\n    return (len + BLOCK_SIZE - 1) / BLOCK_SIZE;\n}\n\n/**\n * Initialize the delayed allocation state to empty.\n */\nvoid delalloc_init(struct delalloc_state *da)\n{\n    if (!da)\n        return;\n    memset(da, 0, sizeof(*da));\n    /* All entries are cleared by the memset above (valid==false) */\n}\n\n/**\n * Reserve space for a delayed write without allocating blocks.\n */\nint delalloc_reserve(struct delalloc_state *da, int file_id,\n                     uint32_t offset, const void *data, uint32_t len)\n{\n    int i;\n\n    if (!da || !data)\n        return -1;\n\n    /* Find a free slot */\n    for (i = 0; i < MAX_PENDING; ++i) {\n        if (!da->pending[i].valid)\n            break;\n    }\n    if (i == MAX_PENDING)\n        return -1;          /* table full */\n\n    da->pending[i].file_id = file_id;\n    da->pending[i].offset   = offset;\n    da->pending[i].length   = len;\n    /* Copy at most BLOCK_SIZE bytes \u2013 the rest would be written later */\n    memcpy(da->pending[i].data, data, (len > BLOCK_SIZE) ? BLOCK_SIZE : len);\n    da->pending[i].valid    = true;\n\n    da->pending_count++;\n    da->reserved_blocks += blocks_needed(len);\n    return 0;\n}\n\n/**\n * Flush pending writes for a file, actually allocating blocks.\n */\nint delalloc_flush(struct delalloc_state *da, int file_id)\n{\n    int i, j;\n    uint32_t flushed = 0;\n\n    if (!da)\n        return 0;\n\n    for (i = 0; i < MAX_PENDING; ++i) {\n        struct pending_write *pw = &da->pending[i];\n        if (!pw->valid)\n            continue;\n        if (pw->file_id != file_id)\n            continue;\n\n        /* Allocate the blocks that were previously only reserved */\n        uint32_t blk = blocks_needed(pw->length);\n        flushed += blk;\n        da->allocated_blocks += blk;\n        da->reserved_blocks   -= blk;\n\n        /* Mark entry as free */\n        pw->valid = false;\n        da->pending_count--;\n    }\n\n    /* Compact the pending array to keep it dense */\n    for (i = 0, j = 0; i < MAX_PENDING; ++i) {\n        if (da->pending[i].valid) {\n            if (i != j) {\n                da->pending[j] = da->pending[i];\n                da->pending[i].valid = false;   /* old slot cleared */\n            }\n            j++;\n        }\n    }\n    /* Clear the remaining slots */\n    for (; j < MAX_PENDING; ++j)\n        da->pending[j].valid = false;\n\n    return (int)flushed;\n}\n\n/**\n * Flush all pending writes for all files.\n */\nint delalloc_flush_all(struct delalloc_state *da)\n{\n    int i;\n    uint32_t total = 0;\n\n    if (!da)\n        return 0;\n\n    for (i = 0; i < MAX_PENDING; ++i) {\n        if (!da->pending[i].valid)\n            continue;\n        uint32_t blk = blocks_needed(da->pending[i].length);\n        total += blk;\n        da->allocated_blocks += blk;\n        da->reserved_blocks   -= blk;\n        da->pending[i].valid = false;\n        da->pending_count--;\n    }\n\n    /* All slots are now invalid; nothing else to compact */\n    return (int)total;\n}\n\n/**\n * Get the number of pending blocks for a specific file.\n */\nuint32_t delalloc_pending_blocks(struct delalloc_state *da, int file_id)\n{\n    int i;\n    uint32_t cnt = 0;\n\n    if (!da)\n        return 0;\n\n    for (i = 0; i < MAX_PENDING; ++i) {\n        if (da->pending[i].valid && da->pending[i].file_id == file_id)\n            cnt += blocks_needed(da->pending[i].length);\n    }\n    return cnt;\n}\n\n/**\n * Get the total reserved blocks across all files.\n */\nuint32_t delalloc_total_reserved(struct delalloc_state *da)\n{\n    if (!da)\n        return 0;\n    return da->reserved_blocks;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "student_time": 0.004334,
+    "ref_time": 0.003279,
+    "time_ratio": 1.3217444342787437,
+    "compiled": true,
+    "passed": 9,
+    "total": 9,
+    "output": "Test 1 (reserve): PASS\nTest 2 (total): PASS\nTest 3 (flush): PASS\nTest 4 (flush all): PASS\nTest 5 (stress): PASS\nTest 6 (capacity): PASS\nTest 7 (alloc tracking): PASS\nTest 8 (multi file): PASS\nTest 9 (selective flush): PASS\nScore: 9/9\nPERF_TIME: 0.004334\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

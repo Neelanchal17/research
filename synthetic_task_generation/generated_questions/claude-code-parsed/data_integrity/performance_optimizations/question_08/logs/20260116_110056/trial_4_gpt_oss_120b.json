@@ -1,0 +1,45 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-16T11:05:21.529965",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "data_integrity/performance_optimizations/question_08",
+  "input_tokens": 1202,
+  "output_tokens": 1615,
+  "total_tokens": 2817,
+  "prompt_length": 3978,
+  "llm_response": {
+    "code": "/*\n * SIMD XOR checksum implementation compatible with the test harness.\n * Uses AVX2 intrinsics when available, otherwise falls back to a scalar version.\n * All kernel-specific details (kernel_fpu_begin/end) are omitted as the\n * environment for the tests is user\u2011space and only standard C headers are\n * allowed.\n */\n\n#include <stddef.h>\n#include <stdint.h>\n#include <immintrin.h>\n\n/* ---------------------------------------------------------------------\n * Scalar reference implementation \u2013 processes 4 bytes (a uint32_t) per\n * iteration and XORs them into the accumulator.\n * --------------------------------------------------------------------- */\nstatic uint32_t xor_checksum_scalar(const uint8_t *data, size_t len)\n{\n    uint32_t cs = 0;\n    size_t i = 0;\n\n    /* Process full 32\u2011bit words */\n    for (; i + 4 <= len; i += 4)\n        cs ^= *(const uint32_t *)(data + i);\n\n    /* Handle any trailing bytes (less than 4) */\n    uint32_t tail = 0;\n    for (size_t j = 0; i < len; ++i, ++j)\n        tail |= (uint32_t)data[i] << (j * 8);\n    cs ^= tail;\n\n    return cs;\n}\n\n/* ---------------------------------------------------------------------\n * Helper: runtime detection of AVX2 support.  The GCC/Clang built\u2011in is\n * used because we cannot rely on kernel feature macros.\n * --------------------------------------------------------------------- */\nstatic inline int may_use_simd(void)\n{\n#if defined(__GNUC__) || defined(__clang__)\n    return __builtin_cpu_supports(\"avx2\");\n#else\n    return 0;   /* Conservative fallback for unknown compilers */\n#endif\n}\n\n/* ---------------------------------------------------------------------\n * AVX2 vectorised implementation.\n *\n * - Processes 32 bytes (256 bits) per loop iteration using unaligned loads.\n * - Accumulates XOR result in a 256\u2011bit YMM register.\n * - After the main loop, the 256\u2011bit accumulator is reduced to a 32\u2011bit\n *   value with a series of horizontal XORs.\n * - Any remaining bytes (<32) are handled by the scalar routine.\n * --------------------------------------------------------------------- */\nstatic uint32_t xor_checksum_avx2(const uint8_t *data, size_t len)\n{\n    if (!may_use_simd())\n        return xor_checksum_scalar(data, len);\n\n    const size_t stride = 32;            /* 256\u2011bit */\n    size_t processed = (len / stride) * stride;\n    size_t i = 0;\n\n    __m256i acc = _mm256_setzero_si256();\n\n    for (; i < processed; i += stride) {\n        __m256i chunk = _mm256_loadu_si256((const __m256i *)(data + i));\n        acc = _mm256_xor_si256(acc, chunk);\n    }\n\n    /* Reduce 256\u2011bit accumulator to 128 bits */\n    __m128i low  = _mm256_castsi256_si128(acc);                       // low 128\n    __m128i high = _mm256_extracti128_si256(acc, 1);                  // high 128\n    __m128i xmm  = _mm_xor_si128(low, high);\n\n    /* Reduce 128\u2011bit to 64 bits */\n    __m128i shuffled = _mm_shuffle_epi32(xmm, 0x4e);   // swap halves\n    xmm = _mm_xor_si128(xmm, shuffled);\n\n    /* Reduce 64\u2011bit to 32 bits */\n    shuffled = _mm_shuffle_epi32(xmm, 0x1b);          // rotate 32\u2011bit lanes\n    xmm = _mm_xor_si128(xmm, shuffled);\n\n    uint32_t vec_result = (uint32_t)_mm_cvtsi128_si32(xmm);\n\n    /* Process the tail (if any) with the scalar version */\n    if (processed < len) {\n        uint32_t tail_res = xor_checksum_scalar(data + processed, len - processed);\n        vec_result ^= tail_res;\n    }\n\n    return vec_result;\n}\n\n/* ---------------------------------------------------------------------\n * Fast entry point \u2013 chooses AVX2 implementation when the CPU advertises\n * the feature, otherwise falls back to the scalar version.\n * --------------------------------------------------------------------- */\nstatic uint32_t xor_checksum_fast(const uint8_t *data, size_t len)\n{\n    if (static_cast<int>(__builtin_cpu_supports(\"avx2\")))\n        return xor_checksum_avx2(data, len);\n    else\n        return xor_checksum_scalar(data, len);\n}\n\n/* Exported symbols for the test harness (if required) */\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n\nuint32_t xor_checksum_scalar_wrap(const uint8_t *data, size_t len) { return xor_checksum_scalar(data, len); }\nuint32_t xor_checksum_avx2_wrap(const uint8_t *data, size_t len)   { return xor_checksum_avx2(data, len); }\nuint32_t xor_checksum_fast_wrap(const uint8_t *data, size_t len)   { return xor_checksum_fast(data, len); }\n\n#ifdef __cplusplus\n}\n#endif"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "simd_covered": true,
+    "reduction_covered": true,
+    "performance_covered": false,
+    "simd_keywords_found": [
+      "simd",
+      "avx",
+      "sse",
+      "vector",
+      "256",
+      "128",
+      "xor_si256",
+      "mm256",
+      "register",
+      "intrinsic",
+      "32 byte"
+    ],
+    "reduction_keywords_found": [
+      "reduce",
+      "extract",
+      "horizontal",
+      "accumulator",
+      "128"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

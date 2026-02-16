@@ -1,0 +1,27 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-17T16:04:56.715123",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "fast_file_system/debugging/question_03",
+  "input_tokens": 1265,
+  "output_tokens": 1104,
+  "total_tokens": 2369,
+  "prompt_length": 4618,
+  "llm_response": {
+    "answer": "B) Off\u2011by\u2011one in loop boundary at line\u00a016 \u2013 the code uses `<= alloc->num_blocks` which makes the loop iterate one step past the last valid block index, causing out\u2011of\u2011bounds bitmap access.",
+    "code": "/*\n * Fixed block allocator implementation.\n *\n * The original bug was an off\u2011by\u2011one error in the allocation loop:\n *   for (int i = alloc->last_alloc; i <= alloc->num_blocks; i++)\n * which attempted to examine block index `num_blocks` (outside the valid\n * range 0 \u2026 num_blocks\u20111).  The loop is corrected to iterate only over\n * valid indices and to wrap around to the beginning of the bitmap so that\n * the allocator can find a free block even when `last_alloc` points near\n * the end of the range.\n */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n\n/* Types and struct are defined by the test harness; we only implement the\n * functions declared there.\n */\n\nvoid free_block(struct block_allocator *alloc, int blk)\n{\n    if (!alloc || blk < 0 || blk >= alloc->num_blocks) {\n        /* Invalid parameters \u2013 nothing to do. In production code we might\n         * set errno = EINVAL; here we simply return.\n         */\n        return;\n    }\n\n    int byte = blk / 8;\n    int bit  = blk % 8;\n    uint8_t mask = (uint8_t)(1U << bit);\n\n    /* If the block was already free, we avoid double\u2011counting. */\n    if (alloc->bitmap[byte] & mask) {\n        alloc->bitmap[byte] &= (uint8_t)~mask;\n        alloc->free_count++;\n    }\n}\n\nint alloc_block(struct block_allocator *alloc)\n{\n    if (!alloc || alloc->free_count == 0)\n        return -1;                /* No allocator or no free blocks */\n\n    int start = alloc->last_alloc;\n    int i = start;\n\n    /* Search from last_alloc to the end of the bitmap */\n    for (;;) {\n        if (i >= alloc->num_blocks) {\n            /* Wrap to the beginning of the bitmap */\n            i = 0;\n            if (i == start)\n                break;          /* Went full circle \u2013 no free block */\n        }\n\n        int byte = i / 8;\n        int bit  = i % 8;\n        uint8_t mask = (uint8_t)(1U << bit);\n\n        if (!(alloc->bitmap[byte] & mask)) {\n            /* Found a free block \u2013 allocate it */\n            alloc->bitmap[byte] |= mask;\n            alloc->free_count--;\n            alloc->last_alloc = i + 1;   /* Next search starts after this */\n            if (alloc->last_alloc >= alloc->num_blocks)\n                alloc->last_alloc = 0;  /* Keep index within bounds */\n            return i;\n        }\n\n        i++;\n        if (i == start)               /* Full circle completed */\n            break;\n    }\n\n    return -1;   /* No free block found */\n}\n\nbool is_block_allocated(struct block_allocator *alloc, int blk)\n{\n    if (!alloc || blk < 0 || blk >= alloc->num_blocks)\n        return false;\n\n    int byte = blk / 8;\n    int bit  = blk % 8;\n    return (alloc->bitmap[byte] & (1U << bit)) != 0;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "mcq_correct": true,
+    "code_compiled": true,
+    "tests_passed": 4,
+    "tests_total": 4,
+    "output": "Test 1 (alloc): PASS\nTest 2 (free): PASS\nTest 3 (contiguous): PASS\nTest 4 (bitmap): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

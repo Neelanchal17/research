@@ -1,0 +1,25 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-16T02:27:18.810267",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_020956",
+  "question_path": "file_system_implementation/new_feature_development/question_06",
+  "input_tokens": 912,
+  "output_tokens": 2273,
+  "total_tokens": 3185,
+  "prompt_length": 3344,
+  "llm_response": {
+    "code": "/*\n * Advisory file locking implementation for the test harness.\n * The harness defines the following structures and constants:\n *   struct file_lock { int file_id; int owner; LockType type; bool valid; };\n *   struct lock_table { struct file_lock locks[MAX_LOCKS]; int lock_count; };\n *   enum LockType { LOCK_NONE, LOCK_SHARED, LOCK_EXCLUSIVE };\n *   #define MAX_LOCKS 32\n *\n * The functions below implement basic lock management with shared and exclusive\n * semantics similar to POSIX advisory locks. They operate entirely in user\u2011space\n * and use only standard C facilities.\n */\n\n#include <stdbool.h>\n#include <errno.h>\n\n/* Initialise a lock table \u2013 clear all entries and set count to zero. */\nvoid lock_init(struct lock_table *lt)\n{\n    if (!lt)\n        return;\n    for (int i = 0; i < MAX_LOCKS; ++i) {\n        lt->locks[i].valid = false;\n    }\n    lt->lock_count = 0;\n}\n\n/* Helper: find the index of a lock owned by (file_id,owner). Returns -1 if not found. */\nstatic int find_owner_index(const struct lock_table *lt, int file_id, int owner)\n{\n    for (int i = 0; i < MAX_LOCKS; ++i) {\n        if (lt->locks[i].valid && lt->locks[i].file_id == file_id && lt->locks[i].owner == owner)\n            return i;\n    }\n    return -1;\n}\n\n/* Check whether a requested lock type would conflict with existing locks on the same file.\n * If `ignore_index` is non\u2011negative, that entry is ignored \u2013 useful when upgrading an\n * existing lock owned by the caller.\n */\nstatic bool conflicts(const struct lock_table *lt, int file_id, LockType req, int ignore_index)\n{\n    for (int i = 0; i < MAX_LOCKS; ++i) {\n        if (i == ignore_index)\n            continue;\n        const struct file_lock *fl = &lt->locks[i];\n        if (!fl->valid || fl->file_id != file_id)\n            continue;\n        if (fl->type == LOCK_EXCLUSIVE)\n            return true;                 // any exclusive lock blocks everything\n        if (fl->type == LOCK_SHARED && req == LOCK_EXCLUSIVE)\n            return true;                 // exclusive request conflicts with shared holders\n    }\n    return false;                        // no conflict found\n}\n\n/* Acquire a lock for (file_id,owner). Returns 0 on success, -1 on conflict or table full. */\nint lock_acquire(struct lock_table *lt, int file_id, int owner, LockType type)\n{\n    if (!lt || type == LOCK_NONE)\n        return -EINVAL;\n\n    int existing = find_owner_index(lt, file_id, owner);\n    int ignore = (existing >= 0) ? existing : -1;\n\n    if (conflicts(lt, file_id, type, ignore))\n        return -EBUSY;   // conflict with other lock holder(s)\n\n    if (existing >= 0) {\n        /* Owner already holds a lock \u2013 simply update its type. */\n        lt->locks[existing].type = type;\n        return 0;\n    }\n\n    /* Need a fresh slot. */\n    if (lt->lock_count >= MAX_LOCKS)\n        return -ENOSPC; // no space left in the table\n\n    for (int i = 0; i < MAX_LOCKS; ++i) {\n        if (!lt->locks[i].valid) {\n            lt->locks[i].file_id = file_id;\n            lt->locks[i].owner   = owner;\n            lt->locks[i].type    = type;\n            lt->locks[i].valid   = true;\n            lt->lock_count++;\n            return 0;\n        }\n    }\n    return -ENOSPC; // should never reach here\n}\n\n/* Release a lock held by (file_id,owner). Returns 0 on success, -1 if not found. */\nint lock_release(struct lock_table *lt, int file_id, int owner)\n{\n    if (!lt)\n        return -EINVAL;\n    int idx = find_owner_index(lt, file_id, owner);\n    if (idx < 0)\n        return -ENOENT; // no such lock\n    lt->locks[idx].valid = false;\n    lt->lock_count--;\n    return 0;\n}\n\n/* Check whether a lock of the requested type could be granted on file_id.\n * Returns true if it would succeed, false otherwise.\n */\nbool lock_check(struct lock_table *lt, int file_id, LockType requested)\n{\n    if (!lt || requested == LOCK_NONE)\n        return false;\n    return !conflicts(lt, file_id, requested, -1);\n}\n\n/* Count how many distinct lock holders (valid entries) exist for a given file. */\nint lock_count_holders(struct lock_table *lt, int file_id)\n{\n    if (!lt)\n        return 0;\n    int cnt = 0;\n    for (int i = 0; i < MAX_LOCKS; ++i) {\n        if (lt->locks[i].valid && lt->locks[i].file_id == file_id)\n            cnt++;\n    }\n    return cnt;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "passed": 4,
+    "total": 4,
+    "output": "Test 1 (shared lock): PASS\nTest 2 (multi shared): PASS\nTest 3 (excl blocked): PASS\nTest 4 (exclusive): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

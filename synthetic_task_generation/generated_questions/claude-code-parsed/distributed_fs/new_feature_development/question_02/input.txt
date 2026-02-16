@@ -1,0 +1,218 @@
+# File Versioning with Version Vectors Implementation
+
+## Background
+In distributed file systems, maintaining file version history and detecting conflicts between concurrent modifications is crucial. Version vectors (also known as vector clocks) provide a mechanism to track causality and detect conflicts in distributed systems. Each replica maintains a vector of counters, one per replica, allowing the system to determine if two versions are causally related or concurrent (conflicting).
+
+## Required Implementation
+
+Implement the following functions for a versioned file system with version vectors:
+
+```c
+/**
+ * Initialize a versioned file system for a specific replica.
+ * @param vfs Pointer to the versioned file system structure to initialize; must not be NULL
+ * @param replica_id Unique identifier for this replica (max length MAX_REPLICA_ID-1)
+ */
+void vfs_init(versioned_fs_t *vfs, const char *replica_id);
+
+/**
+ * Create a new file with an initial version.
+ * @param vfs Pointer to the initialized versioned file system
+ * @param inode_num Unique inode number for the new file
+ * @param data Pointer to the initial file data
+ * @param data_len Length of the data in bytes (max MAX_DATA_SIZE)
+ * @param version_out Output parameter that receives the created version info; must not be NULL
+ * @return 0 on success with version_out populated, -1 on failure (max files reached or inode exists)
+ */
+int vfs_create_file(versioned_fs_t *vfs, uint32_t inode_num,
+                    const uint8_t *data, size_t data_len, file_version_t *version_out);
+
+/**
+ * Update a file by creating a new version with incremented version vector.
+ * @param vfs Pointer to the initialized versioned file system
+ * @param inode_num Inode number of the file to update
+ * @param data Pointer to the new file data
+ * @param data_len Length of the new data in bytes (max MAX_DATA_SIZE)
+ * @param version_out Output parameter that receives the created version info; must not be NULL
+ * @return 0 on success, -1 on failure (file not found or max versions reached)
+ */
+int vfs_update_file(versioned_fs_t *vfs, uint32_t inode_num,
+                    const uint8_t *data, size_t data_len, file_version_t *version_out);
+
+/**
+ * Get the current (most recent) version of a file.
+ * @param vfs Pointer to the initialized versioned file system
+ * @param inode_num Inode number of the file to query
+ * @param version_out Output parameter that receives the current version; must not be NULL
+ * @return 0 on success with version_out populated, -1 if file not found
+ */
+int vfs_get_current_version(versioned_fs_t *vfs, uint32_t inode_num, file_version_t *version_out);
+
+/**
+ * Get the count of versions stored for a file.
+ * @param vfs Pointer to the initialized versioned file system
+ * @param inode_num Inode number of the file to query
+ * @return Number of versions stored (0 if file not found)
+ */
+int vfs_get_version_count(versioned_fs_t *vfs, uint32_t inode_num);
+
+/**
+ * Compare two version vectors to determine their causal relationship.
+ * @param v1 Pointer to the first version vector
+ * @param v2 Pointer to the second version vector
+ * @return VR_EQUAL if identical, VR_DOMINATES if v1 > v2, VR_DOMINATED if v1 < v2, VR_CONCURRENT if neither dominates
+ */
+int vfs_compare_versions(version_vector_t *v1, version_vector_t *v2);
+
+/**
+ * Receive a remote version and detect conflicts with local versions.
+ * @param vfs Pointer to the initialized versioned file system
+ * @param inode_num Inode number of the file
+ * @param remote_version Pointer to the version received from a remote replica
+ * @param conflicting_versions Output array of 2 versions; [0] is local, [1] is remote (only populated on conflict)
+ * @return 1 if conflict detected, 0 if no conflict, -1 on error
+ */
+int vfs_receive_remote_version(versioned_fs_t *vfs, uint32_t inode_num,
+                               file_version_t *remote_version,
+                               file_version_t conflicting_versions[2]);
+
+/**
+ * Merge two conflicting versions into a new resolved version.
+ * @param vfs Pointer to the initialized versioned file system
+ * @param inode_num Inode number of the file
+ * @param versions Array of 2 conflicting versions to merge
+ * @param merged_data Pointer to the merged data content
+ * @param merged_len Length of the merged data in bytes
+ * @param merged_out Output parameter that receives the new merged version; must not be NULL
+ * @return 0 on success, -1 on failure
+ */
+int vfs_merge_versions(versioned_fs_t *vfs, uint32_t inode_num,
+                       file_version_t versions[2], const uint8_t *merged_data,
+                       size_t merged_len, file_version_t *merged_out);
+```
+
+## Requirements
+1. `vfs_init`: Initialize the VFS with replica_id
+2. `vfs_create_file`: Create file with version vector counter set to 1 for this replica
+3. `vfs_update_file`: Increment this replica's counter in version vector
+4. `vfs_compare_versions`: Implement proper version vector comparison
+5. `vfs_receive_remote_version`: Detect concurrent modifications as conflicts
+6. `vfs_merge_versions`: Merge version vectors from all versions, increment local counter
+
+## Scoring
+
+Total 8 points, Pass threshold 4/8 (50%)
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define MAX_REPLICAS 8
+#define MAX_REPLICA_ID 32
+#define MAX_FILES 16
+#define MAX_VERSIONS_PER_FILE 8
+#define MAX_DATA_SIZE 128
+
+/* Version comparison results */
+#define VR_EQUAL     0
+#define VR_DOMINATES 1
+#define VR_DOMINATED 2
+#define VR_CONCURRENT 3
+
+typedef struct {
+    char replica_ids[MAX_REPLICAS][MAX_REPLICA_ID];
+    int counters[MAX_REPLICAS];
+    int num_replicas;
+} version_vector_t;
+
+typedef struct {
+    int version_id;
+    version_vector_t vector;
+    uint8_t data[MAX_DATA_SIZE];
+    size_t data_len;
+    double created_at;
+    char created_by[MAX_REPLICA_ID];
+    bool valid;
+} file_version_t;
+
+typedef struct {
+    uint32_t inode_num;
+    file_version_t versions[MAX_VERSIONS_PER_FILE];
+    int version_count;
+    bool in_use;
+} versioned_file_t;
+
+typedef struct {
+    char replica_id[MAX_REPLICA_ID];
+    versioned_file_t files[MAX_FILES];
+    int file_count;
+} versioned_fs_t;
+
+/* Helper function to get current time as double */
+static inline double get_current_time(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+/* Helper to find or add replica in version vector */
+static inline int vv_get_or_add_replica(version_vector_t *vv, const char *replica_id) {
+    for (int i = 0; i < vv->num_replicas; i++) {
+        if (strcmp(vv->replica_ids[i], replica_id) == 0) {
+            return i;
+        }
+    }
+    if (vv->num_replicas < MAX_REPLICAS) {
+        strncpy(vv->replica_ids[vv->num_replicas], replica_id, MAX_REPLICA_ID - 1);
+        vv->counters[vv->num_replicas] = 0;
+        return vv->num_replicas++;
+    }
+    return -1;
+}
+
+/* Helper to get counter for a replica (0 if not present) */
+static inline int vv_get_counter(version_vector_t *vv, const char *replica_id) {
+    for (int i = 0; i < vv->num_replicas; i++) {
+        if (strcmp(vv->replica_ids[i], replica_id) == 0) {
+            return vv->counters[i];
+        }
+    }
+    return 0;
+}
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, consistency maintained
+2. **Performance (30%)**: Latency, throughput
+3. **Fault Tolerance (30%)**: Handles failures gracefully
+
+Different distributed system approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

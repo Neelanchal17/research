@@ -1,0 +1,107 @@
+# Task: Channel Locking Issue (Linux Kernel Module)
+
+**Language:** C (Linux Kernel Module)
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** Flash SSD, Channel Management, Concurrency, Kernel Development
+
+## Background
+Modern SSDs use multiple channels to access flash chips in parallel. Each channel may be protected by a lock to prevent concurrent access conflicts. Garbage collection, triggered during normal I/O operations, may need to access blocks on different channels than the current I/O. When multiple operations require locks on multiple resources, the order and manner of lock acquisition becomes critical to avoid blocking or synchronization issues. Understanding lock management in multi-channel architectures is essential for SSD firmware development.
+
+This implementation follows Linux kernel coding conventions similar to the block layer's lock management code.
+
+## Linux Source Files Reference
+- block/blk-mq.c - struct block multi-queue I/O path
+- drivers/nvme/host/pci.c - NVMe driver queue handling
+- kernel/locking/mutex.c - Kernel mutex implementation
+
+## Context
+The SSD's over-provisioning space is exhausted prematurely. Free space reported to host is accurate, but internal spare blocks run out.
+
+
+## Buggy Code
+
+```c
+ 1  #include <linux/types.h>
+ 2  #include <linux/slab.h>
+ 3  #include <linux/mutex.h>
+ 4  struct ftl {
+ 5      Mutex *channel_locks;
+ 6      int num_channels;
+ 7  };
+ 8  int get_channel(s64 ppa);
+ 9  int get_block_channel(int victim);
+10  int select_victim_block(struct ftl *ftl);
+11  bool check_gc_needed(struct ftl *ftl);
+12  void execute_io(int channel, void *req);
+13  void perform_gc(struct ftl *ftl) {
+14      int victim = select_victim_block(ftl);
+15      int victim_channel = get_block_channel(victim);
+16      mutex_lock(&ftl->channel_locks[victim_channel]);
+17      mutex_unlock(&ftl->channel_locks[victim_channel]);
+18  }
+19  void submit_io(struct ftl *ftl, void *req, s64 ppa) {
+20      int channel = get_channel(ppa);
+21      mutex_lock(&ftl->channel_locks[channel]);
+22      if (check_gc_needed(ftl)) {
+23          perform_gc(ftl);
+24      }
+25      execute_io(channel, req);
+26      mutex_unlock(&ftl->channel_locks[channel]);
+27  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Block count calculation error at line 10
+B) Locking error at lines 19-27 in submit_io()
+C) Trim handling error at line 26
+D) Metadata overhead miscalculation at line 15
+
+## Part 2 - FIX_IMPLEMENTATION
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+typedef struct ftl {
+int *channel_locked;
+    int num_channels;
+    int deadlock_detected;
+} ftl_t;
+
+/* Helper functions available */
+int get_channel(int64_t ppa);
+int get_block_channel(int victim);
+int select_victim_block(ftl_t *ftl);
+bool try_lock_channel(ftl_t *ftl, int channel);
+void unlock_channel(ftl_t *ftl, int channel);
+
+/* Function prototypes */
+
+/**
+ * perform_gc - Perform garbage collection by selecting a victim block and reclaiming it.
+ * @param ftl: Pointer to ftl_t structure
+ */
+void perform_gc(ftl_t *ftl);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.

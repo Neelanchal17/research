@@ -1,0 +1,181 @@
+# Debugging Question 2: Off-by-One Error in Buffer Read
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Easy
+**Topics:** File System API, read/write, Buffer Handling
+**Language:** C
+
+**Context:**
+The following read function has an off-by-one error that causes buffer
+overflow when reading full buffers.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3  #include <string.h>
+  4
+  5  #define BUFFER_SIZE 256
+  6
+  7  typedef struct {
+  8      uint8_t data[1024];
+  9      size_t size;
+ 10      size_t pos;
+ 11  } file_t;
+ 12
+ 13  /* Read up to count bytes into buffer, null-terminate */
+ 14  ssize_t file_read_string(file_t *f, char *buffer, size_t count) {
+ 15      if (f->pos >= f->size) {
+ 16          buffer[0] = '\0';
+ 17          return 0;
+ 18      }
+ 19
+ 20      size_t available = f->size - f->pos;
+ 21      size_t to_read = (available < count) ? available : count;  /* BUG: should be count-1 */
+ 22
+ 23      memcpy(buffer, f->data + f->pos, to_read);
+ 24      buffer[to_read] = '\0';  /* BUG: writes past buffer when to_read == count */
+ 25      f->pos += to_read;
+ 26
+ 27      return to_read;
+ 28  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 21 and 24 (should limit to_read to count-1 to leave room for null terminator)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 14  ssize_t file_read_string(file_t *f, char *buffer, size_t count) {
+ 15      if (count == 0) return 0;
+ 16
+ 17      if (f->pos >= f->size) {
+ 18          buffer[0] = '\0';
+ 19          return 0;
+ 20      }
+ 21
+ 22      size_t available = f->size - f->pos;
+ 23      size_t max_read = count - 1;  /* Reserve space for null terminator */
+ 24      size_t to_read = (available < max_read) ? available : max_read;
+ 25
+ 26      memcpy(buffer, f->data + f->pos, to_read);
+ 27      buffer[to_read] = '\0';
+ 28      f->pos += to_read;
+ 29
+ 30      return to_read;
+ 31  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+#define BUFFER_SIZE 256
+
+typedef struct {
+    uint8_t data[1024];
+    size_t size;
+    size_t pos;
+} file_t;
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    file_t f;
+    char buffer[10];
+    char guard[10];
+
+    /* Setup file with test data */
+    memset(&f, 0, sizeof(f));
+    strcpy((char*)f.data, "Hello World!");
+    f.size = 12;
+    f.pos = 0;
+
+    /* Test 1: Read into exact-size buffer (should not overflow) */
+    memset(buffer, 'X', sizeof(buffer));
+    memset(guard, 'G', sizeof(guard));
+    ssize_t ret = file_read_string(&f, buffer, 10);
+    /* Buffer[9] should be '\0', not overflow */
+    if (ret == 9 && buffer[9] == '\0' && strlen(buffer) == 9) {
+        printf("Test 1 (exact size buffer): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (exact size buffer): FAIL (ret=%zd, len=%zu)\n", ret, strlen(buffer));
+    }
+
+    /* Test 2: Read remaining data */
+    f.pos = 0;
+    char buf2[20];
+    ret = file_read_string(&f, buf2, 20);
+    if (ret == 12 && strcmp(buf2, "Hello World!") == 0) {
+        printf("Test 2 (read all): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (read all): FAIL\n");
+    }
+
+    /* Test 3: Read at EOF */
+    f.pos = f.size;
+    ret = file_read_string(&f, buffer, 10);
+    if (ret == 0 && buffer[0] == '\0') {
+        printf("Test 3 (EOF read): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (EOF read): FAIL\n");
+    }
+
+    /* Test 4: Read with small buffer */
+    f.pos = 0;
+    char small[5];
+    ret = file_read_string(&f, small, 5);
+    if (ret == 4 && small[4] == '\0' && strcmp(small, "Hell") == 0) {
+        printf("Test 4 (small buffer): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (small buffer): FAIL (ret=%zd, str=%s)\n", ret, small);
+    }
+
+    /* Test 5: Zero-size buffer */
+    ret = file_read_string(&f, buffer, 0);
+    if (ret == 0) {
+        printf("Test 5 (zero size): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (zero size): FAIL\n");
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed == 5 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+
+    # Check line identification (30%)
+    if "21" in line_answer or "24" in line_answer:
+        score += 0.3
+
+    # Compile and run (70%)
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+
+    return {"score": score}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

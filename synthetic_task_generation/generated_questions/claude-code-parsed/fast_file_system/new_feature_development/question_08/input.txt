@@ -1,0 +1,130 @@
+# New Feature Development Question 8: Predictive Pre-allocation (ext4 fallocate)
+
+## Background
+The ext4 filesystem supports explicit preallocation via the fallocate() system call. Beyond explicit preallocation, predictive preallocation can anticipate file growth based on file extension, application behavior, or directory patterns. This reduces fragmentation and allocation overhead for files with predictable growth.
+
+## Linux Source Files to Reference
+- `fs/ext4/extents.c` - ext4_fallocate(), preallocation
+- `fs/ext4/inode.c` - Delayed allocation and preallocation
+- `fs/ext4/mballoc.c` - ext4_mb_normalize_request(), size prediction
+- `include/linux/ext4.h` - ext4_inode_info i_prealloc fields
+
+## Problem Statement
+
+Design a predictive pre-allocation system for ext4 that anticipates file growth patterns and pre-allocates blocks to reduce fragmentation.
+
+## Requirements
+
+1. Predict file final size based on file type and application patterns
+2. Pre-allocate contiguous blocks based on predictions
+3. Handle prediction errors gracefully (both over and under-prediction)
+4. Learn and adapt predictions based on actual outcomes
+5. Minimize wasted space from over-prediction
+
+## Expected Design
+
+Provide a design and implementation in C using kernel types:
+
+```c
+#include <linux/types.h>
+
+#define EXT4_PREALLOC_CONFIDENCE_THRESHOLD 70  /* 70% confidence */
+#define EXT4_MAX_PREALLOC_MiB 64
+
+struct ext4_size_prediction {
+    u64 mean_size;
+    u64 std_dev;
+    u32 sample_count;
+    u8 confidence;
+};
+
+struct ext4_pending_prealloc {
+    u32 inode;
+    u32 *blocks;
+    u32 block_count;
+    u64 predicted_size;
+    u64 actual_written;
+};
+
+struct ext4_predictive_alloc {
+    struct ext4_size_prediction ext_models[256];  /* By file extension hash */
+    struct ext4_pending_prealloc *pending;
+    u32 pending_count;
+    u32 max_prealloc_blocks;
+};
+
+/*
+ * Key functions to implement:
+ * - ext4_predict_file_size(): Predict final size from filename/context
+ * - ext4_prealloc_on_create(): Pre-allocate based on prediction
+ * - ext4_prealloc_on_close(): Release unused preallocated blocks
+ * - ext4_update_prediction_model(): Learn from actual file sizes
+ */
+
+/**
+ * Predict the final file size based on filename extension and historical patterns.
+ * @param pa Pointer to the predictive allocator. Must not be NULL.
+ * @param filename Name of the file being created. Must not be NULL.
+ * @param parent_dir Inode number of the parent directory.
+ * @return Predicted final file size in bytes.
+ */
+u64 ext4_predict_file_size(struct ext4_predictive_alloc *pa,
+                           const char *filename, u32 parent_dir);
+
+/**
+ * Pre-allocate blocks for a newly created file based on size prediction.
+ * @param pa Pointer to the predictive allocator. Must not be NULL.
+ * @param inode Inode number of the new file.
+ * @param filename Name of the file being created. Must not be NULL.
+ * @param parent_dir Inode number of the parent directory.
+ * @return Number of blocks preallocated on success, -1 on error or low confidence.
+ */
+int ext4_prealloc_on_create(struct ext4_predictive_alloc *pa,
+                            u32 inode, const char *filename, u32 parent_dir);
+
+/**
+ * Release unused preallocated blocks when a file is closed.
+ * @param pa Pointer to the predictive allocator. Must not be NULL.
+ * @param inode Inode number of the file being closed.
+ */
+void ext4_prealloc_on_close(struct ext4_predictive_alloc *pa, u32 inode);
+
+/**
+ * Update the prediction model with actual file size data.
+ * @param pa Pointer to the predictive allocator. Must not be NULL.
+ * @param filename Name of the file. Must not be NULL.
+ * @param actual_size Actual final size of the file in bytes.
+ */
+void ext4_update_prediction_model(struct ext4_predictive_alloc *pa,
+                                  const char *filename, u64 actual_size);
+```
+
+## Submission Format
+
+Provide your design and implementation in C using kernel types and conventions. Your response should demonstrate understanding of:
+- The Linux ext4 preallocation infrastructure
+- Prediction model design and adaptation
+- Space efficiency vs. fragmentation tradeoffs
+
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, layout is valid
+2. **Locality (30%)**: Data grouping, cylinder utilization
+3. **Performance (30%)**: Sequential and random access times
+
+Different allocation strategies may achieve different locality scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

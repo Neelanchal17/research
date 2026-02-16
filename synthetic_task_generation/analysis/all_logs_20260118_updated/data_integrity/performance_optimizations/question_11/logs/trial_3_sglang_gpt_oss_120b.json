@@ -1,0 +1,39 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-12T13:48:58.816126",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "data_integrity/performance_optimizations/question_11",
+  "input_tokens": 1109,
+  "output_tokens": 1577,
+  "llm_response": {
+    "code": "/*\n * Probabilistic verification implementation for dm-integrity (user\u2011space mock).\n * This file provides the required functions that the test harness expects.\n * All kernel\u2011specific headers have been replaced with standard C equivalents\n * so the code compiles in a normal userspace environment.\n */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n#include <time.h>\n#include <pthread.h>\n\n/* -------------------------------------------------------------------------\n *  Mock definitions \u2013 in the kernel these are provided by the appropriate\n *  headers.  The test harness supplies the real struct definitions; we only\n *  need the fields that are accessed by the functions we implement.\n * ------------------------------------------------------------------------- */\n\n/* The real kernel uses atomic_t; here we emulate it with a pthread mutex\n * protected integer.  The helpers mimic the kernel API used in the sample.\n */\ntypedef struct {\n    int value;\n    pthread_mutex_t lock;\n} atomic_t;\n\nstatic inline void atomic_set(atomic_t *a, int v)\n{\n    pthread_mutex_lock(&a->lock);\n    a->value = v;\n    pthread_mutex_unlock(&a->lock);\n}\n\nstatic inline int atomic_read(const atomic_t *a)\n{\n    int v;\n    pthread_mutex_lock((pthread_mutex_t *)&a->lock);\n    v = a->value;\n    pthread_mutex_unlock((pthread_mutex_t *)&a->lock);\n    return v;\n}\n\nstatic inline void atomic_dec(atomic_t *a)\n{\n    pthread_mutex_lock(&a->lock);\n    a->value--;\n    pthread_mutex_unlock(&a->lock);\n}\n\n/* Simple spin\u2011lock stand\u2011in \u2013 a normal pthread mutex works fine for the test */\ntypedef pthread_mutex_t spinlock_t;\n\n#define spin_lock_init(l)   pthread_mutex_init(l, NULL)\n#define spin_lock(l)        pthread_mutex_lock(l)\n#define spin_unlock(l)      pthread_mutex_unlock(l)\n\n/* ---------------------------------------------------------------\n *  Types used by the driver.  In the real source they are defined\n *  elsewhere; we only need the members touched by our code.\n * --------------------------------------------------------------- */\n\ntypedef uint64_t sector_t;   /* sector identifier */\n\nstruct probabilistic_verifier {\n    atomic_t sample_rate;           /* 0\u2011100 percent */\n    atomic_t consecutive_failures;  /* burst counter */\n    sector_t *critical_sectors;     /* always verify these */\n    size_t critical_count;\n    spinlock_t lock;                /* protects critical array */\n};\n\n/* -----------------------------------------------------------------\n *  Helper \u2013 a fast pseudo\u2011random generator that mimics prandom_u32_max\n * ----------------------------------------------------------------- */\nstatic uint32_t prandom_u32_max(uint32_t max)\n{\n    /* The kernel\u2019s implementation uses a per\u2011CPU xorshift32.  For\n     * userspace we simply reuse the C library rand() after seeding it\n     * once.  The range is [0, max\u20111].\n     */\n    return (uint32_t)(rand() % max);\n}\n\n/* -----------------------------------------------------------------\n *  prob_verifier_init \u2013 initialise the verifier structure\n * ----------------------------------------------------------------- */\nstatic void prob_verifier_init(struct probabilistic_verifier *pv,\n                               int sample_rate)\n{\n    if (!pv)\n        return;\n\n    atomic_set(&pv->sample_rate, sample_rate);\n    atomic_set(&pv->consecutive_failures, 0);\n    pv->critical_sectors = NULL;\n    pv->critical_count = 0;\n    spin_lock_init(&pv->lock);\n}\n\n/* -----------------------------------------------------------------\n *  prob_should_verify \u2013 decide whether a read should be validated\n * ----------------------------------------------------------------- */\nstatic bool prob_should_verify(struct probabilistic_verifier *pv,\n                               sector_t sector)\n{\n    int failures;\n\n    if (!pv)\n        return false;\n\n    /* If we are in a burst\u2011verify mode because of a recent failure,\n     * consume one token and verify the read.\n     */\n    failures = atomic_read(&pv->consecutive_failures);\n    if (failures > 0) {\n        atomic_dec(&pv->consecutive_failures);\n        return true;\n    }\n\n    /* Critical sectors \u2013 always verified.  The array can be modified\n     * elsewhere, therefore we protect the read with the spin lock.\n     */\n    if (pv->critical_sectors) {\n        size_t i;\n        spin_lock(&pv->lock);\n        for (i = 0; i < pv->critical_count; i++) {\n            if (pv->critical_sectors[i] == sector) {\n                spin_unlock(&pv->lock);\n                return true;\n            }\n        }\n        spin_unlock(&pv->lock);\n    }\n\n    /* Random sampling according to the configured percentage. */\n    return prandom_u32_max(100) < (uint32_t)atomic_read(&pv->sample_rate);\n}\n\n/* -----------------------------------------------------------------\n *  prob_record_failure \u2013 called after a checksum mismatch\n * ----------------------------------------------------------------- */\nstatic void prob_record_failure(struct probabilistic_verifier *pv)\n{\n    const int BURST_VERIFY_COUNT = 100;   /* defined in the task */\n\n    if (!pv)\n        return;\n\n    atomic_set(&pv->consecutive_failures, BURST_VERIFY_COUNT);\n    /* In kernel code this would be pr_warn; we simply print to stderr. */\n    fprintf(stderr, \"dm\u2011integrity: corruption detected, entering full verify mode\\n\");\n}\n\n/* -----------------------------------------------------------------\n *  Optional helper to add/remove a critical sector \u2013 not required by\n *  the specification but useful for testing.\n * ----------------------------------------------------------------- */\nstatic int prob_add_critical(struct probabilistic_verifier *pv, sector_t sec)\n{\n    if (!pv)\n        return -1;\n    spin_lock(&pv->lock);\n    pv->critical_sectors = realloc(pv->critical_sectors,\n                                   (pv->critical_count + 1) * sizeof(sector_t));\n    if (!pv->critical_sectors) {\n        spin_unlock(&pv->lock);\n        return -1;\n    }\n    pv->critical_sectors[pv->critical_count] = sec;\n    pv->critical_count++;\n    spin_unlock(&pv->lock);\n    return 0;\n}\n\n/* -----------------------------------------------------------------\n *  Initialise the pseudo\u2011random generator once per process.  This mimics\n *  the kernel\u2019s early\u2011boot random seed.\n * ----------------------------------------------------------------- */\n__attribute__((constructor)) static void init_rand(void)\n{\n    srand((unsigned)time(NULL));\n}\n\n/* The file now contains a complete, compile\u2011able implementation of the\n * functions described in the problem statement, suitable for inclusion\n * in a userspace test harness that simulates the dm\u2011integrity driver.\n */\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "sampling_covered": true,
+    "adaptive_covered": true,
+    "risk_covered": true,
+    "sampling_keywords_found": [
+      "sample",
+      "probabilistic",
+      "random",
+      "rate",
+      "percentage"
+    ],
+    "adaptive_keywords_found": [
+      "failure",
+      "consecutive",
+      "critical",
+      "always verify"
+    ],
+    "risk_keywords_found": [
+      "corrupt",
+      "use"
+    ]
+  },
+  "error": null,
+  "prompt_length": 4216,
+  "total_tokens": 2686
+}

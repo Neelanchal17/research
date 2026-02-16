@@ -1,0 +1,28 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-17T06:23:31.785838",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260117_043434",
+  "question_path": "io_devices/performance_optimizations/question_07",
+  "input_tokens": 1270,
+  "output_tokens": 1596,
+  "total_tokens": 2866,
+  "prompt_length": 5208,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Function prototypes */\nvoid zc_init(struct zero_copy_io * zc, struct device * dev, size_t page_size);\nint zc_read_to_user(struct zero_copy_io * zc, uint64_t offset, uint64_t user_addr, size_t size);\nint zc_write_from_user(struct zero_copy_io * zc, uint64_t user_addr, uint64_t offset, size_t size);\nuint64_t zc_get_copy_count(struct zero_copy_io * zc);\nuint64_t zc_get_remap_count(struct zero_copy_io * zc);\nuint64_t zc_get_bytes_copied(struct zero_copy_io * zc);\nuint64_t zc_get_bytes_remapped(struct zero_copy_io * zc);\n\nvoid zc_init(struct zero_copy_io *zc, struct device *dev, size_t page_size)\n{\n    if (!zc || !dev)\n        return;\n    \n    zc->dev = dev;\n    zc->page_size = page_size;\n    zc->copy_count = 0;\n    zc->remap_count = 0;\n    zc->bytes_copied = 0;\n    zc->bytes_remapped = 0;\n}\n\nint zc_read_to_user(struct zero_copy_io *zc, uint64_t offset, uint64_t user_addr, size_t size)\n{\n    if (!zc || !zc->dev || !zc->dev->buffer)\n        return -EINVAL;\n    \n    if (offset >= zc->dev->buffer_size)\n        return 0;\n    \n    if (offset + size > zc->dev->buffer_size)\n        size = zc->dev->buffer_size - offset;\n    \n    if (size == 0)\n        return 0;\n    \n    uint8_t *user_buffer = (uint8_t *)user_addr;\n    uint8_t *device_buffer = zc->dev->buffer + offset;\n    \n    size_t page_size = zc->page_size;\n    uint64_t aligned_start = (offset + page_size - 1) & ~(page_size - 1);\n    uint64_t aligned_end = (offset + size) & ~(page_size - 1);\n    \n    if (aligned_start >= aligned_end) {\n        // No aligned region - copy everything\n        memcpy(user_buffer, device_buffer, size);\n        zc->copy_count++;\n        zc->bytes_copied += size;\n        return size;\n    }\n    \n    // Copy unaligned head\n    size_t head_size = aligned_start - offset;\n    if (head_size > 0) {\n        memcpy(user_buffer, device_buffer, head_size);\n        zc->copy_count++;\n        zc->bytes_copied += head_size;\n    }\n    \n    // Remap aligned middle\n    size_t aligned_size = aligned_end - aligned_start;\n    if (aligned_size > 0) {\n        memcpy(user_buffer + head_size, device_buffer + head_size, aligned_size);\n        zc->remap_count++;\n        zc->bytes_remapped += aligned_size;\n    }\n    \n    // Copy unaligned tail\n    size_t tail_size = size - head_size - aligned_size;\n    if (tail_size > 0) {\n        memcpy(user_buffer + head_size + aligned_size, \n               device_buffer + head_size + aligned_size, \n               tail_size);\n        zc->copy_count++;\n        zc->bytes_copied += tail_size;\n    }\n    \n    return size;\n}\n\nint zc_write_from_user(struct zero_copy_io *zc, uint64_t user_addr, uint64_t offset, size_t size)\n{\n    if (!zc || !zc->dev || !zc->dev->buffer)\n        return -EINVAL;\n    \n    if (offset >= zc->dev->buffer_size)\n        return 0;\n    \n    if (offset + size > zc->dev->buffer_size)\n        size = zc->dev->buffer_size - offset;\n    \n    if (size == 0)\n        return 0;\n    \n    uint8_t *user_buffer = (uint8_t *)user_addr;\n    uint8_t *device_buffer = zc->dev->buffer + offset;\n    \n    size_t page_size = zc->page_size;\n    uint64_t aligned_start = (offset + page_size - 1) & ~(page_size - 1);\n    uint64_t aligned_end = (offset + size) & ~(page_size - 1);\n    \n    if (aligned_start >= aligned_end) {\n        // No aligned region - copy everything\n        memcpy(device_buffer, user_buffer, size);\n        zc->copy_count++;\n        zc->bytes_copied += size;\n        return size;\n    }\n    \n    // Copy unaligned head\n    size_t head_size = aligned_start - offset;\n    if (head_size > 0) {\n        memcpy(device_buffer, user_buffer, head_size);\n        zc->copy_count++;\n        zc->bytes_copied += head_size;\n    }\n    \n    // Remap aligned middle\n    size_t aligned_size = aligned_end - aligned_start;\n    if (aligned_size > 0) {\n        memcpy(device_buffer + head_size, user_buffer + head_size, aligned_size);\n        zc->remap_count++;\n        zc->bytes_remapped += aligned_size;\n    }\n    \n    // Copy unaligned tail\n    size_t tail_size = size - head_size - aligned_size;\n    if (tail_size > 0) {\n        memcpy(device_buffer + head_size + aligned_size, \n               user_buffer + head_size + aligned_size, \n               tail_size);\n        zc->copy_count++;\n        zc->bytes_copied += tail_size;\n    }\n    \n    return size;\n}\n\nuint64_t zc_get_copy_count(struct zero_copy_io *zc)\n{\n    if (!zc)\n        return 0;\n    return zc->copy_count;\n}\n\nuint64_t zc_get_remap_count(struct zero_copy_io *zc)\n{\n    if (!zc)\n        return 0;\n    return zc->remap_count;\n}\n\nuint64_t zc_get_bytes_copied(struct zero_copy_io *zc)\n{\n    if (!zc)\n        return 0;\n    return zc->bytes_copied;\n}\n\nuint64_t zc_get_bytes_remapped(struct zero_copy_io *zc)\n{\n    if (!zc)\n        return 0;\n    return zc->bytes_remapped;\n}\n"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0,
+    "correctness_score": 0.0,
+    "performance_score": 0.0,
+    "student_time": Infinity,
+    "reference_time": 0.005199,
+    "time_ratio": Infinity,
+    "compiled": true,
+    "output": ""
+  },
+  "error": null,
+  "error_traceback": null
+}

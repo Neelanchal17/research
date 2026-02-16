@@ -1,0 +1,21 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-15T12:35:43.537511",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "file_system_api/performance_optimizations/question_07",
+  "input_tokens": 729,
+  "output_tokens": 3770,
+  "total_tokens": 4499,
+  "prompt_length": 2900,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <time.h>\n#include <fcntl.h>\n#include <unistd.h>\n\n/* Global timestamp for LRU tracking */\nstatic u64 global_timestamp = 0;\n\nvoid fdp_init(struct fd_pool *pool) {\n    if (!pool) return;\n    \n    memset(pool, 0, sizeof(struct fd_pool));\n    for (int i = 0; i < MAX_POOL_SIZE; i++) {\n        pool->entries[i].fd = -1;\n        pool->entries[i].valid = false;\n    }\n    pool->count = 0;\n    pool->opens = 0;\n    pool->closes = 0;\n    pool->hits = 0;\n}\n\nint fdp_open(struct fd_pool *pool, const char *path, int flags) {\n    if (!pool || !path) return -1;\n    \n    struct fd_entry *entry = NULL;\n    int empty_slot = -1;\n    int lru_slot = -1;\n    u64 min_timestamp = UINT64_MAX;\n    \n    /* First check for existing entry */\n    for (u32 i = 0; i < MAX_POOL_SIZE; i++) {\n        if (pool->entries[i].valid) {\n            if (strcmp(pool->entries[i].path, path) == 0) {\n                entry = &pool->entries[i];\n                break;\n            }\n            /* Track LRU for eviction if needed */\n            if (pool->entries[i].ref_count == 0 && \n                pool->entries[i].last_use < min_timestamp) {\n                min_timestamp = pool->entries[i].last_use;\n                lru_slot = i;\n            }\n        } else if (empty_slot == -1) {\n            empty_slot = i;\n        }\n    }\n    \n    /* Found existing valid entry */\n    if (entry && entry->valid) {\n        entry->ref_count++;\n        entry->last_use = global_timestamp++;\n        pool->hits++;\n        return entry->fd;\n    }\n    \n    /* Need to open new file */\n    int fd = open(path, flags);\n    if (fd < 0) {\n        return fd; /* Return error from open() */\n    }\n    \n    pool->opens++;\n    \n    /* Determine where to store new entry */\n    int target_slot = (empty_slot != -1) ? empty_slot : lru_slot;\n    \n    if (target_slot == -1) {\n        /* No space even after LRU, close fd and return error */\n        close(fd);\n        errno = ENFILE; /* Too many open files */\n        return -1;\n    }\n    \n    /* Evict if needed */\n    if (pool->entries[target_slot].valid) {\n        close(pool->entries[target_slot].fd);\n        pool->closes++;\n        pool->count--;\n    }\n    \n    /* Create new entry */\n    strncpy(pool->entries[target_slot].path, path, sizeof(pool->entries[target_slot].path) - 1);\n    pool->entries[target_slot].path[sizeof(pool->entries[target_slot].path) - 1] = '\\0';\n    pool->entries[target_slot].fd = fd;\n    pool->entries[target_slot].ref_count = 1;\n    pool->entries[target_slot].valid = true;\n    pool->entries[target_slot].last_use = global_timestamp++;\n    \n    pool->count++;\n    return fd;\n}\n\nvoid fdp_close(struct fd_pool *pool, int fd) {\n    if (!pool || fd < 0) return;\n    \n    for (u32 i = 0; i < MAX_POOL_SIZE; i++) {\n        if (pool->entries[i].valid && pool->entries[i].fd == fd) {\n            if (pool->entries[i].ref_count > 0) {\n                pool->entries[i].ref_count--;\n                if (pool->entries[i].ref_count == 0) {\n                    pool->entries[i].last_use = global_timestamp++;\n                }\n            }\n            return;\n        }\n    }\n    \n    /* Not found in pool, perform actual close */\n    close(fd);\n}\n\nu32 fdp_get_open_count(struct fd_pool *pool) {\n    return pool ? pool->count : 0;\n}\n\nfloat fdp_hit_rate(struct fd_pool *pool) {\n    if (!pool || pool->opens == 0) return 0.0f;\n    return (float)pool->hits / (float)pool->opens;\n}\n"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0
+  },
+  "error": null,
+  "error_traceback": null
+}

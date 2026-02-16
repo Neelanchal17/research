@@ -1,0 +1,25 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-15T13:45:16.643041",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "crash_consistency/performance_optimizations/question_11",
+  "input_tokens": 821,
+  "output_tokens": 4736,
+  "total_tokens": 5557,
+  "prompt_length": 3322,
+  "llm_response": {
+    "code": "#include <stdlib.h>\n#include <string.h>\n#include <stdint.h>\n#include <stdbool.h>\n\n#define SEGMENT_SIZE (BLOCK_SIZE * 512)  /* 2MB segments */\n\nstatic void allocate_new_segment(LogStructuredJournal *lsj, uint64_t seg_id) {\n    int idx = lsj->segment_count;\n    if (idx >= MAX_SEGMENTS) return;\n    lsj->segments[idx].segment_id = seg_id;\n    lsj->segments[idx].write_offset = 0;\n    lsj->segments[idx].data = malloc(SEGMENT_SIZE);\n    lsj->segments[idx].sealed = false;\n    lsj->active_segment = idx;\n    lsj->segment_count++;\n}\n\nvoid lsj_init(LogStructuredJournal *lsj) {\n    memset(lsj, 0, sizeof(*lsj));\n    allocate_new_segment(lsj, 0);\n}\n\nuint64_t lsj_append(LogStructuredJournal *lsj, const uint8_t *data, size_t size) {\n    if (!lsj || !data || size != BLOCK_SIZE || lsj->segment_count == 0) return (uint64_t)-1;\n    Segment *seg = &lsj->segments[lsj->active_segment];\n    if (seg->write_offset + size > SEGMENT_SIZE) {\n        if (!lsj_seal_segment(lsj)) return (uint64_t)-1;\n        seg = &lsj->segments[lsj->active_segment];\n    }\n    uint64_t seg_offset = seg->write_offset;\n    memcpy(seg->data + seg_offset, data, size);\n    seg->write_offset += size;\n    lsj->total_written += size;\n    lsj->sequential_writes += size;\n    return (seg->segment_id * SEGMENT_SIZE) + seg_offset;\n}\n\nbool lsj_seal_segment(LogStructuredJournal *lsj) {\n    if (lsj->segment_count == 0) return false;\n    Segment *seg = &lsj->segments[lsj->active_segment];\n    seg->sealed = true;\n    if (lsj->segment_count >= MAX_SEGMENTS) return false;\n    allocate_new_segment(lsj, lsj->segment_count);\n    return true;\n}\n\nbool lsj_read(LogStructuredJournal *lsj, uint64_t off, uint8_t *read_buf, size_t size) {\n    if (!lsj || !read_buf || size != BLOCK_SIZE) return false;\n    uint64_t seg_id = off / SEGMENT_SIZE;\n    size_t seg_off = off % SEGMENT_SIZE;\n    Segment *target = NULL;\n    for (int i = 0; i < lsj->segment_count; i++) {\n        if (lsj->segments[i].segment_id == seg_id) {\n            target = &lsj->segments[i];\n            break;\n        }\n    }\n    if (!target || seg_off + size > target->write_offset) return false;\n    memcpy(read_buf, target->data + seg_off, size);\n    return true;\n}\n\nvoid lsj_get_stats(LogStructuredJournal *lsj, uint64_t *written,\n                   uint64_t *sequential, double *efficiency) {\n    if (written) *written = lsj->total_written;\n    if (sequential) *sequential = lsj->sequential_writes;\n    if (efficiency) {\n        *efficiency = (lsj->total_written > 0) ?\n                     (double)lsj->sequential_writes / lsj->total_written : 0.0;\n    }\n}\n\nvoid lsj_destroy(LogStructuredJournal *lsj) {\n    if (!lsj) return;\n    for (int i = 0; i < lsj->segment_count; i++) {\n        free(lsj->segments[i].data);\n        lsj->segments[i].data = NULL;\n    }\n    lsj->segment_count = 0;\n    lsj->active_segment = -1;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Initialize log-structured journal... PASS\nTest 2: Append data returns offset... PASS\nTest 3: Read back appended data... PASS\nTest 4: Seal segment and continue... PASS\nTest 5: Sequential write efficiency... PASS\n\nScore: 5/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

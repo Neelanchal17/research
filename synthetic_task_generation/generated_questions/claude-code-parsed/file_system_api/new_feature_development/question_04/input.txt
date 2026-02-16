@@ -1,0 +1,148 @@
+# New Feature Development Question 4: File Lease Support (Linux VFS Compatible)
+
+## Background
+Linux implements file leases through the fcntl() F_SETLEASE and F_GETLEASE commands, allowing processes to receive notifications when other processes want to access a leased file. The implementation in `fs/locks.c` manages lease state through `struct file_lock`. When a conflicting access occurs, the kernel sends SIGIO to the lease holder and starts a break timer. The lease holder must downgrade or release the lease within the timeout (default 45 seconds via `/proc/sys/fs/lease-break-time`). The `generic_setlease()` function in the VFS layer handles the common lease operations.
+
+## Linux Source Files Reference
+- `fs/locks.c` - Lease implementation (generic_setlease, lease_get_mtime, lease_modify)
+- `include/linux/fs.h` - struct file_lock, F_RDLCK, F_WRLCK, F_UNLCK
+- `fs/fcntl.c` - fcntl F_SETLEASE/F_GETLEASE handling
+- `include/uapi/linux/fcntl.h` - Lease flags (F_RDLCK, F_WRLCK, F_UNLCK)
+
+## Task
+Implement file lease support that allows processes to request exclusive or read leases on files, with break notifications when conflicts arise.
+
+## Required Implementation
+
+You must implement the following functions using Linux kernel-compatible types:
+
+```c
+/**
+ * Initializes the lease system to an empty state with no active leases.
+ * @param ls Pointer to the lease system structure to initialize (must not be NULL)
+ */
+void lease_init(lease_system_t * ls);
+
+/**
+ * Requests a lease on a file for the specified process.
+ * @param ls Pointer to the lease system (must not be NULL)
+ * @param inode Inode number of the file
+ * @param pid Process ID requesting the lease
+ * @param lease_type Type of lease: LEASE_READ=1 (shared) or LEASE_WRITE=2 (exclusive)
+ * @return 0 if lease granted, -EWOULDBLOCK if conflicting lease exists
+ */
+int lease_request(lease_system_t *ls, u32 inode, s32 pid, s32 lease_type);
+
+/**
+ * Releases a lease held on a file by the specified process.
+ * @param ls Pointer to the lease system (must not be NULL)
+ * @param inode Inode number of the file
+ * @param pid Process ID releasing the lease
+ * @return 0 on success, -1 if no lease held by this process
+ */
+int lease_release(lease_system_t *ls, u32 inode, s32 pid);
+
+/**
+ * Checks if requesting a lease would conflict with an existing lease.
+ * @param ls Pointer to the lease system (must not be NULL)
+ * @param inode Inode number of the file
+ * @param lease_type Type of lease being requested: LEASE_READ or LEASE_WRITE
+ * @return PID of the conflicting lease holder if conflict exists, 0 if no conflict
+ */
+s32 lease_check_conflict(lease_system_t *ls, u32 inode, s32 lease_type);
+
+/**
+ * Initiates a lease break, requesting the current holder to downgrade or release.
+ * @param ls Pointer to the lease system (must not be NULL)
+ * @param inode Inode number of the file
+ * @param break_to Target lease level to break to: LEASE_NONE=0 or LEASE_READ=1
+ * @return 0 if break initiated, -1 if no lease exists to break
+ */
+int lease_break(lease_system_t *ls, u32 inode, s32 break_to);
+
+/**
+ * Completes a lease break, acknowledging the holder has downgraded or released.
+ * @param ls Pointer to the lease system (must not be NULL)
+ * @param inode Inode number of the file
+ * @param pid Process ID of the lease holder completing the break
+ * @return 0 on success
+ */
+int lease_break_complete(lease_system_t *ls, u32 inode, s32 pid);
+
+/**
+ * Returns the type of lease currently held by a process on a file.
+ * @param ls Pointer to the lease system (must not be NULL)
+ * @param inode Inode number of the file
+ * @param pid Process ID to check
+ * @return LEASE_READ, LEASE_WRITE, or LEASE_NONE if no lease held
+ */
+s32 lease_get_type(lease_system_t *ls, u32 inode, s32 pid);
+```
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions. Do NOT redefine these in your code:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define MAX_LEASES 256
+#define LEASE_NONE   0
+#define LEASE_READ   1
+#define LEASE_WRITE  2
+
+typedef struct {
+    int inode;
+    int holder_pid;
+    int lease_type;
+    bool breaking;
+    int break_to;
+} lease_entry_t;
+
+typedef struct {
+    lease_entry_t leases[MAX_LEASES];
+    int count;
+} lease_system_t;
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (70%)**: All tests pass, API behaves as specified
+2. **Performance (30%)**: Your implementation's performance is compared against a reference implementation. Performance tests measure bulk lease request/release cycles (8000 ops), conflict check throughput (200000 ops), get_type throughput, and mixed operations performance.
+
+**Performance Scoring (relative to reference implementation):**
+- Within 1.5x of reference time: Full performance credit (100%)
+- Within 2.0x of reference time: Good performance credit (75%)
+- Within 3.0x of reference time: Partial performance credit (50%)
+- Slower than 3.0x: No performance credit (0%)
+
+Different implementation approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

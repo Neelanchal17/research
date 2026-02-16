@@ -1,0 +1,130 @@
+# SCAN Algorithm Direction Handling Issue
+
+## Background
+The SCAN (elevator) algorithm must properly handle direction changes when no more requests exist in the current direction. The Linux kernel's noop scheduler (block/noop-iosched.c) provides FIFO ordering, while deadline (block/mq-deadline.c) and BFQ (block/bfq-iosched.c) implement elevator-like behavior with direction tracking. Proper direction management is essential for correct SCAN behavior.
+
+**Linux Source Files Reference:**
+- block/elevator.c - Elevator algorithm framework
+- block/mq-deadline.c - Deadline scheduler with direction
+- block/bfq-iosched.c - BFQ elevator behavior
+
+## Context
+SCAN elevator moves to end of disk and stays there, processing new requests at high cylinders while low cylinder requests starve.
+
+
+## Buggy Code
+
+```c
+ 1  #include <linux/types.h>
+ 2  #include <linux/slab.h>
+ 3
+ 4  #define MAX_REQ 256
+ 5
+ 6  struct scan_scheduler {
+ 7      sector_t pending[MAX_REQ];
+ 8      u32 count;
+ 9      sector_t head;
+10      sector_t max_sector;
+11      int direction;
+12      spinlock_t lock;
+13  };
+14
+15  sector_t scan_get_next(ScanScheduler *s) {
+16      if (s->count == 0) return (sector_t)-1;
+17      sector_t best = (sector_t)-1;
+18      u32 best_idx = 0;
+19
+20      if (s->direction == 1) {
+21          for (u32 i = 0; i < s->count; i++) {
+22              if (s->pending[i] >= s->head) {
+23                  if (best == (sector_t)-1 || s->pending[i] < best) {
+24                      best = s->pending[i];
+25                      best_idx = i;
+26                  }
+27              }
+28          }
+29          if (best == (sector_t)-1) {
+30              s->direction = -1;
+31              return scan_get_next(s);
+32          }
+33      } else {
+34          for (u32 i = 0; i < s->count; i++) {
+35              if (s->pending[i] <= s->head) {
+36                  if (best == (sector_t)-1 || s->pending[i] > best) {
+37                      best = s->pending[i];
+38                      best_idx = i;
+39                  }
+40              }
+41          }
+42          if (best == (sector_t)-1) {
+43              s->direction = 1;
+44              return scan_get_next(s);
+45          }
+46      }
+47
+48      s->head = best;
+49      for (u32 i = best_idx; i < s->count - 1; i++)
+50          s->pending[i] = s->pending[i + 1];
+51      s->count--;
+52      return best;
+53  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Direction flag initialization wrong at line 11
+B) Direction reversal not resetting head position at lines 29-31 and 42-44 - should move head to boundary before reversing
+C) Cylinder count overflow at line 4
+D) Request insertion order error at line 48
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_REQ 256
+
+struct scan_scheduler {
+int pending[MAX_REQ]; int count; int head; int max_track; int direction; };
+
+/* Helper functions available */
+void init(struct scan_scheduler *s, int max);
+void add(struct scan_scheduler *s, int t);
+
+/* Function prototypes */
+
+/**
+ * Adds a new disk request to the SCAN scheduler queue.
+ * @param s Pointer to the SCAN scheduler structure
+ * @param t Track number of the disk request to add
+ */
+void add(struct scan_scheduler *s, int t);
+
+/**
+ * Gets the next request to service using SCAN algorithm with proper direction handling.
+ * @param s Pointer to the SCAN scheduler structure
+ * @return Track number of the next request, or -1 if queue is empty
+ */
+int get_next(struct scan_scheduler *s);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.

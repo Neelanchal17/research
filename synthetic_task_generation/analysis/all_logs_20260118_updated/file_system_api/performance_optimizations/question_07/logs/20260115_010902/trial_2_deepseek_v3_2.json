@@ -1,0 +1,21 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T12:35:46.988305",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "file_system_api/performance_optimizations/question_07",
+  "input_tokens": 729,
+  "output_tokens": 4221,
+  "total_tokens": 4950,
+  "prompt_length": 2900,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <fcntl.h>\n#include <unistd.h>\n#include <time.h>\n\nstatic u64 get_current_time(void) {\n    struct timespec ts;\n    clock_gettime(CLOCK_MONOTONIC, &ts);\n    return (u64)ts.tv_sec * 1000000000 + ts.tv_nsec;\n}\n\nvoid fdp_init(struct fd_pool *pool) {\n    if (!pool) return;\n    memset(pool, 0, sizeof(struct fd_pool));\n    for (int i = 0; i < MAX_POOL_SIZE; i++) {\n        pool->entries[i].valid = false;\n        pool->entries[i].ref_count = 0;\n        pool->entries[i].fd = -1;\n        pool->entries[i].path[0] = '\\0';\n        pool->entries[i].last_use = 0;\n    }\n}\n\nstatic int find_free_slot(struct fd_pool *pool) {\n    for (int i = 0; i < MAX_POOL_SIZE; i++) {\n        if (!pool->entries[i].valid) return i;\n    }\n    return -1;\n}\n\nstatic int find_by_path(struct fd_pool *pool, const char *path) {\n    for (int i = 0; i < MAX_POOL_SIZE; i++) {\n        if (pool->entries[i].valid &&\n            strcmp(pool->entries[i].path, path) == 0) {\n            return i;\n        }\n    }\n    return -1;\n}\n\nstatic int find_by_fd(struct fd_pool *pool, int fd) {\n    for (int i = 0; i < MAX_POOL_SIZE; i++) {\n        if (pool->entries[i].valid && pool->entries[i].fd == fd) {\n            return i;\n        }\n    }\n    return -1;\n}\n\nstatic void evict_lru(struct fd_pool *pool) {\n    int lru_idx = -1;\n    u64 oldest = UINT64_MAX;\n    for (int i = 0; i < MAX_POOL_SIZE; i++) {\n        if (pool->entries[i].valid && pool->entries[i].ref_count == 0 &&\n            pool->entries[i].last_use < oldest) {\n            oldest = pool->entries[i].last_use;\n            lru_idx = i;\n        }\n    }\n    if (lru_idx >= 0) {\n        close(pool->entries[lru_idx].fd);\n        pool->closes++;\n        pool->entries[lru_idx].valid = false;\n        pool->count--;\n    }\n}\n\nint fdp_open(struct fd_pool *pool, const char *path, int flags) {\n    if (!pool || !path) {\n        errno = EINVAL;\n        return -1;\n    }\n    if (strlen(path) >= 256) {\n        errno = ERANGE;\n        return -1;\n    }\n    int idx = find_by_path(pool, path);\n    if (idx >= 0) {\n        pool->entries[idx].ref_count++;\n        pool->entries[idx].last_use = get_current_time();\n        pool->hits++;\n        return pool->entries[idx].fd;\n    }\n    if (pool->count >= MAX_POOL_SIZE) {\n        evict_lru(pool);\n    }\n    int slot = find_free_slot(pool);\n    if (slot < 0) {\n        errno = EMFILE;\n        return -1;\n    }\n    int fd = open(path, flags);\n    if (fd < 0) {\n        return -1;\n    }\n    pool->opens++;\n    pool->count++;\n    pool->entries[slot].valid = true;\n    pool->entries[slot].ref_count = 1;\n    pool->entries[slot].fd = fd;\n    pool->entries[slot].last_use = get_current_time();\n    strncpy(pool->entries[slot].path, path, 255);\n    pool->entries[slot].path[255] = '\\0';\n    return fd;\n}\n\nvoid fdp_close(struct fd_pool *pool, int fd) {\n    if (!pool) return;\n    int idx = find_by_fd(pool, fd);\n    if (idx < 0) {\n        close(fd);\n        pool->closes++;\n        return;\n    }\n    if (pool->entries[idx].ref_count > 0) {\n        pool->entries[idx].ref_count--;\n    }\n    if (pool->entries[idx].ref_count == 0) {\n        pool->entries[idx].last_use = get_current_time();\n    }\n}\n\nu32 fdp_get_open_count(struct fd_pool *pool) {\n    if (!pool) return 0;\n    return pool->count;\n}\n\nfloat fdp_hit_rate(struct fd_pool *pool) {\n    if (!pool || pool->opens == 0) return 0.0f;\n    return (float)pool->hits / (float)pool->opens;\n}"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0
+  },
+  "error": null,
+  "error_traceback": null
+}

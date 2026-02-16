@@ -1,0 +1,218 @@
+# Debugging Question 10: RAID Hot Spare Activation Race Condition
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** RAID, Hot Spare, Race Condition, Concurrency
+**Language:** C
+
+**Context:**
+The following RAID hot spare activation function has a race condition where
+the spare can be marked as active before initialization is complete, leading
+to use of uninitialized data.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3  #include <string.h>
+  4
+  5  #define BLOCK_SIZE 4096
+  6  #define NUM_BLOCKS 1000
+  7
+  8  typedef enum {
+  9      SPARE_STANDBY,
+ 10      SPARE_ACTIVATING,
+ 11      SPARE_ACTIVE,
+ 12      SPARE_FAILED
+ 13  } SpareState;
+ 14
+ 15  struct hot_spare {
+ 16      uint8_t data[NUM_BLOCKS][BLOCK_SIZE];
+ 17      SpareState state;
+ 18      int blocks_initialized;
+ 19  };
+ 20
+ 21  struct raid_array {
+ 22      struct hot_spare spare;
+ 23      int failed_disk;
+ 24  };
+ 25
+ 26  /* Initialize spare with data from surviving disks */
+ 27  int init_spare_block(struct hot_spare *spare, int block, uint8_t *data) {
+ 28      memcpy(spare->data[block], data, BLOCK_SIZE);
+ 29      spare->blocks_initialized++;
+ 30      return 0;
+ 31  }
+ 32
+ 33  /* Activate hot spare - Bug: sets ACTIVE before initialization complete */
+ 34  int activate_spare(struct raid_array *array) {
+ 35      if (array->spare.state != SPARE_STANDBY) {
+ 36          return -1;
+ 37      }
+ 38
+ 39      /* Bug: Setting to ACTIVE immediately, before blocks initialized */
+ 40      array->spare.state = SPARE_ACTIVE;
+ 41
+ 42      /* Now initialize blocks... but state is already ACTIVE! */
+ 43      for (int b = 0; b < NUM_BLOCKS; b++) {
+ 44          uint8_t reconstructed[BLOCK_SIZE];
+ 45          /* Reconstruct block from other disks... */
+ 46          memset(reconstructed, 0, BLOCK_SIZE);
+ 47          init_spare_block(&array->spare, b, reconstructed);
+ 48      }
+ 49
+ 50      return 0;
+ 51  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 40 (sets state to ACTIVE before initialization loop completes)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 33  int activate_spare(struct raid_array *array) {
+ 34      if (array->spare.state != SPARE_STANDBY) {
+ 35          return -1;
+ 36      }
+ 37
+ 38      /* First set to ACTIVATING state */
+ 39      array->spare.state = SPARE_ACTIVATING;
+ 40      array->spare.blocks_initialized = 0;
+ 41
+ 42      /* Initialize all blocks first */
+ 43      for (int b = 0; b < NUM_BLOCKS; b++) {
+ 44          uint8_t reconstructed[BLOCK_SIZE];
+ 45          memset(reconstructed, 0, BLOCK_SIZE);
+ 46          init_spare_block(&array->spare, b, reconstructed);
+ 47      }
+ 48
+ 49      /* Only set ACTIVE after all blocks initialized */
+ 50      if (array->spare.blocks_initialized == NUM_BLOCKS) {
+ 51          array->spare.state = SPARE_ACTIVE;
+ 52          return 0;
+ 53      }
+ 54
+ 55      array->spare.state = SPARE_FAILED;
+ 56      return -1;
+ 57  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define BLOCK_SIZE 8
+#define NUM_BLOCKS 10
+
+typedef enum {
+    SPARE_STANDBY,
+    SPARE_ACTIVATING,
+    SPARE_ACTIVE,
+    SPARE_FAILED
+} SpareState;
+
+struct hot_spare {
+    uint8_t data[NUM_BLOCKS][BLOCK_SIZE];
+    SpareState state;
+    int blocks_initialized;
+};
+
+struct raid_array {
+    struct hot_spare spare;
+    int failed_disk;
+};
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+int main() {
+    struct raid_array array;
+    int passed = 0;
+
+    /* Test 1: Initial state is standby */
+    memset(&array, 0, sizeof(array));
+    array.spare.state = SPARE_STANDBY;
+    if (array.spare.state == SPARE_STANDBY) {
+        printf("Test 1 (initial standby): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (initial standby): FAIL\n");
+    }
+
+    /* Test 2: State is ACTIVE only after full init */
+    memset(&array, 0, sizeof(array));
+    array.spare.state = SPARE_STANDBY;
+    activate_spare(&array);
+
+    if (array.spare.state == SPARE_ACTIVE &&
+        array.spare.blocks_initialized == NUM_BLOCKS) {
+        printf("Test 2 (active after init): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (active after init): FAIL (state=%d, init=%d)\n",
+               array.spare.state, array.spare.blocks_initialized);
+    }
+
+    /* Test 3: Cannot activate twice */
+    int ret = activate_spare(&array);
+    if (ret == -1) {
+        printf("Test 3 (no double activate): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (no double activate): FAIL\n");
+    }
+
+    /* Test 4: All blocks initialized */
+    int all_init = 1;
+    for (int b = 0; b < NUM_BLOCKS; b++) {
+        /* Check blocks are zeroed (our test pattern) */
+        for (int i = 0; i < BLOCK_SIZE; i++) {
+            if (array.spare.data[b][i] != 0) {
+                all_init = 0;
+                break;
+            }
+        }
+    }
+    if (all_init) {
+        printf("Test 4 (all blocks init): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (all blocks init): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+
+    if "40" in line_answer:
+        score += 0.3
+
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+
+    return {
+        "score": score,
+        "line_correct": "40" in line_answer,
+        "compiled": result.success,
+        "tests_passed": result.passed,
+        "tests_total": result.total
+    }
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

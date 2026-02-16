@@ -1,0 +1,189 @@
+# New Feature Development Question 5: Access Control Lists
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** File System API, ACL, Fine-grained Permissions
+**Language:** C
+
+**Task:**
+Implement POSIX-style Access Control Lists for fine-grained file permissions.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_ACL_ENTRIES 32
+#define ACL_USER_OBJ   0x01  /* Owner permissions */
+#define ACL_USER       0x02  /* Named user */
+#define ACL_GROUP_OBJ  0x04  /* Owning group */
+#define ACL_GROUP      0x08  /* Named group */
+#define ACL_MASK       0x10  /* Maximum group/named permissions */
+#define ACL_OTHER      0x20  /* Other permissions */
+
+#define ACL_READ   4
+#define ACL_WRITE  2
+#define ACL_EXEC   1
+
+typedef struct {
+    int tag;            /* ACL_USER, ACL_GROUP, etc. */
+    int qualifier;      /* uid or gid (0 for OBJ types) */
+    int permissions;    /* rwx bits */
+} acl_entry_t;
+
+typedef struct {
+    acl_entry_t entries[MAX_ACL_ENTRIES];
+    int count;
+} acl_t;
+
+/* Initialize ACL from base mode (owner/group/other) */
+void acl_init_from_mode(acl_t *acl, int mode, int owner_uid, int owner_gid);
+
+/* Add or update ACL entry */
+int acl_set_entry(acl_t *acl, int tag, int qualifier, int permissions);
+
+/* Remove ACL entry */
+int acl_remove_entry(acl_t *acl, int tag, int qualifier);
+
+/* Check if user has requested access.
+ * user_uid: user's uid
+ * user_gid: user's primary gid
+ * groups: supplementary groups
+ * ngroups: number of supplementary groups
+ * Returns 0 if access granted, -1 if denied.
+ */
+int acl_check_access(acl_t *acl, int owner_uid, int owner_gid,
+                     int user_uid, int user_gid,
+                     int *groups, int ngroups,
+                     int access_mode);
+
+/* Calculate effective permissions after applying mask */
+int acl_get_effective(acl_t *acl, int tag, int qualifier);
+
+/* Convert ACL to mode bits (for compatibility) */
+int acl_to_mode(acl_t *acl);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#define MAX_ACL_ENTRIES 32
+#define ACL_USER_OBJ   0x01
+#define ACL_USER       0x02
+#define ACL_GROUP_OBJ  0x04
+#define ACL_GROUP      0x08
+#define ACL_MASK       0x10
+#define ACL_OTHER      0x20
+
+#define ACL_READ   4
+#define ACL_WRITE  2
+#define ACL_EXEC   1
+
+typedef struct {
+    int tag;
+    int qualifier;
+    int permissions;
+} acl_entry_t;
+
+typedef struct {
+    acl_entry_t entries[MAX_ACL_ENTRIES];
+    int count;
+} acl_t;
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    acl_t acl;
+
+    /* Test 1: Initialize from mode 0755 */
+    acl_init_from_mode(&acl, 0755, 1000, 100);
+    int mode = acl_to_mode(&acl);
+    if (mode == 0755) {
+        printf("Test 1 (init from mode): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (init from mode): FAIL (mode=%o)\n", mode);
+    }
+
+    /* Test 2: Owner has full access */
+    int ret = acl_check_access(&acl, 1000, 100, 1000, 100, NULL, 0, ACL_READ | ACL_WRITE | ACL_EXEC);
+    if (ret == 0) {
+        printf("Test 2 (owner access): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (owner access): FAIL\n");
+    }
+
+    /* Test 3: Named user entry */
+    acl_set_entry(&acl, ACL_USER, 2000, ACL_READ | ACL_WRITE);  /* User 2000 gets rw */
+    ret = acl_check_access(&acl, 1000, 100, 2000, 200, NULL, 0, ACL_READ | ACL_WRITE);
+    if (ret == 0) {
+        printf("Test 3 (named user): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (named user): FAIL\n");
+    }
+
+    /* Test 4: Named user denied exec */
+    ret = acl_check_access(&acl, 1000, 100, 2000, 200, NULL, 0, ACL_EXEC);
+    if (ret == -1) {
+        printf("Test 4 (named user no exec): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (named user no exec): FAIL\n");
+    }
+
+    /* Test 5: Mask limits effective permissions */
+    acl_set_entry(&acl, ACL_MASK, 0, ACL_READ);  /* Mask = r-- */
+    int eff = acl_get_effective(&acl, ACL_USER, 2000);
+    if (eff == ACL_READ) {  /* rw & r = r */
+        printf("Test 5 (mask effective): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (mask effective): FAIL (eff=%d)\n", eff);
+    }
+
+    /* Test 6: Named group access */
+    acl_set_entry(&acl, ACL_MASK, 0, ACL_READ | ACL_WRITE | ACL_EXEC);  /* Reset mask */
+    acl_set_entry(&acl, ACL_GROUP, 300, ACL_READ | ACL_EXEC);
+    int groups[] = {300};
+    ret = acl_check_access(&acl, 1000, 100, 3000, 400, groups, 1, ACL_READ);
+    if (ret == 0) {
+        printf("Test 6 (named group): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (named group): FAIL\n");
+    }
+
+    /* Test 7: Remove entry */
+    acl_remove_entry(&acl, ACL_USER, 2000);
+    ret = acl_check_access(&acl, 1000, 100, 2000, 200, NULL, 0, ACL_READ);
+    /* Should now fall through to other permissions */
+    if (ret == 0) {  /* 0755 other = r-x */
+        printf("Test 7 (remove entry): PASS\n");
+        passed++;
+    } else {
+        printf("Test 7 (remove entry): FAIL\n");
+    }
+
+    printf("Score: %d/7\n", passed);
+    return passed == 7 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 7, "passed": result.passed, "total": 7}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 7 points
+- Pass threshold: 7/7 (100%)

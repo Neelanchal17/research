@@ -1,0 +1,30 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-17T06:45:57.369461",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260117_043434",
+  "question_path": "crash_consistency/performance_optimizations/question_04",
+  "input_tokens": 1088,
+  "output_tokens": 1337,
+  "total_tokens": 2425,
+  "prompt_length": 4414,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define BIO_OVERHEAD_BYTES 128\n\nvoid wc_init(WriteCoalescer *wc) {\n    if (!wc) return;\n    memset(wc, 0, sizeof(WriteCoalescer));\n}\n\nvoid wc_add_write(WriteCoalescer *wc, uint64_t block_id, const uint8_t *data, size_t len) {\n    if (!wc || !data || len == 0) return;\n    if (wc->pending_count >= MAX_PENDING) return;\n    \n    WriteExtent *extent = &wc->pending[wc->pending_count];\n    extent->start_block = block_id;\n    extent->block_count = (len + BLOCK_SIZE - 1) / BLOCK_SIZE;\n    extent->data = malloc(extent->block_count * BLOCK_SIZE);\n    if (!extent->data) return;\n    \n    memcpy(extent->data, data, len);\n    if (len % BLOCK_SIZE != 0) {\n        memset(extent->data + len, 0, (extent->block_count * BLOCK_SIZE) - len);\n    }\n    \n    wc->pending_count++;\n    wc->total_writes++;\n}\n\nstatic int compare_extents(const void *a, const void *b) {\n    const WriteExtent *ea = (const WriteExtent *)a;\n    const WriteExtent *eb = (const WriteExtent *)b;\n    if (ea->start_block < eb->start_block) return -1;\n    if (ea->start_block > eb->start_block) return 1;\n    return 0;\n}\n\nint wc_flush(WriteCoalescer *wc, WriteExtent *out_extents, int max_extents) {\n    if (!wc || !out_extents || max_extents <= 0) return 0;\n    \n    if (wc->pending_count == 0) return 0;\n    \n    qsort(wc->pending, wc->pending_count, sizeof(WriteExtent), compare_extents);\n    \n    int out_count = 0;\n    uint64_t current_start = wc->pending[0].start_block;\n    uint64_t current_count = wc->pending[0].block_count;\n    uint8_t *current_data = wc->pending[0].data;\n    \n    for (int i = 1; i < wc->pending_count; i++) {\n        WriteExtent *next = &wc->pending[i];\n        \n        if (current_start + current_count == next->start_block) {\n            uint8_t *new_data = realloc(current_data, (current_count + next->block_count) * BLOCK_SIZE);\n            if (!new_data) {\n                if (out_count < max_extents) {\n                    out_extents[out_count].start_block = current_start;\n                    out_extents[out_count].block_count = current_count;\n                    out_extents[out_count].data = current_data;\n                    out_count++;\n                    wc->coalesced_writes += current_count - 1;\n                    wc->bytes_saved += (current_count - 1) * BIO_OVERHEAD_BYTES;\n                }\n                current_start = next->start_block;\n                current_count = next->block_count;\n                current_data = next->data;\n                continue;\n            }\n            current_data = new_data;\n            memcpy(current_data + (current_count * BLOCK_SIZE), next->data, next->block_count * BLOCK_SIZE);\n            current_count += next->block_count;\n            free(next->data);\n            next->data = NULL;\n        } else {\n            if (out_count < max_extents) {\n                out_extents[out_count].start_block = current_start;\n                out_extents[out_count].block_count = current_count;\n                out_extents[out_count].data = current_data;\n                out_count++;\n                wc->coalesced_writes += current_count - 1;\n                wc->bytes_saved += (current_count - 1) * BIO_OVERHEAD_BYTES;\n            } else {\n                free(current_data);\n            }\n            current_start = next->start_block;\n            current_count = next->block_count;\n            current_data = next->data;\n        }\n    }\n    \n    if (out_count < max_extents) {\n        out_extents[out_count].start_block = current_start;\n        out_extents[out_count].block_count = current_count;\n        out_extents[out_count].data = current_data;\n        out_count++;\n        wc->coalesced_writes += current_count - 1;\n        wc->bytes_saved += (current_count - 1) * BIO_OVERHEAD_BYTES;\n    } else {\n        free(current_data);\n    }\n    \n    wc->pending_count = 0;\n    return out_count;\n}\n\nvoid wc_get_stats(WriteCoalescer *wc, int *total, int *coalesced, uint64_t *bytes_saved) {\n    if (!wc) return;\n    if (total) *total = wc->total_writes;\n    if (coalesced) *coalesced = wc->coalesced_writes;\n    if (bytes_saved) *bytes_saved = wc->bytes_saved;\n}\n\nvoid wc_destroy(WriteCoalescer *wc) {\n    if (!wc) return;\n    for (int i = 0; i < wc->pending_count; i++) {\n        free(wc->pending[i].data);\n        wc->pending[i].data = NULL;\n    }\n    wc->pending_count = 0;\n    wc->total_writes = 0;\n    wc->coalesced_writes = 0;\n    wc->bytes_saved = 0;\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "correctness_score": 1.0,
+    "performance_score": 0.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "student_time": 0.166322,
+    "reference_time": 0.015372,
+    "time_ratio": 10.819802237835024,
+    "output": "Test 1: Initialize write coalescer... PASS\nTest 2: Add single write... PASS\nTest 3: Coalesce adjacent writes... PASS\nTest 4: Non-adjacent writes remain separate... PASS\nTest 5: Statistics tracking... PASS\n\nScore: 5/5\nPERF_TIME: 0.166322\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

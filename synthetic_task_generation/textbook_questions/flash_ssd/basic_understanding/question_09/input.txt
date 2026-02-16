@@ -1,0 +1,28 @@
+# Workload Skew Effects on SSD
+
+## Background
+
+Flash-based SSDs differ from hard drives in fundamental ways. Flash chips cannot overwrite data in place - they must first erase a block before writing new data. Real workloads often exhibit skew - some data is accessed much more frequently than others (hot data vs. cold data). The -K flag simulates skewed workloads: "-K 80/20" means 80% of writes go to 20% of the logical address space. This affects garbage collection efficiency because hot data creates more dead pages in fewer blocks, while cold data remains unchanged. The -k flag delays skew onset, useful for simulating scenarios where data is first created uniformly then updated non-uniformly.
+
+**Simulator:** ssd.py
+
+## Question
+
+One last aspect to explore is workload skew. Adding skew to the workload changes writes such that more writes occur to some smaller fraction of the logical block space. For example, running with -K 80/20 makes 80% of the writes go to 20% of the blocks. Pick some different skews and perform many randomly-chosen operations (e.g., -n 1000), using first -T direct to understand the skew, and then -T log to see the impact on a log-structured device. What do you expect will happen? One other small skew control to explore is -k 100; by adding this flag to a skewed workload, the first 100 writes are not skewed. The idea is to first create a lot of data, but then only update some of it. What impact might that have upon a garbage collector?
+
+## Expected Answer
+
+Workload skew significantly impacts SSD performance, especially garbage collection: With -K 80/20 (80% of writes to 20% of addresses):
+- Using `-T direct -n 1000 -K 80/20 -S`: Shows that 20% of logical addresses receive most writes
+- Hot blocks (frequently rewritten) have higher erase counts
+- Direct approach suffers extreme wear on hot blocks With log-structured `-T log -n 1000 -K 80/20 -S`:
+- Hot data creates dead pages more quickly
+- GC finds blocks with more dead pages (good for efficiency)
+- Write amplification may actually decrease with skew because hot blocks have fewer live pages to copy
+- However, wear concentration on certain blocks can reduce SSD lifespan Using -k 100 with skew (`-T log -n 1000 -K 80/20 -k 100`):
+- First 100 writes create uniform cold data
+- Subsequent writes update only 20% of addresses (hot data)
+- GC now faces mixed blocks: hot data near cold data
+- This is the worst case for GC: must copy cold (live) pages repeatedly
+- Each GC of a hot block must relocate the cold pages mixed in
+- Results in higher write amplification than pure hot data This demonstrates why real SSDs use techniques like hot/cold data separation to improve GC efficiency and reduce wear.

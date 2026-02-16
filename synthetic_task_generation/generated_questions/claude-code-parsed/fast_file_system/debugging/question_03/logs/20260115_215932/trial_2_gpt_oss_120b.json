@@ -1,0 +1,27 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T23:00:31.354103",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "fast_file_system/debugging/question_03",
+  "input_tokens": 1035,
+  "output_tokens": 1873,
+  "total_tokens": 2908,
+  "prompt_length": 3758,
+  "llm_response": {
+    "answer": "B) Off-by-one in block group switch at lines 20-25 - transition to indirect blocks uses wrong boundary calculation",
+    "code": "/*\n * Bitmap based block allocator implementation.\n * The allocator structure is defined in the test harness:\n *\n * struct block_allocator {\n *     uint8_t *bitmap;   // bit 0 = free, 1 = allocated\n *     int num_blocks;    // total number of blocks managed\n *     int free_count;    // number of free blocks currently\n *     int last_alloc;    // index of the last allocated block (for round\u2011robin search)\n * };\n *\n * Functions to implement:\n *   void   free_block(struct block_allocator *alloc, int blk);\n *   int    alloc_block(struct block_allocator *alloc);\n *   bool   is_block_allocated(struct block_allocator *alloc, int blk);\n *\n * The implementation follows the classic bitmap allocator used by the\n * kernel: a free block is represented by a cleared bit in the bitmap.\n * Allocation scans the bitmap starting just after the last allocated\n * block, wraps around, and picks the first clear bit.  Deallocation clears\n * the corresponding bit.  All operations perform range checks and keep\n * the free_count and last_alloc fields consistent.\n */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n\n/* Helper macros for bit manipulation */\n#define BITMASK(bit) (1U << (bit))\n#define BYTE_INDEX(blk) ((blk) >> 3)          /* blk / 8 */\n#define BIT_INDEX(blk)  ((blk) & 0x7)         /* blk % 8 */\n\n/* Free a previously allocated block. If the block is already free or\n * out of range the function does nothing \u2013 this matches the tolerant\n * behaviour of the kernel's free functions.\n */\nvoid free_block(struct block_allocator *alloc, int blk)\n{\n    if (!alloc || blk < 0 || blk >= alloc->num_blocks)\n        return;                                 // invalid request, ignore\n\n    int byte = BYTE_INDEX(blk);\n    int bit  = BIT_INDEX(blk);\n    uint8_t mask = BITMASK(bit);\n\n    if (alloc->bitmap[byte] & mask) {           // block is currently allocated\n        alloc->bitmap[byte] &= ~mask;           // clear the bit \u2192 free it\n        alloc->free_count++;\n        /* We do NOT update last_alloc here; the next allocation will\n         * still start after the previous last_alloc, which is fine.\n         */\n    }\n    /* If the bit was already clear we simply ignore the double free.\n     */\n}\n\n/* Allocate a single free block. The search starts at the block after\n * alloc->last_alloc and wraps around.  If no free block exists the\n * function returns -1.\n */\nint alloc_block(struct block_allocator *alloc)\n{\n    if (!alloc || alloc->free_count == 0)\n        return -1;   // nothing to allocate\n\n    int start = (alloc->last_alloc + 1) % alloc->num_blocks;\n    int blk = start;\n\n    while (true) {\n        int byte = BYTE_INDEX(blk);\n        int bit  = BIT_INDEX(blk);\n        uint8_t mask = BITMASK(bit);\n\n        if ((alloc->bitmap[byte] & mask) == 0) {   // free block found\n            alloc->bitmap[byte] |= mask;          // mark as allocated\n            alloc->free_count--;\n            alloc->last_alloc = blk;\n            return blk;\n        }\n\n        blk = (blk + 1) % alloc->num_blocks;\n        if (blk == start) {                        // scanned whole bitmap\n            break;\n        }\n    }\n\n    return -1;   // should not happen because free_count > 0, but stay safe\n}\n\n/* Return true if the given block number is currently allocated.\n */\nbool is_block_allocated(struct block_allocator *alloc, int blk)\n{\n    if (!alloc || blk < 0 || blk >= alloc->num_blocks)\n        return false; // out\u2011of\u2011range is considered not allocated\n\n    int byte = BYTE_INDEX(blk);\n    int bit  = BIT_INDEX(blk);\n    uint8_t mask = BITMASK(bit);\n\n    return (alloc->bitmap[byte] & mask) != 0;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "mcq_correct": true,
+    "code_compiled": true,
+    "tests_passed": 4,
+    "tests_total": 4,
+    "output": "Test 1 (alloc): PASS\nTest 2 (free): PASS\nTest 3 (contiguous): PASS\nTest 4 (bitmap): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

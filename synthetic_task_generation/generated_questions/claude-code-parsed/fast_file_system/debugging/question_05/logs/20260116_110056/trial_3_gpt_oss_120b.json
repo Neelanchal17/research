@@ -1,0 +1,27 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-16T12:03:49.973320",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "fast_file_system/debugging/question_05",
+  "input_tokens": 1028,
+  "output_tokens": 1579,
+  "total_tokens": 2607,
+  "prompt_length": 3739,
+  "llm_response": {
+    "answer": "B",
+    "code": "/*\n * Simple buffer cache implementation using a clock (second\u2011chance) replacement\n * policy. The cache is an array of CACHE_SIZE entries. Each entry tracks the\n * block number it holds, whether it contains valid data, whether it is dirty,\n * and a reference count indicating how many users are currently using the\n * entry.\n *\n * buffer_cache_get()\n *   - Looks for an entry that already holds the requested block. If found, it\n *     increments the reference count and returns the entry.\n *   - If not found, it searches for a free (invalid) entry first.\n *   - If no free entry exists, it evicts an entry using the clock algorithm:\n *       * Scan entries starting at cache->clock_hand.\n *       * Skip entries with a non\u2011zero ref_count (still in use).\n *       * When an entry with ref_count == 0 is found, it is chosen for\n *         replacement.\n *   - The selected entry is cleared, initialized with the new block number,\n *     marked valid, not dirty, and its ref_count is set to 1.\n *   - The clock hand is advanced to point to the next slot for future scans.\n *\n * buffer_cache_release()\n *   - Decrements the reference count of the supplied entry, guarding against\n *     underflow. It does not automatically write back dirty data \u2013 that is left\n *     to higher\u2011level code.\n */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n\n/* Constants and structs are defined by the test harness */\n\nstruct buffer_cache_entry* buffer_cache_get(struct buffer_cache *cache, uint64_t block_num)\n{\n    int i;\n    struct buffer_cache_entry *entry = NULL;\n\n    /* 1. Look for an existing valid entry for the requested block */\n    for (i = 0; i < CACHE_SIZE; ++i) {\n        if (cache->entries[i].valid && cache->entries[i].block_num == block_num) {\n            cache->entries[i].ref_count++;\n            return &cache->entries[i];\n        }\n    }\n\n    /* 2. Look for a free (invalid) slot we can reuse immediately */\n    for (i = 0; i < CACHE_SIZE; ++i) {\n        if (!cache->entries[i].valid) {\n            entry = &cache->entries[i];\n            break;\n        }\n    }\n\n    /* 3. If no free slot, apply the clock (second\u2011chance) replacement policy */\n    if (!entry) {\n        int scanned = 0;\n        while (scanned < CACHE_SIZE) {\n            struct buffer_cache_entry *cand = &cache->entries[cache->clock_hand];\n            /* Advance clock hand for next iteration */\n            cache->clock_hand = (cache->clock_hand + 1) % CACHE_SIZE;\n            scanned++;\n\n            if (cand->ref_count == 0) {\n                /* If the entry is dirty we would normally write it back here.\n                 * The harness does not provide I/O helpers, so we simply discard\n                 * the contents.\n                 */\n                entry = cand;\n                break;\n            }\n        }\n        /* If we exit the loop without finding a replaceable entry, all entries\n         * are in use. In that pathological case we return NULL to signal failure.\n         */\n        if (!entry)\n            return NULL;\n    }\n\n    /* 4. Initialise the chosen entry for the requested block */\n    entry->block_num = block_num;\n    entry->valid = true;\n    entry->dirty = false;          /* fresh data, not dirty yet */\n    entry->ref_count = 1;\n    memset(entry->data, 0, sizeof(entry->data));\n\n    return entry;\n}\n\nvoid buffer_cache_release(struct buffer_cache *cache, struct buffer_cache_entry *entry)\n{\n    if (!entry)\n        return;\n\n    if (entry->ref_count == 0) {\n        /* Under no circumstance should ref_count become negative; guard\n         * against programmer error.\n         */\n        return;\n    }\n\n    entry->ref_count--;\n    /* The entry remains in the cache; higher\u2011level code may later mark it\n     * dirty or invalidate it.\n     */\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "mcq_correct": true,
+    "code_compiled": true,
+    "tests_passed": 4,
+    "tests_total": 4,
+    "output": "Test 1 (get): PASS\nTest 2 (same entry): PASS\nTest 3 (diff entry): PASS\nTest 4 (release): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

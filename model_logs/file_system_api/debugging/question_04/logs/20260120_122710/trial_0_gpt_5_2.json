@@ -1,0 +1,26 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-20T12:29:39.437262",
+  "model": "gpt-5.2",
+  "run_timestamp": "20260120_122710",
+  "question_path": "file_system_api/debugging/question_04",
+  "input_tokens": 964,
+  "output_tokens": 615,
+  "total_tokens": 1579,
+  "llm_response": {
+    "answer": "## Part 1 \u2014 Multiple Choice\n**B) Race condition at lines 12\u201320 \u2014 file can change between `stat()` and `open()`**.\n\nRoot cause: classic **TOCTOU**. The code checks ownership using `stat(path, ...)` (line 12), then later opens `path` again (line 20). An attacker can swap the path (e.g., via rename/symlink tricks) between those calls so the ownership check applies to one file but the write goes to another.\n\nAffected lines: **12\u201320** (the `stat()` check and subsequent `open()` of the same path).\n\n---\n\n## Part 2 \u2014 Corrected Implementation\nFix: **open first**, then validate ownership using **`fstat()` on the returned fd**, and only then write. This ties the check to the actual object being written.\n\n```c\nint write_if_owner(const char *path, const char *data, size_t len) {\n    struct stat st;\n\n    if (!path || !data) {\n        return -1;\n    }\n\n    /* Open first, then validate the opened file via fstat() to avoid TOCTOU. */\n    int fd = open(path, O_WRONLY);\n    if (fd < 0) {\n        return -3;\n    }\n\n    if (fstat(fd, &st) != 0) {\n        close(fd);\n        return -1;\n    }\n\n    if (st.st_uid != ALLOWED_UID) {\n        close(fd);\n        return -2;\n    }\n\n    (void)write(fd, data, len);\n    close(fd);\n    return 0;\n}\n```\n\nNotes:\n- This removes the path-based check/write split.\n- If your environment supports it, hardening further would use `openat()` + `O_NOFOLLOW` to avoid symlink traversal, but the required API list here only includes `open()`/`fstat()`.",
+    "code": "int write_if_owner(const char *path, const char *data, size_t len) {\n    struct stat st;\n\n    if (!path || !data) {\n        return -1;\n    }\n\n    int fd = open(path, O_WRONLY);\n    if (fd < 0) {\n        return -3;\n    }\n\n    if (fstat(fd, &st) != 0) {\n        close(fd);\n        return -1;\n    }\n\n    if (st.st_uid != ALLOWED_UID) {\n        close(fd);\n        return -2;\n    }\n\n    (void)write(fd, data, len);\n    close(fd);\n    return 0;\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "line_score": 0.0,
+    "compiled": true,
+    "passed": 4,
+    "total": 4,
+    "output": "Test 1 (owner writes): PASS\nTest 2 (non-owner rejected): PASS\nTest 3 (race prevented): PASS\nTest 4 (fstat path): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,41 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-13T15:54:14.827643",
+  "model": "sglang-qwen3-235b",
+  "question_path": "data_integrity/basic_implementation/question_03",
+  "input_tokens": 1491,
+  "output_tokens": 1391,
+  "llm_response": {
+    "code": "/* Kernel-compatible versioned checksum design */\n#include <crypto/hash.h>\n\n#define CS_VERSION_CRC32C   1\n#define CS_VERSION_XXHASH   2\n#define CS_VERSION_BLAKE2B  3\n\nstruct versioned_checksum {\n    u8 version;\n    u8 reserved[3];\n    union {\n        u32 crc32c;\n        u64 xxhash;\n        u8 blake2b[32];\n    } value;\n} __packed;\n\nstruct versioned_checksum_ctx {\n    u8 default_version;\n    struct crypto_shash *tfm_crc32c;\n    struct crypto_shash *tfm_xxhash;\n    struct crypto_shash *tfm_blake2b;\n    spinlock_t lock;\n};\n\n/*\n * versioned_cs_init - Initialize versioned checksum context\n * @ctx: context structure\n * @default_version: default version for new blocks\n */\nstatic int versioned_cs_init(struct versioned_checksum_ctx *ctx,\n                              u8 default_version)\n{\n    int ret = 0;\n\n    spin_lock_init(&ctx->lock);\n    ctx->default_version = default_version;\n\n    /* Allocate transforms for all supported versions */\n    ctx->tfm_crc32c = crypto_alloc_shash(\"crc32c\", 0, 0);\n    if (IS_ERR(ctx->tfm_crc32c)) {\n        ret = PTR_ERR(ctx->tfm_crc32c);\n        ctx->tfm_crc32c = NULL;\n        goto out;\n    }\n\n    ctx->tfm_xxhash = crypto_alloc_shash(\"xxhash64\", 0, 0);\n    if (IS_ERR(ctx->tfm_xxhash)) {\n        ctx->tfm_xxhash = NULL;  /* Optional */\n    }\n\n    ctx->tfm_blake2b = crypto_alloc_shash(\"blake2b-256\", 0, 0);\n    if (IS_ERR(ctx->tfm_blake2b)) {\n        ctx->tfm_blake2b = NULL;  /* Optional */\n    }\n\nout:\n    return ret;\n}\n\n/*\n * versioned_cs_compute - Compute checksum with version tag\n * @ctx: context structure\n * @data: data to checksum\n * @len: data length\n * @version: checksum version (0 for default)\n * @out: output versioned checksum\n */\nstatic int versioned_cs_compute(struct versioned_checksum_ctx *ctx,\n                                 const void *data, size_t len,\n                                 u8 version, struct versioned_checksum *out)\n{\n    SHASH_DESC_ON_STACK(desc, ctx->tfm_crc32c);\n    u8 v = version ? version : ctx->default_version;\n\n    out->version = v;\n    memset(out->reserved, 0, sizeof(out->reserved));\n\n    switch (v) {\n    case CS_VERSION_CRC32C:\n        desc->tfm = ctx->tfm_crc32c;\n        return crypto_shash_digest(desc, data, len, (u8 *)&out->value.crc32c);\n\n    case CS_VERSION_XXHASH:\n        if (!ctx->tfm_xxhash)\n            return -ENOENT;\n        desc->tfm = ctx->tfm_xxhash;\n        return crypto_shash_digest(desc, data, len, (u8 *)&out->value.xxhash);\n\n    case CS_VERSION_BLAKE2B:\n        if (!ctx->tfm_blake2b)\n            return -ENOENT;\n        desc->tfm = ctx->tfm_blake2b;\n        return crypto_shash_digest(desc, data, len, out->value.blake2b);\n\n    default:\n        return -EINVAL;\n    }\n}\n\n/*\n * versioned_cs_verify - Verify checksum using stored version\n * @ctx: context structure\n * @data: data to verify\n * @len: data length\n * @stored: stored versioned checksum\n *\n * Returns 0 if valid, -EBADMSG if mismatch\n */\nstatic int versioned_cs_verify(struct versioned_checksum_ctx *ctx,\n                                const void *data, size_t len,\n                                const struct versioned_checksum *stored)\n{\n    struct versioned_checksum computed;\n    int ret;\n\n    ret = versioned_cs_compute(ctx, data, len, stored->version, &computed);\n    if (ret)\n        return ret;\n\n    switch (stored->version) {\n    case CS_VERSION_CRC32C:\n        return (computed.value.crc32c == stored->value.crc32c) ? 0 : -EBADMSG;\n\n    case CS_VERSION_XXHASH:\n        return (computed.value.xxhash == stored->value.xxhash) ? 0 : -EBADMSG;\n\n    case CS_VERSION_BLAKE2B:\n        return (memcmp(computed.value.blake2b, stored->value.blake2b, 32) == 0) ? 0 : -EBADMSG;\n\n    default:\n        return -EINVAL;\n    }\n}\n\n/*\n * versioned_cs_migrate - Migrate block to current checksum version\n * @ctx: context structure\n * @data: block data\n * @len: data length\n * @old_cs: old versioned checksum\n * @new_cs: output new versioned checksum\n *\n * Returns 0 on success, -EBADMSG if old checksum invalid\n */\nstatic int versioned_cs_migrate(struct versioned_checksum_ctx *ctx,\n                                 const void *data, size_t len,\n                                 const struct versioned_checksum *old_cs,\n                                 struct versioned_checksum *new_cs)\n{\n    int ret;\n\n    /* First verify the old checksum is valid */\n    ret = versioned_cs_verify(ctx, data, len, old_cs);\n    if (ret)\n        return ret;\n\n    /* Compute new checksum using default version */\n    return versioned_cs_compute(ctx, data, len, 0, new_cs);\n}"
+  },
+  "score": 0.8499999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8499999999999999,
+    "version_tagging_covered": true,
+    "migration_covered": false,
+    "backward_compat_covered": true,
+    "extensibility_covered": true,
+    "version_keywords_found": [
+      "version",
+      "tag",
+      "crc",
+      "xxhash",
+      "blake"
+    ],
+    "migration_keywords_found": [
+      "migrat"
+    ],
+    "backward_keywords_found": [
+      "compatible",
+      "old",
+      "support"
+    ],
+    "extensibility_keywords_found": [
+      "new"
+    ]
+  },
+  "error": null,
+  "prompt_length": 5532,
+  "total_tokens": 2882
+}

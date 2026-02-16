@@ -1,0 +1,29 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-13T15:53:43.143338",
+  "model": "sglang-qwen3-235b",
+  "question_path": "data_integrity/performance_optimizations/question_04",
+  "input_tokens": 894,
+  "output_tokens": 1105,
+  "llm_response": {
+    "code": "/* Inline checksum storage implementation for dm-integrity */\n\n#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n\n/* Constants from dm-integrity */\n#define SECTOR_SIZE 512\n#define SB_FLAG_INLINE 0x20\n\n/*\n * Calculate the offset where the tag is stored in the inline mode.\n * In inline mode, the tag is stored immediately after the data block.\n */\nstatic inline sector_t calculate_tag_offset(struct dm_integrity_c *ic, sector_t sector)\n{\n    /* Calculate how many sectors the data block takes */\n    unsigned int sectors_per_block = ic->sectors_per_block;\n    /* Tag is stored right after the data block */\n    return sector + sectors_per_block;\n}\n\n/*\n * Verify the integrity tag stored inline with the data.\n */\nstatic int verify_tag_inline(struct dm_integrity_c *ic, struct bio *bio, sector_t sector)\n{\n    unsigned int i;\n    unsigned int tag_size = ic->tag_size;\n    unsigned char *data, *tag, *computed_tag;\n\n    /* Allocate memory for computed tag */\n    computed_tag = malloc(tag_size);\n    if (!computed_tag)\n        return -ENOMEM;\n\n    /* Get data and tag pointers from bio */\n    data = bio_data(bio);\n    /* Tag is at the end of the data block */\n    tag = data + (ic->sectors_per_block * SECTOR_SIZE);\n\n    /* Compute tag for the data */\n    ic->internal_hash->init(ic->internal_hash);\n    ic->internal_hash->update(ic->internal_hash, data, ic->sectors_per_block * SECTOR_SIZE);\n    ic->internal_hash->final(ic->internal_hash, computed_tag);\n\n    /* Compare computed tag with stored tag */\n    if (memcmp(computed_tag, tag, tag_size) != 0) {\n        free(computed_tag);\n        return -EILSEQ; /* Integrity check failed */\n    }\n\n    free(computed_tag);\n    return 0;\n}\n\n/*\n * Read data with inline integrity tag.\n */\nstatic int integrity_read_inline(struct dm_integrity_c *ic, struct bio *bio)\n{\n    sector_t sector = bio->bi_iter.bi_sector;\n    unsigned int sectors_per_block = ic->sectors_per_block;\n    struct bio *new_bio;\n    int r;\n\n    /* Create a new bio that covers data + tag */\n    new_bio = bio_clone_fast(bio, GFP_NOIO, &ic->bio_set);\n    if (!new_bio)\n        return -ENOMEM;\n\n    /* Adjust the bio to read the entire block (data + tag) */\n    bio_set_dev(new_bio, ic->dev->bdev);\n    new_bio->bi_iter.bi_sector = sector;\n    new_bio->bi_iter.bi_size = (sectors_per_block + ic->tag_size / SECTOR_SIZE) * SECTOR_SIZE;\n\n    /* Submit the I/O to read data + tag in one operation */\n    r = submit_bio_wait(READ, new_bio);\n    bio_put(new_bio);\n\n    if (r < 0)\n        return r;\n\n    /* Verify the integrity tag */\n    return verify_tag_inline(ic, bio, sector);\n}\n\n/*\n * Configure inline mode based on superblock flags.\n */\nstatic int configure_inline_mode(struct dm_integrity_c *ic)\n{\n    if (ic->sb->flags & cpu_to_le32(SB_FLAG_INLINE)) {\n        ic->inline_mode = true;\n        /*\n         * In inline mode, metadata is stored with data,\n         * so no separate metadata area is needed.\n         */\n        ic->metadata_run = 0;\n        /*\n         * Adjust the tag size to be stored inline.\n         * Typically 8 bytes for checksums.\n         */\n        ic->tag_size = 8;\n    } else {\n        ic->inline_mode = false;\n    }\n    return 0;\n}\n\n/*\n * Initialize dm_integrity_c structure for inline mode.\n */\nint dm_integrity_init_inline(struct dm_integrity_c *ic)\n{\n    int r;\n\n    /* Configure inline mode based on superblock */\n    r = configure_inline_mode(ic);\n    if (r)\n        return r;\n\n    /*\n     * If in inline mode, adjust block size to accommodate tags.\n     * The block size becomes sectors_per_block + tag size in sectors.\n     */\n    if (ic->inline_mode) {\n        unsigned int tag_sectors = (ic->tag_size + SECTOR_SIZE - 1) / SECTOR_SIZE;\n        ic->sectors_per_block += tag_sectors;\n    }\n\n    return 0;\n}"
+  },
+  "score": 0.4,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.4,
+    "layout_covered": true,
+    "io_reduction_covered": false,
+    "tradeoff_covered": false,
+    "layout_keywords_found": [
+      "inline",
+      "8 byte",
+      "sector"
+    ],
+    "io_keywords_found": [],
+    "tradeoff_keywords_found": []
+  },
+  "error": null,
+  "prompt_length": 3264,
+  "total_tokens": 1999
+}

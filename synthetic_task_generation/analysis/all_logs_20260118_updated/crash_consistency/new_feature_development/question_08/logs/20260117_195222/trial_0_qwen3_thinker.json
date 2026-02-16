@@ -1,0 +1,30 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-18T11:29:06.482493",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260117_195222",
+  "question_path": "crash_consistency/new_feature_development/question_08",
+  "input_tokens": 1269,
+  "output_tokens": 7274,
+  "total_tokens": 8543,
+  "prompt_length": 5089,
+  "llm_response": {
+    "code": "#include <string.h>\n#include <stdbool.h>\n\nvoid rm_init(RevokeManager *rm) {\n    rm->revoke_count = 0;\n    rm->log_count = 0;\n    rm->next_lsn = 1;\n}\n\nuint64_t rm_log_write(RevokeManager *rm, uint64_t block_id, const uint8_t *data) {\n    if (rm->log_count >= MAX_LOG_ENTRIES) {\n        return 0;\n    }\n    LogEntry *entry = &rm->log[rm->log_count];\n    entry->lsn = rm->next_lsn;\n    entry->block_id = block_id;\n    memcpy(entry->data, data, 256);\n    entry->is_revoke = false;\n    rm->log_count++;\n    uint64_t lsn = rm->next_lsn;\n    rm->next_lsn++;\n    return lsn;\n}\n\nuint64_t rm_add_revoke(RevokeManager *rm, uint64_t block_id) {\n    if (rm->log_count >= MAX_LOG_ENTRIES) {\n        return 0;\n    }\n\n    int idx = -1;\n    for (int i = 0; i < rm->revoke_count; i++) {\n        if (rm->revokes[i].block_id == block_id) {\n            idx = i;\n            break;\n        }\n    }\n\n    if (idx == -1) {\n        if (rm->revoke_count >= MAX_REVOKES) {\n            return 0;\n        }\n        idx = rm->revoke_count;\n        rm->revokes[idx].block_id = block_id;\n        rm->revoke_count++;\n    }\n\n    rm->revokes[idx].revoke_lsn = rm->next_lsn;\n\n    LogEntry *entry = &rm->log[rm->log_count];\n    entry->lsn = rm->next_lsn;\n    entry->block_id = block_id;\n    memset(entry->data, 0, 256);\n    entry->is_revoke = true;\n    rm->log_count++;\n    uint64_t lsn = rm->next_lsn;\n    rm->next_lsn++;\n    return lsn;\n}\n\nbool rm_is_revoked(RevokeManager *rm, uint64_t block_id, uint64_t write_lsn) {\n    for (int i = 0; i < rm->revoke_count; i++) {\n        if (rm->revokes[i].block_id == block_id) {\n            return (write_lsn < rm->revokes[i].revoke_lsn);\n        }\n    }\n    return false;\n}\n\nint rm_replay_safe(RevokeManager *rm, void (*callback)(uint64_t, const uint8_t*)) {\n    RevokeRecord temp_revokes[MAX_REVOKES];\n    int temp_count = 0;\n\n    for (int i = 0; i < rm->log_count; i++) {\n        LogEntry *entry = &rm->log[i];\n        if (!entry->is_revoke) {\n            continue;\n        }\n\n        int j;\n        for (j = 0; j < temp_count; j++) {\n            if (temp_revokes[j].block_id == entry->block_id) {\n                temp_revokes[j].revoke_lsn = entry->lsn;\n                break;\n            }\n        }\n        if (j == temp_count && temp_count < MAX_REVOKES) {\n            temp_revokes[temp_count].block_id = entry->block_id;\n            temp_revokes[temp_count].revoke_lsn = entry->lsn;\n            temp_count++;\n        }\n    }\n\n    int replayed = 0;\n    for (int i = 0; i < rm->log_count; i++) {\n        LogEntry *entry = &rm->log[i];\n        if (entry->is_revoke) {\n            continue;\n        }\n\n        bool revoked = false;\n        for (int j = 0; j < temp_count; j++) {\n            if (temp_revokes[j].block_id == entry->block_id) {\n                if (entry->lsn < temp_revokes[j].revoke_lsn) {\n                    revoked = true;\n                }\n                break;\n            }\n        }\n        if (!revoked) {\n            callback(entry->block_id, entry->data);\n            replayed++;\n        }\n    }\n    return replayed;\n}\n\nvoid rm_clear_revokes(RevokeManager *rm) {\n    rm->revoke_count = 0;\n}"
+  },
+  "score": 0.8833333333333333,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8833333333333333,
+    "correctness_score": 0.8333333333333334,
+    "performance_score": 1.0,
+    "passed": 10,
+    "total": 12,
+    "compiled": true,
+    "student_time": 2.1e-05,
+    "reference_time": 5.3e-05,
+    "time_ratio": 0.3962264150943396,
+    "output": "Test 1: Initialize revoke manager... PASS\nTest 2: Log writes... PASS\nTest 3: Add revoke... PASS\nTest 4: Revoked writes skipped in replay... PASS\nTest 5: Non-revoked writes replayed... PASS\nTest 6: Clear revokes allows replay... FAIL\nTest 7: Multiple revokes on same block... PASS\nTest 8: Check revoke status... PASS\nTest 9: Stress test - 100 writes with selective revokes... PASS\nTest 10: LSN ordering - write after revoke still applies... PASS\nTest 11: Multiple blocks with interleaved revokes... PASS\nTest 12: Clear and re-revoke cycle... FAIL\n\nScore: 10/12\nPERF_TIME: 0.000021\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

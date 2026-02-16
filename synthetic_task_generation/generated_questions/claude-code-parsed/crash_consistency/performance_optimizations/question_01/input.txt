@@ -1,0 +1,130 @@
+## Task: JBD2 Group Commit Optimization
+
+## Background
+The Linux kernel's jbd2 subsystem implements group commit to batch multiple concurrent transactions into a single journal sync operation. Without group commit, each transaction would require its own expensive blkdev_issue_flush(), limiting throughput to the disk's sync rate. The jbd2 commit thread (jbd2_journal_commit_transaction in fs/jbd2/commit.c) waits for the j_commit_interval timer or until the running transaction reaches j_max_transaction_buffers. This batching amortizes sync overhead across multiple handles, trading slightly higher latency for dramatically improved throughput.
+
+**Language:** C (Linux Kernel Style)
+**Difficulty:** Hard
+**Topics:** jbd2 Journaling, Group Commit, Transaction Batching
+
+Implement group commit optimization to reduce sync overhead by batching multiple transactions.
+
+## Linux Source Files to Reference
+- fs/jbd2/commit.c - jbd2_journal_commit_transaction(), group commit logic
+- fs/jbd2/journal.c - j_commit_interval timer, kjournald2 thread
+- fs/jbd2/transaction.c - Transaction batching
+
+## Baseline Metrics
+- Individual sync per transaction: 500 syncs/second for 500 txn/s workload
+- Commit latency: ~2ms per transaction (sync time)
+
+## Target Metrics
+- Syncs reduced by 5x: < 100 syncs/second
+- Average group size: >= 5 transactions
+- Average commit latency: <= 10ms (acceptable trade-off)
+
+## Your Task
+
+Implement the following functions following jbd2 group commit patterns:
+- `gc_journal_add_write`: Write data
+- `gc_journal_begin`: Begin a new operation or transaction
+- `gc_journal_commit`: Commit a transaction
+- `gc_journal_destroy`: Clean up and free resources
+- `gc_journal_init`: Initialize the data structure
+
+
+**Output:** Provide complete C code implementing all required functions. Do not include explanations, only output the C function implementations.
+
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_GROUP_SIZE 32
+#define MAX_WRITES_PER_TXN 16
+#define BLOCK_SIZE 4096
+
+typedef struct {
+    int block_id;
+    uint8_t data[BLOCK_SIZE];
+    size_t data_len;
+} WriteOp;
+
+typedef struct {
+    int txn_id;
+    WriteOp writes[MAX_WRITES_PER_TXN];
+    int write_count;
+    bool committed;
+    double commit_latency_ms;
+} Transaction;
+
+typedef struct {
+    int max_group_size;
+    double max_wait_ms;
+    Transaction* pending_txns[MAX_GROUP_SIZE];
+    int pending_count;
+    int next_txn_id;
+    int total_syncs;
+    int total_txns;
+    double total_latency_ms;
+    pthread_mutex_t lock;
+    pthread_cond_t group_ready;
+} GroupCommitJournal;
+
+/* Function prototypes */
+
+/**
+ * Adds a write operation to a pending transaction.
+ * @param j Pointer to the group commit journal (must not be NULL)
+ * @param txn_id Transaction ID to add the write to
+ * @param block_id Block ID to write
+ * @param data Pointer to data to write (must not be NULL)
+ * @param len Length of data in bytes (max BLOCK_SIZE)
+ * @return true if write was added successfully, false on failure (invalid txn_id or max writes reached)
+ */
+bool gc_journal_add_write(GroupCommitJournal *j, int txn_id, int block_id, const uint8_t *data, size_t len);
+
+/**
+ * Begins a new transaction in the group commit journal.
+ * @param j Pointer to the group commit journal (must not be NULL)
+ * @return Transaction ID for the new transaction, or -1 on failure
+ */
+int gc_journal_begin(GroupCommitJournal *j);
+
+/**
+ * Commits a transaction, potentially waiting for group commit batching.
+ * @param j Pointer to the group commit journal (must not be NULL)
+ * @param txn_id Transaction ID to commit
+ * @return Commit latency in milliseconds, or negative value on failure
+ */
+double gc_journal_commit(GroupCommitJournal *j, int txn_id);
+
+/**
+ * Destroys the group commit journal and frees resources.
+ * @param j Pointer to the group commit journal (must not be NULL)
+ */
+void gc_journal_destroy(GroupCommitJournal *j);
+
+/**
+ * Initializes the group commit journal with specified parameters.
+ * @param j Pointer to the group commit journal to initialize (must not be NULL)
+ * @param max_group_size Maximum number of transactions to batch per commit
+ * @param max_wait_ms Maximum time to wait for batching in milliseconds
+ */
+void gc_journal_init(GroupCommitJournal *j, int max_group_size, double max_wait_ms);
+```

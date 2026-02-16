@@ -1,0 +1,225 @@
+# Symbolic Links Support in File Handle System
+
+## Background
+Symbolic links (symlinks) are special file system entries that point to another file or directory by pathname. In distributed file systems, supporting symlinks requires careful handling of path resolution, loop detection, and the decision of whether to resolve symlinks on the client or server side. NFS supports symlinks with a READLINK operation to retrieve the target path.
+
+## Required Implementation
+
+Implement the following functions for a symbolic link manager:
+
+```c
+/**
+ * Initialize the symlink manager with maximum depth for symlink resolution.
+ * @param mgr Pointer to the symlink manager structure to initialize; must not be NULL
+ * @param max_symlink_depth Maximum number of symlinks to follow during resolution (prevents loops)
+ */
+void symlink_manager_init(symlink_manager_t *mgr, int max_symlink_depth);
+
+/**
+ * Create a symbolic link in a parent directory pointing to a target path.
+ * @param mgr Pointer to the initialized symlink manager
+ * @param parent_inode Inode number of the parent directory
+ * @param name Name for the new symlink; must be a null-terminated string
+ * @param target_path Target path that the symlink points to
+ * @param fh_out Output parameter that receives the file handle of the new symlink; must not be NULL
+ * @return 0 on success with fh_out populated, -1 on failure
+ */
+int create_symlink(symlink_manager_t *mgr, int parent_inode, const char *name,
+                   const char *target_path, file_handle_t *fh_out);
+
+/**
+ * Read the target path of a symbolic link.
+ * @param mgr Pointer to the initialized symlink manager
+ * @param handle Pointer to the file handle of the symlink
+ * @param target_path_out Output buffer to receive the target path; must be at least MAX_PATH_LEN bytes
+ * @return 0 on success with target_path_out filled, -1 if handle is not a symlink
+ */
+int read_symlink(symlink_manager_t *mgr, file_handle_t *handle, char *target_path_out);
+
+/**
+ * Check if a file handle refers to a symbolic link.
+ * @param mgr Pointer to the initialized symlink manager
+ * @param handle Pointer to the file handle to check
+ * @return 1 if the handle refers to a symlink, 0 otherwise
+ */
+int is_symlink(symlink_manager_t *mgr, file_handle_t *handle);
+
+/**
+ * Resolve a symlink to its final target handle by following the chain.
+ * @param mgr Pointer to the initialized symlink manager
+ * @param handle Pointer to the file handle of the symlink to resolve
+ * @param target_handle_out Output parameter that receives the final target handle; must not be NULL
+ * @param paths_followed Output array to receive paths traversed; each entry is MAX_PATH_LEN bytes
+ * @param paths_count_out Output parameter that receives the count of paths followed; must not be NULL
+ * @return 0 on success, -1 if resolution fails (broken link or loop detected)
+ */
+int resolve_symlink(symlink_manager_t *mgr, file_handle_t *handle,
+                    file_handle_t *target_handle_out,
+                    char paths_followed[][MAX_PATH_LEN], int *paths_count_out);
+
+/**
+ * Resolve a full path to a file handle, following symlinks in the path.
+ * @param mgr Pointer to the initialized symlink manager
+ * @param path Full path to resolve (e.g., "/home/user/link")
+ * @param follow_final_symlink If 0, don't resolve the final component if it's a symlink
+ * @param handle_out Output parameter that receives the resolved file handle; must not be NULL
+ * @param is_symlink_out Output parameter set to 1 if final component is a symlink, 0 otherwise
+ * @return 0 on success, -1 if resolution fails
+ */
+int resolve_path(symlink_manager_t *mgr, const char *path, int follow_final_symlink,
+                 file_handle_t *handle_out, int *is_symlink_out);
+
+/**
+ * Create a directory in the filesystem.
+ * @param mgr Pointer to the initialized symlink manager
+ * @param parent_inode Inode number of the parent directory
+ * @param name Name for the new directory
+ * @param fh_out Output parameter that receives the file handle; must not be NULL
+ * @return 0 on success with fh_out populated, -1 on failure
+ */
+int create_directory(symlink_manager_t *mgr, int parent_inode, const char *name,
+                     file_handle_t *fh_out);
+
+/**
+ * Create a regular file in the filesystem.
+ * @param mgr Pointer to the initialized symlink manager
+ * @param parent_inode Inode number of the parent directory
+ * @param name Name for the new file
+ * @param fh_out Output parameter that receives the file handle; must not be NULL
+ * @return 0 on success with fh_out populated, -1 on failure
+ */
+int create_file(symlink_manager_t *mgr, int parent_inode, const char *name,
+                file_handle_t *fh_out);
+
+/**
+ * Look up a name in a directory.
+ * @param mgr Pointer to the initialized symlink manager
+ * @param parent_inode Inode number of the directory to search
+ * @param name Name of the entry to find
+ * @param fh_out Output parameter that receives the file handle if found; must not be NULL
+ * @return 0 on success with fh_out populated, -1 if not found
+ */
+int lookup(symlink_manager_t *mgr, int parent_inode, const char *name,
+           file_handle_t *fh_out);
+
+/**
+ * Delete a symbolic link.
+ * @param mgr Pointer to the initialized symlink manager
+ * @param handle Pointer to the file handle of the symlink to delete
+ * @return 0 on success, -1 on failure
+ */
+int delete_symlink(symlink_manager_t *mgr, file_handle_t *handle);
+
+/**
+ * Get the chain of paths followed when resolving a symlink.
+ * @param mgr Pointer to the initialized symlink manager
+ * @param handle Pointer to the file handle of the symlink
+ * @param paths Output array to receive the paths in the chain; each entry is MAX_PATH_LEN bytes
+ * @return Count of paths in the chain, or -1 on error
+ */
+int get_symlink_chain(symlink_manager_t *mgr, file_handle_t *handle,
+                      char paths[][MAX_PATH_LEN]);
+```
+
+## Requirements
+1. `symlink_manager_init`: Initialize with max depth, set up root directory (inode 0)
+2. `create_symlink`: Create new symlink entry, register in parent directory
+3. `read_symlink`: Return target path of symlink, -1 if not a symlink
+4. `is_symlink`: Return 1 if handle refers to symlink, 0 otherwise
+5. `resolve_symlink`: Follow symlinks to final target with loop detection
+6. `resolve_path`: Resolve path components, following symlinks in intermediate directories
+7. `create_directory`: Create directory entry with unique inode
+8. `create_file`: Create regular file entry with unique inode
+9. `lookup`: Find entry by name in parent directory
+10. `delete_symlink`: Remove symlink from parent and free entry
+
+## Scoring
+
+Total 10 points, Pass threshold 5/10 (50%)
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define MAX_ENTRIES 256
+#define MAX_NAME_LEN 64
+#define MAX_PATH_LEN 256
+#define MAX_CHILDREN 64
+#define DEFAULT_VOLUME_ID 1
+
+/* File types */
+typedef enum {
+    FILE_TYPE_REGULAR = 0,
+    FILE_TYPE_DIRECTORY = 1,
+    FILE_TYPE_SYMLINK = 2
+} file_type_t;
+
+/* File handle structure */
+typedef struct {
+    int volume_id;
+    int inode_num;
+    int generation;
+} file_handle_t;
+
+/* File entry - represents a file, directory, or symlink */
+typedef struct {
+    file_handle_t handle;
+    char name[MAX_NAME_LEN];
+    file_type_t file_type;
+    int parent_inode;
+    char target_path[MAX_PATH_LEN];  /* For symlinks only */
+    bool in_use;
+} file_entry_t;
+
+/* Directory entry for lookup: (parent_inode, name) -> inode */
+typedef struct {
+    int parent_inode;
+    char name[MAX_NAME_LEN];
+    int inode;
+    bool in_use;
+} dir_entry_t;
+
+/* Symlink manager */
+typedef struct {
+    int max_symlink_depth;
+    int next_inode;
+    file_entry_t entries[MAX_ENTRIES];
+    dir_entry_t dir_entries[MAX_ENTRIES];
+} symlink_manager_t;
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, consistency maintained
+2. **Performance (30%)**: Latency, throughput
+3. **Fault Tolerance (30%)**: Handles failures gracefully
+
+Different distributed system approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

@@ -1,0 +1,39 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-15T11:27:44.872958",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "data_integrity/performance_optimizations/question_01",
+  "input_tokens": 747,
+  "output_tokens": 2780,
+  "total_tokens": 3527,
+  "prompt_length": 2792,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n\n/* Assuming these are declared in the test harness */\nstruct crypto_shash;\nstruct shash_desc;\n\n/* Hardware CRC detection function */\nstatic bool has_hardware_crc32c(void) {\n    /* Check CPU features via CPUID */\n    uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;\n    \n    /* Get standard feature bits */\n    asm volatile (\"cpuid\"\n                  : \"=a\" (eax), \"=b\" (ebx), \"=c\" (ecx), \"=d\" (edx)\n                  : \"a\" (1));\n    \n    /* Check SSE4.2 bit (bit 20) in ECX for CRC32 instruction */\n    return (ecx & (1 << 20)) != 0;\n}\n\n/* Algorithm selection function for dm-integrity */\nstatic struct crypto_shash *select_crc32c_algorithm(void) {\n    struct crypto_shash *tfm = NULL;\n    \n    /* Try hardware-accelerated CRC32C first if supported */\n    if (has_hardware_crc32c()) {\n        tfm = crypto_alloc_shash(\"crc32c-intel\", 0, 0);\n        if (tfm && !IS_ERR(tfm)) {\n            return tfm;\n        }\n        /* If hardware alloc fails, fall through to software */\n        if (tfm && !IS_ERR(tfm)) {\n            crypto_free_shash(tfm);\n        }\n        tfm = NULL;\n    }\n    \n    /* Fall back to generic software implementation */\n    tfm = crypto_alloc_shash(\"crc32c\", 0, 0);\n    return tfm;\n}\n\n/* Optimized CRC calculation for aligned data */\nstatic int calculate_crc32c(struct crypto_shash *tfm,\n                           const void *data, size_t length,\n                           uint8_t *result) {\n    struct shash_desc *desc;\n    int err;\n    \n    if (!tfm || !data || !result) {\n        return -EINVAL;\n    }\n    \n    desc = crypto_shash_desc(tfm);\n    if (!desc) {\n        return -ENOMEM;\n    }\n    \n    err = crypto_shash_init(desc);\n    if (err) {\n        return err;\n    }\n    \n    /* Handle unaligned data by processing in chunks */\n    const uint8_t *ptr = (const uint8_t *)data;\n    size_t remaining = length;\n    \n    /* Process aligned blocks first */\n    if (((uintptr_t)ptr & 0x7) != 0 && remaining >= 8) {\n        /* Process first bytes to reach alignment */\n        size_t align_bytes = 8 - ((uintptr_t)ptr & 0x7);\n        err = crypto_shash_update(desc, ptr, align_bytes);\n        if (err) {\n            return err;\n        }\n        ptr += align_bytes;\n        remaining -= align_bytes;\n    }\n    \n    /* Process aligned blocks if hardware acceleration available */\n    if (has_hardware_crc32c() && remaining >= 64) {\n        /* Hardware-accelerated path prefers larger chunks */\n        size_t chunks = remaining / 64;\n        for (size_t i = 0; i < chunks; i++) {\n            err = crypto_shash_update(desc, ptr + i * 64, 64);\n            if (err) {\n                return err;\n            }\n        }\n        remaining -= chunks * 64;\n        ptr += chunks * 64;\n    }\n    \n    /* Process remaining data */\n    if (remaining > 0) {\n        err = crypto_shash_update(desc, ptr, remaining);\n        if (err) {\n            return err;\n        }\n    }\n    \n    err = crypto_shash_final(desc, result);\n    return err;\n}\n\n/* Performance calculation function */\ndouble calculate_cpu_overhead(double throughput_gbps, double crc_speed_gbps) {\n    if (crc_speed_gbps <= 0) {\n        return 100.0; /* Invalid speed, assume 100% overhead */\n    }\n    return (throughput_gbps / crc_speed_gbps) * 100.0;\n}\n\n/* Main initialization for dm-integrity */\nstatic int dm_integrity_init_crc(struct dm_integrity_c *ic) {\n    struct crypto_shash *tfm;\n    \n    /* Select best available CRC algorithm */\n    tfm = select_crc32c_algorithm();\n    if (!tfm || IS_ERR(tfm)) {\n        return PTR_ERR(tfm);\n    }\n    \n    /* Store the transform in integrity context */\n    ic->crc_tfm = tfm;\n    \n    /* Log which algorithm is being used */\n    if (has_hardware_crc32c()) {\n        printk(KERN_INFO \"dm-integrity: Using hardware-accelerated CRC32C\\n\");\n    } else {\n        printk(KERN_INFO \"dm-integrity: Using software CRC32C\\n\");\n    }\n    \n    /* Calculate expected performance */\n    double throughput = 0.5; /* 500 MB/s = 0.5 GB/s */\n    double hw_speed = 30.0;  /* Hardware CRC speed */\n    double sw_speed = 5.0;   /* Software CRC speed */\n    \n    if (has_hardware_crc32c()) {\n        ic->expected_cpu_overhead = calculate_cpu_overhead(throughput, hw_speed);\n    } else {\n        ic->expected_cpu_overhead = calculate_cpu_overhead(throughput, sw_speed);\n    }\n    \n    return 0;\n}\n\n/* Cleanup function */\nstatic void dm_integrity_cleanup_crc(struct dm_integrity_c *ic) {\n    if (ic && ic->crc_tfm) {\n        crypto_free_shash(ic->crc_tfm);\n        ic->crc_tfm = NULL;\n    }\n}\n\n/* Runtime algorithm verification */\nstatic bool verify_crc_algorithm(void) {\n    /* Check that the selected algorithm matches expectations */\n    struct crypto_shash *tfm = select_crc32c_algorithm();\n    if (!tfm || IS_ERR(tfm)) {\n        return false;\n    }\n    \n    /* Test vector for CRC32C */\n    const char test_data[] = \"123456789\";\n    uint8_t result[4];\n    uint32_t expected = 0xe3069283; /* CRC32C of \"123456789\" */\n    \n    struct shash_desc *desc = crypto_shash_desc(tfm);\n    if (!desc) {\n        crypto_free_shash(tfm);\n        return false;\n    }\n    \n    int err = crypto_shash_init(desc);\n    if (err) {\n        crypto_free_shash(tfm);\n        return false;\n    }\n    \n    err = crypto_shash_update(desc, test_data, sizeof(test_data) - 1);\n    if (err) {\n        crypto_free_shash(tfm);\n        return false;\n    }\n    \n    err = crypto_shash_final(desc, result);\n    crypto_free_shash(tfm);\n    \n    if (err) {\n        return false;\n    }\n    \n    /* Compare results */\n    uint32_t actual = *(uint32_t *)result;\n    return actual == expected;\n}"
+  },
+  "score": 0.65,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.65,
+    "integration_covered": true,
+    "calculation_covered": false,
+    "compatibility_covered": false,
+    "integration_keywords_found": [
+      "cpuid",
+      "sse4.2",
+      "crc32",
+      "software",
+      "hardware",
+      "detect",
+      "runtime"
+    ],
+    "calculation_keywords_found": [
+      "500 mb/s"
+    ],
+    "compatibility_keywords_found": [
+      "crc32c"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

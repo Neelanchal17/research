@@ -1,0 +1,43 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T22:03:31.283391",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "data_integrity/performance_optimizations/question_07",
+  "input_tokens": 1029,
+  "output_tokens": 1801,
+  "total_tokens": 2830,
+  "prompt_length": 3789,
+  "llm_response": {
+    "code": "/*\n * Selective scrubbing helpers for Btrfs\n *\n * This file implements the core decision\u2011making functions required for\n * temperature\u2011aware scrubbing.  The surrounding infrastructure (RB\u2011tree\n * management, scrub worker thread, etc.) is provided by the existing kernel\n * source; we only supply the pure\u2011logic parts that can be compiled in a\n * userspace\u2011style test harness.\n *\n * The test harness supplies the definitions for:\n *   - enum block_temperature { TEMP_HOT, TEMP_WARM, TEMP_COLD, TEMP_ERROR };\n *   - struct scrub_zone { ... } containing at least the members\n *       u64 start;\n *       u64 end;\n *       enum block_temperature temp;\n *       unsigned long last_access_jiffies;   // stored as seconds since epoch\n *       unsigned long last_scrub_jiffies;    // stored as seconds since epoch\n *       unsigned int error_count;\n *   - any required typedefs (u64, etc.)\n *\n * We purposefully avoid kernel headers \u2013 only standard C library headers are\n * used.  All time calculations are performed with `time_t` (seconds) which\n * matches the semantics of the jiffies fields supplied by the harness.\n */\n\n#include <stdbool.h>\n#include <time.h>\n#include <stddef.h>\n\n/* Forward declarations \u2013 the actual definitions are provided by the test\n * harness / kernel source.  They are declared here only so that the compiler\n * knows the types exist.  No redefinition of the struct layout occurs.\n */\nstruct scrub_zone;\nenum block_temperature;\n\n/* Helper macros for readability \u2013 expressed in seconds.\n * The original kernel code uses HZ ticks; for the userspace test we treat the\n * stored timestamps as seconds.\n */\n#define SEC_PER_MIN   60UL\n#define SEC_PER_HOUR (60UL * SEC_PER_MIN)\n#define SEC_PER_DAY  (24UL * SEC_PER_HOUR)\n\n/* Temperature categories based on age of last access.\n *\n *  * HOT   \u2013 accessed within the last 24\u202fhours\n *  * WARM  \u2013 accessed within the last 7\u202fdays\n *  * COLD  \u2013 not accessed for 30\u202fdays or more\n *  * ERROR \u2013 any recent error recorded (error_count > 0)\n */\nstatic enum block_temperature\ncategorize_zone(struct scrub_zone *zone)\n{\n    unsigned long now_sec = (unsigned long)time(NULL);\n    unsigned long age_sec;\n\n    /* Defensive check \u2013 if the timestamp is in the future treat it as 0 age.\n     * This can happen on clock adjustments.\n     */\n    if (now_sec >= zone->last_access_jiffies)\n        age_sec = now_sec - zone->last_access_jiffies;\n    else\n        age_sec = 0;\n\n    /* Zones with recorded errors always get highest priority. */\n    if (zone->error_count > 0)\n        return TEMP_ERROR;\n\n    if (age_sec < 1 * SEC_PER_DAY)\n        return TEMP_HOT;\n    else if (age_sec < 7 * SEC_PER_DAY)\n        return TEMP_WARM;\n    else\n        return TEMP_COLD;\n}\n\n/* Determine whether a zone should be scrubbed now based on its temperature\n * and the time elapsed since the previous scrub.\n */\nstatic bool\nshould_scrub_now(struct scrub_zone *zone, enum block_temperature temp)\n{\n    unsigned long now_sec = (unsigned long)time(NULL);\n    unsigned long since_sec;\n\n    if (now_sec >= zone->last_scrub_jiffies)\n        since_sec = now_sec - zone->last_scrub_jiffies;\n    else\n        since_sec = 0;      /* Clock moved backwards \u2013 force a scrub later */\n\n    switch (temp) {\n    case TEMP_ERROR:\n        /* Daily scrubbing for error\u2011prone zones */\n        return since_sec >= 1 * SEC_PER_DAY;\n    case TEMP_COLD:\n        /* Weekly scrubbing for cold data */\n        return since_sec >= 7 * SEC_PER_DAY;\n    case TEMP_WARM:\n        /* Monthly scrubbing for warm data (approx 30\u202fdays) */\n        return since_sec >= 30 * SEC_PER_DAY;\n    case TEMP_HOT:\n    default:\n        /* Hot data is verified on read; skip regular scrub */\n        return false;\n    }\n}\n\n/* The public API expected by the surrounding scrub code.  The test harness\n * will call this function for each zone it examines.  It combines categorising\n * the zone and checking the schedule, updating the zone's temperature field\n * for diagnostic purposes.\n */\nbool\nselective_scrub_decision(struct scrub_zone *zone)\n{\n    enum block_temperature cur_temp;\n\n    cur_temp = categorize_zone(zone);\n    zone->temp = cur_temp;   /* store for stats / debugging */\n\n    return should_scrub_now(zone, cur_temp);\n}\n"
+  },
+  "score": 0.85,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.85,
+    "categorization_covered": true,
+    "scheduling_covered": true,
+    "savings_covered": false,
+    "categorization_keywords_found": [
+      "hot",
+      "warm",
+      "cold",
+      "temperature",
+      "access",
+      "recent",
+      "priority"
+    ],
+    "scheduling_keywords_found": [
+      "schedule",
+      "daily",
+      "weekly",
+      "monthly",
+      "skip"
+    ],
+    "savings_keywords_found": [
+      "hour"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

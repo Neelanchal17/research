@@ -1,0 +1,23 @@
+# LFS Simulator: Inode Allocation Policies
+
+## Background
+
+When creating new files in a file system, the system must choose which inode number to assign. Different allocation policies can affect disk layout and potentially performance. The lfs.py simulator supports two policies: sequential (allocating the lowest available inode number) and random (choosing randomly from available inode numbers). These policies affect where inode map entries are located and how the disk fills up over time.
+
+## Question
+
+LFS makes many different policy decisions. We do not explore many of them here - perhaps something left for the future - but here is a simple one we do explore: the choice of inode number. First, run ./lfs.py -p c100 -n 10 -o -a s to show the usual behavior with the "sequential" allocation policy, which tries to use free inode numbers nearest to zero. Then, change to a "random" policy by running ./lfs.py -p c100 -n 10 -o -a r (the -p c100 flag ensures 100 percent of the random operations are file creations). What on-disk differences does a random policy versus a sequential policy result in? What does this say about the importance of choosing inode numbers in a real LFS?
+
+## Expected Answer
+
+**Sequential allocation (-a s): ./lfs.py -p c100 -n 10 -o -a s** With sequential allocation:
+- Inode numbers are assigned as 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+- All inodes fall within the first imap chunk (inodes 0-15 in chunk 0)
+- Only ONE imap chunk needs updating repeatedly
+- Checkpoint region only points to one imap chunk **Random allocation (-a r): ./lfs.py -p c100 -n 10 -o -a r** With random allocation:
+- Inode numbers are scattered (e.g., 47, 203, 12, 156, 89, ...)
+- Inodes spread across MULTIPLE imap chunks
+- Multiple imap chunks need to be written
+- Checkpoint region points to multiple imap chunk locations **On-disk differences:** 1. **Imap chunks**: Sequential uses fewer imap chunks (all inodes cluster in first chunk). Random spreads across many chunks, requiring more imap writes. 2. **Checkpoint region**: Sequential has fewer non-null entries in checkpoint region. Random has more entries pointing to scattered imap chunks. 3. **Disk space**: Random allocation uses more disk space for imap metadata. 4. **Locality**: Sequential keeps related metadata together. Random scatters it.
+
+**Implications for real LFS:** 1. **Read performance**: Sequential allocation keeps imap entries clustered, potentially improving cache efficiency when accessing multiple files. Random spreads imap data across disk. 2. **Write efficiency**: Sequential writes to the same imap chunk repeatedly (though in LFS this still creates new versions). Random requires updating different imap chunks. 3. **Recovery**: With sequential allocation, fewer imap chunks need to be scanned during crash recovery. 4. **Real-world consideration**: In practice, the choice matters less in LFS because the imap is typically cached in memory, but sequential allocation still provides better locality for cold starts and reduces imap fragmentation.

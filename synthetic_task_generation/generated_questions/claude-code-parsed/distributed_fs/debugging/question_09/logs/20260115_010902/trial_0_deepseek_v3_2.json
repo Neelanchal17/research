@@ -1,0 +1,25 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T03:22:29.248366",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "distributed_fs/debugging/question_09",
+  "input_tokens": 932,
+  "output_tokens": 5699,
+  "total_tokens": 6631,
+  "prompt_length": 3423,
+  "llm_response": {
+    "answer": "B",
+    "code": "#include <stdint.h>\n#include <stdlib.h>\n#include <stdbool.h>\n#include <pthread.h>\n#include <string.h>\n\ntypedef struct {\n    uint64_t handle_id;\n    uint32_t generation;\n    char *path;\n    bool valid;\n    int refcount;  // Reference counter for active operations\n} file_handle_t;\n\ntypedef struct {\n    file_handle_t *handle;\n    int operation;\n    bool completed;\n} pending_op_t;\n\ntypedef struct {\n    file_handle_t **handles;\n    int num_handles;\n    pending_op_t *pending_ops;\n    int num_pending;\n    pthread_mutex_t lock;\n} handle_manager_t;\n\nvoid ref_handle(file_handle_t *h) {\n    if (h) {\n        __sync_fetch_and_add(&h->refcount, 1);\n    }\n}\n\nvoid unref_handle(file_handle_t *h) {\n    if (h && __sync_sub_and_fetch(&h->refcount, 1) == 0) {\n        free(h->path);\n        free(h);\n    }\n}\n\nvoid invalidate_handle(handle_manager_t *mgr, uint64_t handle_id) {\n    pthread_mutex_lock(&mgr->lock);\n\n    for (int i = 0; i < mgr->num_handles; i++) {\n        if (mgr->handles[i]->handle_id == handle_id) {\n            file_handle_t *h = mgr->handles[i];\n            h->valid = false;\n            \n            // Remove from array first while holding lock\n            mgr->handles[i] = mgr->handles[mgr->num_handles - 1];\n            mgr->num_handles--;\n            \n            pthread_mutex_unlock(&mgr->lock);\n            \n            // Release our reference (handle was referenced when added to array)\n            unref_handle(h);\n            return;\n        }\n    }\n    \n    pthread_mutex_unlock(&mgr->lock);\n}\n\nint do_file_operation(handle_manager_t *mgr, pending_op_t *op) {\n    pthread_mutex_lock(&mgr->lock);\n    \n    // Get handle with reference count increment\n    file_handle_t *h = op->handle;\n    if (!h) {\n        pthread_mutex_unlock(&mgr->lock);\n        return -1;\n    }\n    \n    // Take reference while holding lock to prevent race with invalidation\n    ref_handle(h);\n    \n    pthread_mutex_unlock(&mgr->lock);\n    \n    // Check if handle is still valid (but it won't be freed due to our ref)\n    int result = -1;\n    if (h->valid) {\n        // Perform operation using handle\n        // ... uses h->path and other fields ...\n        // For example: access file at h->path\n        result = 0;\n    }\n    \n    // Release our reference\n    unref_handle(h);\n    \n    return result;\n}\n\n// Helper function to create a new handle (assumes caller will add to manager)\nfile_handle_t *create_handle(uint64_t handle_id, const char *path) {\n    file_handle_t *h = malloc(sizeof(file_handle_t));\n    if (!h) return NULL;\n    \n    h->handle_id = handle_id;\n    h->generation = 0;\n    h->path = strdup(path);\n    h->valid = true;\n    h->refcount = 1;  // Start with 1 reference (for the manager array)\n    \n    return h;\n}\n\n// Function to add handle to manager\nint add_handle_to_manager(handle_manager_t *mgr, file_handle_t *h) {\n    pthread_mutex_lock(&mgr->lock);\n    \n    // Resize handles array if needed (simplified)\n    mgr->handles = realloc(mgr->handles, (mgr->num_handles + 1) * sizeof(file_handle_t*));\n    mgr->handles[mgr->num_handles] = h;\n    mgr->num_handles++;\n    \n    pthread_mutex_unlock(&mgr->lock);\n    return 0;\n}"
+  },
+  "score": 0.3,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.3,
+    "error": "/usr/bin/ld: /tmp/cc5XkVUN.o: in function `main':\nsolution.c:(.text+0x396): undefined reference to `wal_log_write'\n/usr/bin/ld: solution.c:(.text+0x401): undefined reference to `wal_log_write'\n/usr/bin/ld: solution.c:(.text+0x446): undefined reference to `wal_replay'\n/usr/bin/ld: solution.c:(.text+0x4a1): undefined reference to `wal_truncate'\ncollect2: error: ld returned 1 exit status\n",
+    "mcq_correct": true,
+    "code_compiled": false
+  },
+  "error": null,
+  "error_traceback": null
+}

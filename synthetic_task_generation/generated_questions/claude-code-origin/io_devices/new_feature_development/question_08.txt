@@ -1,0 +1,221 @@
+# New Feature Development Question 8: Add Multi-Path I/O Support
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** I/O Devices, Multipath, High Availability
+**Language:** C
+
+**Task:**
+Implement multi-path I/O for redundancy and load balancing. The system should
+support multiple paths to a device, different selection policies (round-robin,
+failover), path failure detection, and recovery.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+
+#define MAX_PATHS 16
+#define MAX_ID_LEN 32
+
+/* Path selection policies */
+#define POLICY_ROUND_ROBIN 0
+#define POLICY_LEAST_QUEUE 1
+#define POLICY_FAILOVER    2
+
+struct path_info {
+    char path_id[MAX_ID_LEN];
+    int priority;           /* Lower = higher priority for failover */
+    bool healthy;
+    int queue_depth;
+    uint64_t bytes_transferred;
+    int io_count;
+    bool active;
+};
+
+struct multipath_io {
+    struct path_info paths[MAX_PATHS];
+    int path_count;
+    int policy;
+    int rr_index;           /* Round-robin current index */
+};
+
+/* Initialize multi-path I/O with given policy */
+void mpio_init(struct multipath_io *mp, int policy);
+
+/* Add a path to the device.
+ * Returns true if successful.
+ */
+bool mpio_add_path(struct multipath_io *mp, const char *path_id);
+
+/* Remove a path.
+ * Returns true if path was found and removed.
+ */
+bool mpio_remove_path(struct multipath_io *mp, const char *path_id);
+
+/* Set path priority (lower = higher priority for failover) */
+void mpio_set_path_priority(struct multipath_io *mp, const char *path_id,
+                            int priority);
+
+/* Select path for next I/O based on policy.
+ * Returns path_id or NULL if no paths available.
+ */
+const char* mpio_select_path(struct multipath_io *mp);
+
+/* Mark path as failed */
+void mpio_mark_path_failed(struct multipath_io *mp, const char *path_id);
+
+/* Mark path as healthy again */
+void mpio_mark_path_healthy(struct multipath_io *mp, const char *path_id);
+
+/* Get list of active (healthy) path IDs.
+ * out_ids: output array
+ * max_ids: size of output array
+ * Returns number of active paths.
+ */
+int mpio_get_active_paths(struct multipath_io *mp, char out_ids[][MAX_ID_LEN],
+                          int max_ids);
+
+/* Get I/O statistics for path.
+ * out_bytes: total bytes transferred
+ * out_ios: total I/O count
+ */
+void mpio_get_path_stats(struct multipath_io *mp, const char *path_id,
+                         uint64_t *out_bytes, int *out_ios);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_PATHS 16
+#define MAX_ID_LEN 32
+
+#define POLICY_ROUND_ROBIN 0
+#define POLICY_LEAST_QUEUE 1
+#define POLICY_FAILOVER    2
+
+struct path_info {
+    char path_id[MAX_ID_LEN];
+    int priority;
+    bool healthy;
+    int queue_depth;
+    uint64_t bytes_transferred;
+    int io_count;
+    bool active;
+};
+
+struct multipath_io {
+    struct path_info paths[MAX_PATHS];
+    int path_count;
+    int policy;
+    int rr_index;
+};
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct multipath_io mp;
+
+    /* Test 1: Round-robin selection */
+    mpio_init(&mp, POLICY_ROUND_ROBIN);
+    mpio_add_path(&mp, "p1");
+    mpio_add_path(&mp, "p2");
+    int p1_count = 0, p2_count = 0;
+    for (int i = 0; i < 4; i++) {
+        const char *path = mpio_select_path(&mp);
+        if (path && strcmp(path, "p1") == 0) p1_count++;
+        else if (path && strcmp(path, "p2") == 0) p2_count++;
+    }
+    if (p1_count == 2 && p2_count == 2) {
+        printf("Test 1 (round-robin): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (round-robin): FAIL (p1=%d, p2=%d)\n", p1_count, p2_count);
+    }
+
+    /* Test 2: Failover - primary path first */
+    mpio_init(&mp, POLICY_FAILOVER);
+    mpio_add_path(&mp, "p1");
+    mpio_add_path(&mp, "p2");
+    mpio_set_path_priority(&mp, "p1", 1);
+    mpio_set_path_priority(&mp, "p2", 2);
+    const char *path = mpio_select_path(&mp);
+    if (path && strcmp(path, "p1") == 0) {
+        printf("Test 2 (failover primary): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (failover primary): FAIL (path=%s)\n", path ? path : "NULL");
+    }
+
+    /* Test 3: Failover - switch to secondary on failure */
+    mpio_mark_path_failed(&mp, "p1");
+    path = mpio_select_path(&mp);
+    if (path && strcmp(path, "p2") == 0) {
+        printf("Test 3 (failover switch): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (failover switch): FAIL (path=%s)\n", path ? path : "NULL");
+    }
+
+    /* Test 4: Recovery - path comes back */
+    mpio_mark_path_healthy(&mp, "p1");
+    char active[MAX_PATHS][MAX_ID_LEN];
+    int count = mpio_get_active_paths(&mp, active, MAX_PATHS);
+    bool found_p1 = false;
+    for (int i = 0; i < count; i++) {
+        if (strcmp(active[i], "p1") == 0) found_p1 = true;
+    }
+    if (found_p1) {
+        printf("Test 4 (recovery): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (recovery): FAIL\n");
+    }
+
+    /* Test 5: No paths returns NULL */
+    mpio_init(&mp, POLICY_ROUND_ROBIN);
+    path = mpio_select_path(&mp);
+    if (path == NULL) {
+        printf("Test 5 (no paths): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (no paths): FAIL (path=%s)\n", path);
+    }
+
+    /* Test 6: Remove path */
+    mpio_init(&mp, POLICY_ROUND_ROBIN);
+    mpio_add_path(&mp, "p1");
+    mpio_add_path(&mp, "p2");
+    mpio_remove_path(&mp, "p1");
+    count = mpio_get_active_paths(&mp, active, MAX_PATHS);
+    if (count == 1 && strcmp(active[0], "p2") == 0) {
+        printf("Test 6 (remove path): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (remove path): FAIL (count=%d)\n", count);
+    }
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 6/6 (100%)

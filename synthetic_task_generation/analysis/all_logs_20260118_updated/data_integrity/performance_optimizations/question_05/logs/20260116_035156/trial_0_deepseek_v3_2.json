@@ -1,0 +1,35 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-16T04:19:58.467406",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "data_integrity/performance_optimizations/question_05",
+  "input_tokens": 898,
+  "output_tokens": 2745,
+  "total_tokens": 3643,
+  "prompt_length": 3615,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdint.h>\n#include <stdbool.h>\n\n#define DM_INTEGRITY_CRC_BLOCK_SIZE 4096\n\ntypedef uint32_t u32;\ntypedef uint8_t u8;\n\nstruct incremental_crc_ctx {\n    u32 crc_table[256];\n    size_t block_size;\n};\n\nstatic u32 compute_crc32(const struct incremental_crc_ctx *ctx, const u8 *data, size_t len) {\n    u32 crc = 0xFFFFFFFF;\n    for (size_t i = 0; i < len; i++) {\n        crc = (crc >> 8) ^ ctx->crc_table[(crc ^ data[i]) & 0xFF];\n    }\n    return crc ^ 0xFFFFFFFF;\n}\n\nstatic u32 incremental_crc_update(struct incremental_crc_ctx *ctx,\n                                   u32 old_crc,\n                                   const u8 *old_data, size_t old_len,\n                                   const u8 *new_data, size_t new_len,\n                                   size_t offset) {\n    if (!ctx || !old_data || !new_data) {\n        return old_crc;\n    }\n    if (offset + old_len > ctx->block_size || offset + new_len > ctx->block_size) {\n        return old_crc;\n    }\n    \n    u8 *old_padded = (u8 *)calloc(1, ctx->block_size);\n    u8 *new_padded = (u8 *)calloc(1, ctx->block_size);\n    if (!old_padded || !new_padded) {\n        free(old_padded);\n        free(new_padded);\n        return old_crc;\n    }\n    \n    memcpy(old_padded + offset, old_data, old_len);\n    memcpy(new_padded + offset, new_data, new_len);\n    \n    u32 old_contrib = compute_crc32(ctx, old_padded, ctx->block_size);\n    u32 new_contrib = compute_crc32(ctx, new_padded, ctx->block_size);\n    \n    u32 result = old_crc ^ old_contrib ^ new_contrib;\n    \n    free(old_padded);\n    free(new_padded);\n    return result;\n}\n\nstruct dm_integrity_context {\n    struct incremental_crc_ctx crc_ctx;\n    u8 current_block[DM_INTEGRITY_CRC_BLOCK_SIZE];\n    u32 current_crc;\n};\n\nstatic void dm_integrity_update_block(struct dm_integrity_context *ctx,\n                                       const u8 *new_data,\n                                       size_t offset,\n                                       size_t len) {\n    if (!ctx || !new_data) return;\n    if (offset + len > DM_INTEGRITY_CRC_BLOCK_SIZE) return;\n    \n    u8 old_chunk[DM_INTEGRITY_CRC_BLOCK_SIZE];\n    memcpy(old_chunk, ctx->current_block + offset, len);\n    \n    ctx->current_crc = incremental_crc_update(&ctx->crc_ctx,\n                                               ctx->current_crc,\n                                               old_chunk, len,\n                                               new_data, len,\n                                               offset);\n    \n    memcpy(ctx->current_block + offset, new_data, len);\n}\n\nstatic void initialize_crc_table(struct incremental_crc_ctx *ctx) {\n    u32 polynomial = 0xEDB88320;\n    for (u32 i = 0; i < 256; i++) {\n        u32 c = i;\n        for (int j = 0; j < 8; j++) {\n            if (c & 1) {\n                c = polynomial ^ (c >> 1);\n            } else {\n                c >>= 1;\n            }\n        }\n        ctx->crc_table[i] = c;\n    }\n    ctx->block_size = DM_INTEGRITY_CRC_BLOCK_SIZE;\n}\n\nint main() {\n    struct dm_integrity_context ctx;\n    initialize_crc_table(&ctx.crc_ctx);\n    \n    memset(ctx.current_block, 0xAA, sizeof(ctx.current_block));\n    ctx.current_crc = compute_crc32(&ctx.crc_ctx, ctx.current_block, sizeof(ctx.current_block));\n    \n    u8 update_data[100];\n    memset(update_data, 0xBB, sizeof(update_data));\n    \n    dm_integrity_update_block(&ctx, update_data, 512, sizeof(update_data));\n    \n    u32 full_recalc = compute_crc32(&ctx.crc_ctx, ctx.current_block, sizeof(ctx.current_block));\n    \n    if (ctx.current_crc == full_recalc) {\n        printf(\"Incremental CRC update successful\\n\");\n    } else {\n        printf(\"CRC mismatch: incremental=0x%08X, full=0x%08X\\n\", ctx.current_crc, full_recalc);\n    }\n    \n    return 0;\n}"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "algorithm_covered": true,
+    "performance_covered": false,
+    "edge_cases_covered": true,
+    "algorithm_keywords_found": [
+      "incremental",
+      "crc",
+      "padded",
+      "offset",
+      "update"
+    ],
+    "performance_keywords_found": [],
+    "edge_case_keywords_found": [
+      "chunk"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

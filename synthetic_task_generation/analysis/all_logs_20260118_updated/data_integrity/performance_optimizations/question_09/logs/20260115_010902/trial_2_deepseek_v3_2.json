@@ -1,0 +1,35 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T11:30:49.100508",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "data_integrity/performance_optimizations/question_09",
+  "input_tokens": 1005,
+  "output_tokens": 2813,
+  "total_tokens": 3818,
+  "prompt_length": 4197,
+  "llm_response": {
+    "code": "/*\n * lazy_block_alloc - Allocate lazy verification wrapper\n * @page: page containing data\n * @checksum: stored checksum value\n *\n * Data is not verified until explicitly requested\n */\nstatic struct lazy_verified_block *lazy_block_alloc(struct page *page, u32 checksum)\n{\n    struct lazy_verified_block *block;\n\n    block = kmalloc(sizeof(*block), GFP_NOIO);\n    if (!block)\n        return NULL;\n\n    block->page = page;\n    block->stored_checksum = checksum;\n    block->verified = false;\n    block->valid = false;\n    spin_lock_init(&block->lock);\n\n    return block;\n}\n\n/*\n * lazy_block_verify - Verify checksum on demand\n * @block: lazy block to verify\n *\n * Thread-safe verification - only computed once\n */\nstatic bool lazy_block_verify(struct lazy_verified_block *block)\n{\n    unsigned long flags;\n    bool result;\n    void *data;\n    u32 computed;\n\n    spin_lock_irqsave(&block->lock, flags);\n    if (!block->verified) {\n        data = kmap_atomic(block->page);\n        computed = crc32(0, data, PAGE_SIZE);\n        kunmap_atomic(data);\n\n        block->valid = (computed == block->stored_checksum);\n        block->verified = true;\n    }\n    result = block->valid;\n    spin_unlock_irqrestore(&block->lock, flags);\n\n    return result;\n}\n\n/*\n * lazy_block_get_data - Get data with optional verification\n * @block: lazy block\n * @force_verify: if true, verify before returning\n *\n * Returns page or NULL if verification fails\n */\nstatic struct page *lazy_block_get_data(struct lazy_verified_block *block, bool force_verify)\n{\n    if (force_verify && !block->verified) {\n        if (!lazy_block_verify(block))\n            return NULL;\n    }\n    return block->page;\n}\n\n/*\n * lazy_read_endio - Completion handler for lazy reads\n * @bio: completed bio\n *\n * Called when read completes, stores data in lazy block without verification\n */\nstatic void lazy_read_endio(struct bio *bio)\n{\n    struct lazy_read_ctx *ctx = bio->bi_private;\n    struct dm_integrity_c *ic = ctx->ic;\n    struct lazy_verified_block *block = ctx->block;\n\n    /* Restore original end_io */\n    bio->bi_end_io = ctx->original_bi_end_io;\n    bio->bi_private = ctx->original_bi_private;\n\n    /* Store data in lazy block */\n    block->page = bio_page(bio);\n    block->stored_checksum = ic->get_checksum(ic, bio->bi_iter.bi_sector);\n\n    /* Free context */\n    kfree(ctx);\n\n    /* Complete original bio */\n    bio->bi_end_io(bio);\n}\n\n/*\n * dm_integrity_lazy_read - Submit read with lazy verification\n * @ic: integrity context\n * @bio: read bio to submit\n *\n * Returns 0 on success, error code on failure\n */\nstatic int dm_integrity_lazy_read(struct dm_integrity_c *ic, struct bio *bio)\n{\n    struct lazy_read_ctx *ctx;\n    struct lazy_verified_block *block;\n    struct page *page;\n\n    /* Allocate lazy block */\n    page = alloc_page(GFP_NOIO);\n    if (!page)\n        return -ENOMEM;\n\n    block = lazy_block_alloc(page, 0);\n    if (!block) {\n        __free_page(page);\n        return -ENOMEM;\n    }\n\n    /* Allocate context */\n    ctx = kmalloc(sizeof(*ctx), GFP_NOIO);\n    if (!ctx) {\n        kfree(block);\n        __free_page(page);\n        return -ENOMEM;\n    }\n\n    ctx->ic = ic;\n    ctx->bio = bio;\n    ctx->block = block;\n    ctx->original_bi_end_io = bio->bi_end_io;\n    ctx->original_bi_private = bio->bi_private;\n\n    /* Setup lazy completion */\n    bio->bi_end_io = lazy_read_endio;\n    bio->bi_private = ctx;\n    bio_set_flag(bio, BIO_LAZY_CHECKSUM);\n\n    /* Submit to underlying device */\n    return dm_submit_bio(ic->dev, bio);\n}\n\n/*\n * dm_integrity_lazy_verify - Force verification of lazy block\n * @ic: integrity context\n * @bio: bio containing sector to verify\n *\n * Returns 0 if valid, -EIO if corruption detected\n */\nstatic int dm_integrity_lazy_verify(struct dm_integrity_c *ic, struct bio *bio)\n{\n    sector_t sector = bio->bi_iter.bi_sector;\n    struct lazy_verified_block *block;\n\n    /* Lookup lazy block for this sector */\n    block = radix_tree_lookup(&ic->lazy_tree, sector);\n    if (!block)\n        return -EINVAL;\n\n    /* Perform verification */\n    if (!lazy_block_verify(block)) {\n        /* Corruption detected, handle error */\n        ic->failed_sectors++;\n        dm_audit_log_bio(DM_MSG_PREFIX, \"checksum\", bio, sector, 0);\n        return -EIO;\n    }\n\n    /* Move to verified cache */\n    radix_tree_delete(&ic->lazy_tree, sector);\n    radix_tree_insert(&ic->verified_tree, sector, block);\n    return 0;\n}\n\n/*\n * dm_integrity_lazy_cleanup - Cleanup lazy blocks\n * @ic: integrity context\n * @sector: sector to cleanup (or -1 for all)\n */\nstatic void dm_integrity_lazy_cleanup(struct dm_integrity_c *ic, sector_t sector)\n{\n    struct lazy_verified_block *block;\n    void **slot;\n\n    if (sector != (sector_t)-1) {\n        block = radix_tree_delete(&ic->lazy_tree, sector);\n        if (block) {\n            __free_page(block->page);\n            kfree(block);\n        }\n        return;\n    }\n\n    /* Clean all lazy blocks */\n    radix_tree_for_each_slot(slot, &ic->lazy_tree, &iter, 0) {\n        block = *slot;\n        radix_tree_iter_delete(&ic->lazy_tree, &iter, slot);\n        __free_page(block->page);\n        kfree(block);\n    }\n}"
+  },
+  "score": 0.55,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.55,
+    "lazy_pattern_covered": true,
+    "security_covered": false,
+    "performance_covered": false,
+    "lazy_keywords_found": [
+      "lazy",
+      "on demand",
+      "verify",
+      "_verified",
+      "get_data"
+    ],
+    "security_keywords_found": [
+      "before"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

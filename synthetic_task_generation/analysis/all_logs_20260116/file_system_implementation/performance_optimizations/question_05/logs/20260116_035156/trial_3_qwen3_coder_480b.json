@@ -1,0 +1,25 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-16T06:46:04.923504",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260116_035156",
+  "question_path": "file_system_implementation/performance_optimizations/question_05",
+  "input_tokens": 678,
+  "output_tokens": 917,
+  "total_tokens": 1595,
+  "prompt_length": 2704,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define TOTAL_BLOCKS 4096\n#define BLOCKS_PER_GROUP 256\n#define NUM_GROUPS (TOTAL_BLOCKS / BLOCKS_PER_GROUP)\n\n// Helper macros for bitmap operations\n#define BITMAP_SIZE (BLOCKS_PER_GROUP / 8)\n#define BIT_MASK(bit) (1 << ((bit) & 7))\n#define BIT_WORD(bit) ((bit) >> 3)\n\nvoid group_alloc_init(struct group_allocator *ga) {\n    if (!ga) return;\n    \n    ga->total_free = TOTAL_BLOCKS;\n    \n    for (int i = 0; i < NUM_GROUPS; i++) {\n        ga->groups[i].free_count = BLOCKS_PER_GROUP;\n        memset(ga->groups[i].bitmap, 0xFF, BITMAP_SIZE); // All blocks free initially\n    }\n}\n\nint group_alloc_block(struct group_allocator *ga, int preferred_group) {\n    if (!ga || preferred_group < 0 || preferred_group >= NUM_GROUPS) {\n        return -EINVAL;\n    }\n    \n    // First try to allocate from the preferred group\n    struct block_group *group = &ga->groups[preferred_group];\n    \n    if (group->free_count > 0) {\n        for (int i = 0; i < BITMAP_SIZE; i++) {\n            if (group->bitmap[i] != 0) { // There's at least one free block in this byte\n                int bit_pos = ffs(group->bitmap[i]) - 1; // ffs is 1-indexed\n                if (bit_pos >= 0) {\n                    group->bitmap[i] &= ~(1 << bit_pos); // Mark as allocated\n                    group->free_count--;\n                    ga->total_free--;\n                    return preferred_group * BLOCKS_PER_GROUP + i * 8 + bit_pos;\n                }\n            }\n        }\n    }\n    \n    // If preferred group is full, try other groups\n    for (int g = 0; g < NUM_GROUPS; g++) {\n        if (g == preferred_group) continue; // Already checked\n        \n        struct block_group *current_group = &ga->groups[g];\n        if (current_group->free_count > 0) {\n            for (int i = 0; i < BITMAP_SIZE; i++) {\n                if (current_group->bitmap[i] != 0) { // There's at least one free block in this byte\n                    int bit_pos = ffs(current_group->bitmap[i]) - 1; // ffs is 1-indexed\n                    if (bit_pos >= 0) {\n                        current_group->bitmap[i] &= ~(1 << bit_pos); // Mark as allocated\n                        current_group->free_count--;\n                        ga->total_free--;\n                        return g * BLOCKS_PER_GROUP + i * 8 + bit_pos;\n                    }\n                }\n            }\n        }\n    }\n    \n    // No free blocks anywhere\n    return -ENOSPC;\n}\n\nvoid group_free_block(struct group_allocator *ga, int block_num) {\n    if (!ga || block_num < 0 || block_num >= TOTAL_BLOCKS) {\n        return;\n    }\n    \n    int group_idx = block_num / BLOCKS_PER_GROUP;\n    int block_in_group = block_num % BLOCKS_PER_GROUP;\n    \n    struct block_group *group = &ga->groups[group_idx];\n    \n    int byte_index = BIT_WORD(block_in_group);\n    int bit_index = block_in_group & 7;\n    \n    // Only increment free count if the block wasn't already free\n    if (!(group->bitmap[byte_index] & BIT_MASK(block_in_group))) {\n        group->free_count++;\n        ga->total_free++;\n    }\n    \n    group->bitmap[byte_index] |= BIT_MASK(block_in_group); // Mark as free\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "passed": 4,
+    "total": 4,
+    "output": "Test 1 (preferred group): PASS\nTest 2 (locality): PASS\nTest 3 (fallback): PASS\nTest 4 (tracking): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

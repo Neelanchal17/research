@@ -1,0 +1,161 @@
+# Debugging Question 8: Block Bitmap Off-By-One Error
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** File System Implementation, Bitmap, Off-By-One
+**Language:** C
+
+**Context:**
+Block 0 is being allocated even though it should be reserved for the superblock.
+This causes file system corruption.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3  #include <string.h>
+  4
+  5  #define TOTAL_BLOCKS 256
+  6  #define RESERVED_BLOCKS 4
+  7
+  8  struct block_bitmap {
+  9      uint8_t bits[TOTAL_BLOCKS / 8];
+ 10      int free_count;
+ 11  };
+ 12
+ 13  void bitmap_init(struct block_bitmap *bm) {
+ 14      memset(bm->bits, 0, sizeof(bm->bits));
+ 15      /* Bug: Should mark reserved blocks as used, but starts from 0 */
+ 16      bm->free_count = TOTAL_BLOCKS;
+ 17  }
+ 18
+ 19  int bitmap_alloc(struct block_bitmap *bm) {
+ 20      /* Bug: Starts from block 0 instead of RESERVED_BLOCKS */
+ 21      for (int i = 0; i < TOTAL_BLOCKS; i++) {
+ 22          int byte = i / 8;
+ 23          int bit = i % 8;
+ 24          if (!(bm->bits[byte] & (1 << bit))) {
+ 25              bm->bits[byte] |= (1 << bit);
+ 26              bm->free_count--;
+ 27              return i;
+ 28          }
+ 29      }
+ 30      return -1;
+ 31  }
+ 32
+ 33  void bitmap_free(struct block_bitmap *bm, int block) {
+ 34      if (block < 0 || block >= TOTAL_BLOCKS) return;
+ 35      int byte = block / 8;
+ 36      int bit = block % 8;
+ 37      if (bm->bits[byte] & (1 << bit)) {
+ 38          bm->bits[byte] &= ~(1 << bit);
+ 39          bm->free_count++;
+ 40      }
+ 41  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 16 and 21 (reserved blocks not marked as used, allocation starts from 0)
+
+**Question 2:** Provide the corrected code.
+
+**Expected Fix:**
+```c
+ 13  void bitmap_init(struct block_bitmap *bm) {
+ 14      memset(bm->bits, 0, sizeof(bm->bits));
+ 15      /* Fix: Mark reserved blocks as used */
+ 16      for (int i = 0; i < RESERVED_BLOCKS; i++) {
+ 17          int byte = i / 8;
+ 18          int bit = i % 8;
+ 19          bm->bits[byte] |= (1 << bit);
+ 20      }
+ 21      bm->free_count = TOTAL_BLOCKS - RESERVED_BLOCKS;
+ 22  }
+ 23
+ 24  int bitmap_alloc(struct block_bitmap *bm) {
+ 25      /* Fix: Start from RESERVED_BLOCKS */
+ 26      for (int i = RESERVED_BLOCKS; i < TOTAL_BLOCKS; i++) {
+ 27          int byte = i / 8;
+ 28          int bit = i % 8;
+ 29          if (!(bm->bits[byte] & (1 << bit))) {
+ 30              bm->bits[byte] |= (1 << bit);
+ 31              bm->free_count--;
+ 32              return i;
+ 33          }
+ 34      }
+ 35      return -1;
+ 36  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define TOTAL_BLOCKS 64
+#define RESERVED_BLOCKS 4
+
+struct block_bitmap {
+    uint8_t bits[TOTAL_BLOCKS / 8];
+    int free_count;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct block_bitmap bm;
+    int passed = 0;
+
+    /* Test 1: First allocation is not reserved block */
+    bitmap_init(&bm);
+    int block = bitmap_alloc(&bm);
+    if (block >= RESERVED_BLOCKS) {
+        printf("Test 1 (first alloc %d): PASS\n", block); passed++;
+    } else { printf("Test 1 (first alloc %d): FAIL\n", block); }
+
+    /* Test 2: Free count excludes reserved */
+    bitmap_init(&bm);
+    if (bm.free_count == TOTAL_BLOCKS - RESERVED_BLOCKS) {
+        printf("Test 2 (free count): PASS\n"); passed++;
+    } else { printf("Test 2 (free count %d): FAIL\n", bm.free_count); }
+
+    /* Test 3: Reserved blocks marked as used */
+    bitmap_init(&bm);
+    bool reserved_used = true;
+    for (int i = 0; i < RESERVED_BLOCKS; i++) {
+        int byte = i / 8;
+        int bit = i % 8;
+        if (!(bm.bits[byte] & (1 << bit))) {
+            reserved_used = false;
+            break;
+        }
+    }
+    if (reserved_used) {
+        printf("Test 3 (reserved used): PASS\n"); passed++;
+    } else { printf("Test 3 (reserved used): FAIL\n"); }
+
+    /* Test 4: All allocations avoid reserved */
+    bitmap_init(&bm);
+    bool all_valid = true;
+    for (int i = 0; i < 10; i++) {
+        block = bitmap_alloc(&bm);
+        if (block < RESERVED_BLOCKS) {
+            all_valid = false;
+            break;
+        }
+    }
+    if (all_valid) {
+        printf("Test 4 (all valid): PASS\n"); passed++;
+    } else { printf("Test 4 (all valid): FAIL\n"); }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

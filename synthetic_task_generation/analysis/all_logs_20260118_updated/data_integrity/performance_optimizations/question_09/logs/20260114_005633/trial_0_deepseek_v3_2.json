@@ -1,0 +1,38 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-14T01:31:26.858415",
+  "model": "sglang-deepseek-v3.2",
+  "run_timestamp": "20260114_005633",
+  "question_path": "data_integrity/performance_optimizations/question_09",
+  "input_tokens": 1011,
+  "output_tokens": 1238,
+  "llm_response": {
+    "code": "/*\n * lazy_block_alloc - Allocate lazy verification wrapper\n * @page: page containing data\n * @checksum: stored checksum value\n *\n * Data is not verified until explicitly requested\n */\nstruct lazy_verified_block *lazy_block_alloc(void *page, uint32_t checksum)\n{\n    struct lazy_verified_block *block = malloc(sizeof(*block));\n    if (!block) {\n        return NULL;\n    }\n    block->page = page;\n    block->stored_checksum = checksum;\n    block->verified = false;\n    block->valid = false;\n    /* Assume spinlock initialization done elsewhere, just set lock state */\n    block->lock = 0; /* Simplified representation */\n    return block;\n}\n\n/*\n * lazy_block_verify - Verify checksum on demand\n * @block: lazy block to verify\n *\n * Thread-safe verification - only computed once\n */\nbool lazy_block_verify(struct lazy_verified_block *block)\n{\n    bool result;\n    int locked = 0;\n    /* Simple spinlock simulation: atomic compare-and-set (pseudocode) */\n    while (!__sync_bool_compare_and_swap(&block->lock, 0, 1)) {\n        /* busy wait */\n    }\n    locked = 1;\n    if (!block->verified) {\n        uint32_t computed = crc32(0, block->page, 4096); /* PAGE_SIZE */\n        block->valid = (computed == block->stored_checksum);\n        block->verified = true;\n    }\n    result = block->valid;\n    /* Unlock */\n    if (locked) {\n        block->lock = 0;\n    }\n    return result;\n}\n\n/*\n * lazy_block_get_data - Get data with optional verification\n * @block: lazy block\n * @force_verify: if true, verify before returning\n *\n * Returns page or NULL if verification fails\n */\nvoid *lazy_block_get_data(struct lazy_verified_block *block, bool force_verify)\n{\n    if (!block) {\n        return NULL;\n    }\n    if (force_verify && !block->verified) {\n        if (!lazy_block_verify(block)) {\n            return NULL;  /* Corruption detected */\n        }\n    }\n    return block->page;\n}\n\n/*\n * lazy_block_free - Free lazy block if not in use\n * @block: block to free\n *\n * Assumes no concurrent access after verification\n */\nvoid lazy_block_free(struct lazy_verified_block *block)\n{\n    if (block) {\n        /* Ensure no active lock (simplified) */\n        while (block->lock != 0) {\n            /* wait for unlock */\n        }\n        free(block);\n    }\n}\n\n/*\n * lazy_read_completion - Bio completion callback for lazy verification\n * @bio: completed bio\n *\n * Attach lazy context and defer verification\n */\nvoid lazy_read_completion(struct bio *bio)\n{\n    struct lazy_read_ctx *ctx = bio->bi_private;\n    /* Store data in lazy block but do not verify yet */\n    struct lazy_verified_block *block = lazy_block_alloc(bio->bi_io_vec->bv_page,\n                                                           ctx->ic->stored_checksum);\n    if (!block) {\n        /* Fallback to immediate verification */\n        if (!crc32_verify(bio->bi_io_vec->bv_page, ctx->ic->stored_checksum)) {\n            bio->bi_status = BLK_STS_IOERR;\n        }\n    } else {\n        ctx->block = block;\n    }\n    /* Call original completion */\n    if (ctx->original_bi_end_io) {\n        ctx->original_bi_end_io(bio);\n    }\n}\n\n/*\n * integrity_lazy_read - Initiate a lazy verified read\n * @ic: integrity context\n * @bio: read bio\n *\n * Setup lazy verification context and completion\n */\nvoid integrity_lazy_read(struct dm_integrity_c *ic, struct bio *bio)\n{\n    struct lazy_read_ctx *ctx = malloc(sizeof(*ctx));\n    if (!ctx) {\n        /* Fallback to immediate verification */\n        integrity_immediate_verify(ic, bio);\n        return;\n    }\n    ctx->ic = ic;\n    ctx->bio = bio;\n    ctx->block = NULL;\n    ctx->original_bi_end_io = bio->bi_end_io;\n    ctx->original_bi_private = bio->bi_private;\n    bio->bi_private = ctx;\n    bio->bi_end_io = lazy_read_completion;\n    /* Submit bio as usual */\n    generic_make_request(bio);\n}\n\n/*\n * integrity_ensure_verified - Ensure block is verified before trust boundary\n * @block: lazy block\n *\n * Must be called before data is exposed to userspace or untrusted code\n */\nbool integrity_ensure_verified(struct lazy_verified_block *block)\n{\n    if (!block) {\n        return false;\n    }\n    return lazy_block_verify(block);\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "lazy_pattern_covered": true,
+    "security_covered": true,
+    "performance_covered": false,
+    "lazy_keywords_found": [
+      "lazy",
+      "defer",
+      "on demand",
+      "verify",
+      "_verified",
+      "get_data"
+    ],
+    "security_keywords_found": [
+      "trust",
+      "boundary",
+      "before",
+      "use"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "prompt_length": 4197,
+  "total_tokens": 2249
+}

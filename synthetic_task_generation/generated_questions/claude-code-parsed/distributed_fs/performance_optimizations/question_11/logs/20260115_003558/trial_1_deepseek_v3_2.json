@@ -1,0 +1,28 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T03:01:11.565877",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_003558",
+  "question_path": "distributed_fs/performance_optimizations/question_11",
+  "input_tokens": 946,
+  "output_tokens": 3448,
+  "total_tokens": 4394,
+  "prompt_length": 3849,
+  "llm_response": {
+    "code": "import time\nimport threading\nfrom typing import Dict, List, Optional\nfrom collections import deque\n\nclass PipelinedFileTransfer:\n    \"\"\"Optimized: Pipelined request-response for file transfer\"\"\"\n\n    def __init__(self, network_latency_ms: float = 20.0,\n                 bandwidth_mbps: float = 100.0,\n                 pipeline_depth: int = 8):\n        self.network_latency_ms = network_latency_ms\n        self.bandwidth_mbps = bandwidth_mbps\n        self.pipeline_depth = pipeline_depth\n        self.rpc_count = 0\n        self._files: Dict[str, bytes] = {}\n        self._lock = threading.Lock()\n\n    def _transfer_time(self, size_bytes: int) -> float:\n        \"\"\"Calculate transfer time for data\"\"\"\n        return size_bytes / (self.bandwidth_mbps * 1000000 / 8)\n\n    def create_file(self, path: str, size: int):\n        \"\"\"Create file with given size\"\"\"\n        self._files[path] = b'x' * size\n\n    def read_chunk(self, path: str, offset: int, length: int) -> bytes:\n        \"\"\"Read a chunk - waits for full round trip\"\"\"\n        # Simulate network latency + transfer time\n        time.sleep(self.network_latency_ms / 1000.0)\n        with self._lock:\n            self.rpc_count += 1\n\n        if path not in self._files:\n            return b''\n\n        data = self._files[path][offset:offset+length]\n        time.sleep(self._transfer_time(len(data)))\n        return data\n\n    def read_file(self, path: str, chunk_size: int = 65536) -> bytes:\n        \"\"\"Read entire file in chunks - PIPELINED\"\"\"\n        if path not in self._files:\n            return b''\n\n        file_size = len(self._files[path])\n        result = bytearray(file_size)\n        \n        # Use threads to simulate asynchronous operations\n        from concurrent.futures import ThreadPoolExecutor, as_completed\n        \n        # Calculate all chunk positions\n        chunks = []\n        offset = 0\n        chunk_index = 0\n        while offset < file_size:\n            length = min(chunk_size, file_size - offset)\n            chunks.append((chunk_index, offset, length))\n            offset += length\n            chunk_index += 1\n        \n        # Initialize tracking structures\n        num_chunks = len(chunks)\n        chunk_data = [None] * num_chunks\n        completed_chunks = 0\n        next_chunk_to_write = 0\n        \n        # Execute with pipelining\n        with ThreadPoolExecutor(max_workers=self.pipeline_depth) as executor:\n            # Submit initial batch up to pipeline depth\n            futures = {}\n            for i in range(min(self.pipeline_depth, num_chunks)):\n                idx, offset, length = chunks[i]\n                future = executor.submit(self.read_chunk, path, offset, length)\n                futures[future] = idx\n            \n            next_chunk_to_submit = self.pipeline_depth\n            \n            # Process results as they complete\n            while completed_chunks < num_chunks:\n                # Wait for any future to complete\n                for future in as_completed(futures):\n                    idx = futures[future]\n                    try:\n                        data = future.result()\n                        chunk_data[idx] = data\n                        \n                        # Write completed chunks in order\n                        while next_chunk_to_write < num_chunks and \\\n                              chunk_data[next_chunk_to_write] is not None:\n                            data_to_write = chunk_data[next_chunk_to_write]\n                            offset = chunks[next_chunk_to_write][1]\n                            result[offset:offset+len(data_to_write)] = data_to_write\n                            next_chunk_to_write += 1\n                            completed_chunks += 1\n                        \n                        # Remove completed future\n                        del futures[future]\n                        \n                        # Submit next chunk if available\n                        if next_chunk_to_submit < num_chunks:\n                            idx_next, offset_next, length_next = chunks[next_chunk_to_submit]\n                            future_next = executor.submit(self.read_chunk, path, offset_next, length_next)\n                            futures[future_next] = idx_next\n                            next_chunk_to_submit += 1\n                        \n                        break  # Break to check if we can write more in-order chunks\n                    except Exception as e:\n                        # Handle error (in real implementation)\n                        chunk_data[idx] = b''\n                        del futures[future]\n                        break\n        \n        return bytes(result)\n\n    def get_stats(self) -> Dict[str, int]:\n        return {\"rpc_count\": self.rpc_count}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "tests_passed": 5,
+    "total_tests": 5,
+    "test1_basic": "PASS",
+    "test2_integrity": "PASS",
+    "test3_speedup": "PASS: 24.0ms vs 200.0ms seq",
+    "test4_depth": "PASS: deep=12.8ms <= shallow=42.6ms",
+    "test5_2x_speedup": "PASS: 7.1x speedup",
+    "score": 1.0
+  },
+  "error": null,
+  "error_traceback": null
+}

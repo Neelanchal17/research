@@ -1,0 +1,247 @@
+# Performance Optimization Question 12: RAID Stripe Locality Optimization
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** RAID, Data Placement, Locality, Performance
+**Language:** C
+
+**Performance Metric:** Disk arm movement (total sectors traversed)
+**Measurement Method:** Sum of |current_pos - next_pos| for all I/Os
+**Baseline:** High movement (random placement)
+**Target:** <50% of baseline movement
+
+**Potential Optimization Methods:**
+- Place related data on same stripe
+- Sort pending I/Os by disk position
+- Elevator algorithm (SCAN) for disk scheduling
+- Group writes to minimize seeks
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define NUM_DISKS 5
+#define MAX_REQUESTS 64
+
+struct io_request {
+    int disk;
+    int sector;
+    bool is_write;
+};
+
+struct locality_optimizer {
+    struct io_request queue[MAX_REQUESTS];
+    int queue_size;
+    int head_pos[NUM_DISKS];
+    uint64_t total_movement;
+    int ios_completed;
+};
+
+void locality_init(struct locality_optimizer *lo);
+int locality_submit(struct locality_optimizer *lo, int disk, int sector, bool is_write);
+int locality_process_optimized(struct locality_optimizer *lo);
+uint64_t get_total_movement(struct locality_optimizer *lo);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <stdlib.h>
+
+#define NUM_DISKS 5
+#define MAX_REQUESTS 64
+
+struct io_request {
+    int disk;
+    int sector;
+    bool is_write;
+};
+
+struct locality_optimizer {
+    struct io_request queue[MAX_REQUESTS];
+    int queue_size;
+    int head_pos[NUM_DISKS];
+    uint64_t total_movement;
+    int ios_completed;
+};
+
+__STUDENT_CODE__
+
+uint64_t baseline_movement(int requests[][2], int count) {
+    int head_pos[NUM_DISKS] = {0};
+    uint64_t movement = 0;
+
+    for (int i = 0; i < count; i++) {
+        int disk = requests[i][0];
+        int sector = requests[i][1];
+        int diff = abs(sector - head_pos[disk]);
+        movement += diff;
+        head_pos[disk] = sector;
+    }
+
+    return movement;
+}
+
+int main() {
+    struct locality_optimizer lo;
+    int passed = 0;
+
+    /* Generate random I/O requests */
+    srand(42);
+    int requests[50][2];
+    for (int i = 0; i < 50; i++) {
+        requests[i][0] = rand() % NUM_DISKS;
+        requests[i][1] = rand() % 10000;
+    }
+
+    uint64_t baseline = baseline_movement(requests, 50);
+
+    /* Test 1: Movement reduction with optimization */
+    locality_init(&lo);
+
+    for (int i = 0; i < 50; i++) {
+        locality_submit(&lo, requests[i][0], requests[i][1], false);
+    }
+
+    while (lo.queue_size > 0) {
+        locality_process_optimized(&lo);
+    }
+
+    uint64_t optimized = get_total_movement(&lo);
+    double reduction = (double)optimized / baseline * 100;
+
+    if (reduction < 50) {
+        printf("Test 1 (movement %.0f%% of baseline): PASS\n", reduction);
+        passed++;
+    } else {
+        printf("Test 1 (movement %.0f%% of baseline): FAIL\n", reduction);
+    }
+
+    /* Test 2: All I/Os processed */
+    if (lo.ios_completed >= 50) {
+        printf("Test 2 (IOs completed %d): PASS\n", lo.ios_completed);
+        passed++;
+    } else {
+        printf("Test 2 (IOs completed %d): FAIL\n", lo.ios_completed);
+    }
+
+    /* Test 3: Sequential access is optimal */
+    locality_init(&lo);
+    for (int i = 0; i < 20; i++) {
+        locality_submit(&lo, 0, i * 100, false);
+    }
+
+    while (lo.queue_size > 0) {
+        locality_process_optimized(&lo);
+    }
+
+    /* Sequential should have minimal movement */
+    if (lo.total_movement <= 20 * 100) {
+        printf("Test 3 (sequential optimal): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (sequential movement %lu): FAIL\n", lo.total_movement);
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed >= 2 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void locality_init(struct locality_optimizer *lo) {
+    memset(lo, 0, sizeof(struct locality_optimizer));
+    lo->queue_size = 0;
+    lo->total_movement = 0;
+    lo->ios_completed = 0;
+
+    for (int i = 0; i < NUM_DISKS; i++) {
+        lo->head_pos[i] = 0;
+    }
+}
+
+int locality_submit(struct locality_optimizer *lo, int disk, int sector, bool is_write) {
+    if (lo->queue_size >= MAX_REQUESTS) {
+        return -1;
+    }
+
+    int idx = lo->queue_size++;
+    lo->queue[idx].disk = disk;
+    lo->queue[idx].sector = sector;
+    lo->queue[idx].is_write = is_write;
+
+    return 0;
+}
+
+static void sort_by_sector(struct locality_optimizer *lo) {
+    /* Sort queue by (disk, sector) using bubble sort */
+    for (int i = 0; i < lo->queue_size - 1; i++) {
+        for (int j = 0; j < lo->queue_size - i - 1; j++) {
+            bool swap = false;
+
+            if (lo->queue[j].disk > lo->queue[j+1].disk) {
+                swap = true;
+            } else if (lo->queue[j].disk == lo->queue[j+1].disk &&
+                       lo->queue[j].sector > lo->queue[j+1].sector) {
+                swap = true;
+            }
+
+            if (swap) {
+                struct io_request tmp = lo->queue[j];
+                lo->queue[j] = lo->queue[j+1];
+                lo->queue[j+1] = tmp;
+            }
+        }
+    }
+}
+
+int locality_process_optimized(struct locality_optimizer *lo) {
+    if (lo->queue_size == 0) return -1;
+
+    /* Sort by sector to minimize seeks (SCAN algorithm) */
+    sort_by_sector(lo);
+
+    /* Find request closest to current head position */
+    int best = 0;
+    int min_dist = abs(lo->queue[0].sector - lo->head_pos[lo->queue[0].disk]);
+
+    for (int i = 1; i < lo->queue_size; i++) {
+        int disk = lo->queue[i].disk;
+        int dist = abs(lo->queue[i].sector - lo->head_pos[disk]);
+
+        if (dist < min_dist) {
+            min_dist = dist;
+            best = i;
+        }
+    }
+
+    /* Process best request */
+    int disk = lo->queue[best].disk;
+    int sector = lo->queue[best].sector;
+
+    lo->total_movement += abs(sector - lo->head_pos[disk]);
+    lo->head_pos[disk] = sector;
+    lo->ios_completed++;
+
+    /* Remove from queue */
+    for (int i = best; i < lo->queue_size - 1; i++) {
+        lo->queue[i] = lo->queue[i+1];
+    }
+    lo->queue_size--;
+
+    return 0;
+}
+
+uint64_t get_total_movement(struct locality_optimizer *lo) {
+    return lo->total_movement;
+}
+```
+
+**Scoring:**
+- Each test: 33%
+- Pass threshold: 2/3 tests (67%)

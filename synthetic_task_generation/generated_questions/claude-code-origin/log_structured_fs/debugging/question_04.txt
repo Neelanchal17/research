@@ -1,0 +1,152 @@
+# Debugging Question 4: Garbage Collector Misses Dead Blocks
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** LFS, Garbage Collection, Liveness Check
+**Language:** C
+
+**Context:**
+The garbage collector checks block liveness by comparing segment summary entries with the current imap. This code has the comparison logic inverted.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3
+  4  typedef struct {
+  5      int32_t inode_num;
+  6      int32_t block_offset;
+  7  } SummaryEntry;
+  8
+  9  typedef struct {
+ 10      int32_t *imap;
+ 11      int32_t *block_pointers;  /* inode's block pointers */
+ 12      size_t imap_size;
+ 13  } GCContext;
+ 14
+ 15  /* Check if block is still live (referenced by current inode) */
+ 16  bool is_block_live(GCContext *gc, int segment, int offset,
+ 17                     SummaryEntry *entry) {
+ 18      if (entry->inode_num < 0 || entry->inode_num >= gc->imap_size)
+ 19          return false;
+ 20
+ 21      int32_t current_inode_addr = gc->imap[entry->inode_num];
+ 22      if (current_inode_addr == -1) return false;  /* Inode deleted */
+ 23
+ 24      /* For data blocks: check if inode still points here */
+ 25      int32_t disk_addr = segment * 8 + offset;
+ 26      int32_t expected_addr = gc->block_pointers[entry->block_offset];
+ 27
+ 28      /* BUG: Comparison is inverted! Returns true for DEAD blocks */
+ 29      return disk_addr != expected_addr;
+ 30  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 29 (should be == not !=)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 16  bool is_block_live(GCContext *gc, int segment, int offset,
+ 17                     SummaryEntry *entry) {
+ 18      if (entry->inode_num < 0 || entry->inode_num >= gc->imap_size)
+ 19          return false;
+ 20
+ 21      int32_t current_inode_addr = gc->imap[entry->inode_num];
+ 22      if (current_inode_addr == -1) return false;
+ 23
+ 24      int32_t disk_addr = segment * 8 + offset;
+ 25      int32_t expected_addr = gc->block_pointers[entry->block_offset];
+ 26
+ 27      /* FIX: Block is live if current address matches */
+ 28      return disk_addr == expected_addr;
+ 29  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+typedef struct {
+    int32_t inode_num;
+    int32_t block_offset;
+} SummaryEntry;
+
+typedef struct {
+    int32_t *imap;
+    int32_t *block_pointers;
+    size_t imap_size;
+} GCContext;
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+
+    int32_t imap[] = {100, 200, -1};  /* Inode 2 deleted */
+    int32_t block_ptrs[] = {0, 1, 2, 3};  /* Block 0->addr0, etc */
+    GCContext gc = {imap, block_ptrs, 3};
+
+    /* Test 1: Live block (address matches) */
+    SummaryEntry live = {0, 0};  /* Inode 0, block 0 */
+    if (is_block_live(&gc, 0, 0, &live) == true) {
+        printf("Test 1 (live block): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (live block): FAIL\n");
+    }
+
+    /* Test 2: Dead block (address mismatch - old version) */
+    SummaryEntry dead = {0, 0};  /* Claims block 0, but at wrong addr */
+    if (is_block_live(&gc, 1, 5, &dead) == false) {
+        printf("Test 2 (dead block): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (dead block): FAIL\n");
+    }
+
+    /* Test 3: Deleted inode */
+    SummaryEntry deleted = {2, 0};  /* Inode 2 is deleted */
+    if (is_block_live(&gc, 0, 0, &deleted) == false) {
+        printf("Test 3 (deleted inode): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (deleted inode): FAIL\n");
+    }
+
+    /* Test 4: Invalid inode number */
+    SummaryEntry invalid = {99, 0};
+    if (is_block_live(&gc, 0, 0, &invalid) == false) {
+        printf("Test 4 (invalid inode): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (invalid inode): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+    if "29" in line_answer:
+        score += 0.3
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+    return {"score": score}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

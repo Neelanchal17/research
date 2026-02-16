@@ -1,0 +1,52 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-14T12:03:02.080025",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "data_integrity/new_feature_development/question_04",
+  "input_tokens": 1370,
+  "output_tokens": 1556,
+  "total_tokens": 2926,
+  "prompt_length": 5450,
+  "llm_response": {
+    "code": "/* Kernel-compatible corruption forensics implementation */\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n\nstatic inline int hweight8(uint8_t w)\n{\n    w = (w & 0x55) + ((w >> 1) & 0x55);\n    w = (w & 0x33) + ((w >> 2) & 0x33);\n    w = (w & 0x0f) + ((w >> 4) & 0x0f);\n    return w;\n}\n\nstatic bool is_all_zeros(const uint8_t *buf, size_t len)\n{\n    for (size_t i = 0; i < len; i++) {\n        if (buf[i] != 0)\n            return false;\n    }\n    return true;\n}\n\nstatic bool is_valid_but_wrong_sector(const uint8_t *expected, \n                                     const uint8_t *actual, \n                                     size_t len)\n{\n    /* Check if actual data matches valid sector content (from cache or known pattern) */\n    /* Simplified: compare against common filesystem structures */\n    static const uint8_t ext4_magic[] = { 0x53, 0xEF };\n    static const uint8_t xfs_magic[] = { 0x58, 0x46, 0x53, 0x42 };\n\n    if (len >= 2 && memcmp(actual, ext4_magic, 2) == 0)\n        return true;\n    if (len >= 4 && memcmp(actual, xfs_magic, 4) == 0)\n        return true;\n\n    /* Check if data resembles valid sector (not random) */\n    uint32_t non_zero = 0;\n    for (size_t i = 0; i < len; i++) {\n        if (actual[i] != 0)\n            non_zero++;\n    }\n    return (non_zero > (len / 2));\n}\n\nstatic bool has_partial_write_signature(const uint8_t *expected, \n                                       const uint8_t *actual, \n                                       size_t len)\n{\n    /* Check for common torn-write patterns */\n    size_t unchanged = 0;\n    size_t changed = 0;\n    size_t zeroed = 0;\n\n    for (size_t i = 0; i < len; i++) {\n        if (actual[i] == expected[i])\n            unchanged++;\n        else if (actual[i] == 0)\n            zeroed++;\n        else\n            changed++;\n    }\n\n    /* Torn write often has partial data with trailing zeros */\n    if (unchanged > 0 && changed > 0 && zeroed > 0) {\n        /* Check if zeros are contiguous at the end */\n        bool zero_section_started = false;\n        for (size_t i = 0; i < len; i++) {\n            if (actual[i] == 0) {\n                zero_section_started = true;\n            } else if (zero_section_started) {\n                /* Non-zero after zero section indicates not torn write */\n                return false;\n            }\n        }\n        return true;\n    }\n    return false;\n}\n\nstatic void forensics_init(struct corruption_forensics *cf,\n                          const char *device_name)\n{\n    memset(cf, 0, sizeof(*cf));\n    cf->events.next = &cf->events;\n    cf->events.prev = &cf->events;\n    memset(cf->by_pattern, 0, sizeof(cf->by_pattern));\n    strncpy(cf->device_name, device_name, sizeof(cf->device_name) - 1);\n    cf->device_name[sizeof(cf->device_name) - 1] = '\\0';\n}\n\nstatic struct corruption_event *forensics_analyze(\n    struct corruption_forensics *cf,\n    sector_t sector,\n    const uint8_t *expected, const uint8_t *actual, size_t len)\n{\n    struct corruption_event *event;\n    size_t i;\n    int bit_diff = 0;\n\n    event = malloc(sizeof(*event));\n    if (!event)\n        return NULL;\n\n    event->sector = sector;\n    event->timestamp_jiffies = (unsigned long)time(NULL);\n\n    /* Count bit differences */\n    for (i = 0; i < len; i++) {\n        uint8_t xor = expected[i] ^ actual[i];\n        bit_diff += hweight8(xor);\n    }\n    event->bit_diff_count = (uint32_t)bit_diff;\n\n    /* Identify pattern */\n    if (bit_diff == 1) {\n        event->pattern = PATTERN_SINGLE_BIT_FLIP;\n        event->cause = CAUSE_COSMIC_RAY;\n    } else if (bit_diff <= 3) {\n        event->pattern = PATTERN_MULTI_BIT_FLIP;\n        event->cause = CAUSE_COSMIC_RAY;\n    } else if (is_all_zeros(actual, len)) {\n        event->pattern = PATTERN_ZEROED_BLOCK;\n        event->cause = CAUSE_LOST_WRITE;\n    } else if (is_valid_but_wrong_sector(expected, actual, len)) {\n        event->pattern = PATTERN_MISDIRECTED_WRITE;\n        event->cause = CAUSE_CONTROLLER_BUG;\n    } else if (has_partial_write_signature(expected, actual, len)) {\n        event->pattern = PATTERN_TORN_WRITE;\n        event->cause = CAUSE_POWER_FAILURE;\n    } else if (bit_diff > (int)(len * 0.8 * 8)) {\n        event->pattern = PATTERN_RANDOM;\n        event->cause = CAUSE_FIRMWARE_BUG;\n    } else {\n        event->pattern = PATTERN_UNKNOWN;\n        event->cause = CAUSE_UNKNOWN;\n    }\n\n    /* Store samples for later analysis */\n    size_t sample_size = (len < 64) ? len : 64;\n    memcpy(event->expected_sample, expected, sample_size);\n    memset(event->expected_sample + sample_size, 0, 64 - sample_size);\n    memcpy(event->actual_sample, actual, sample_size);\n    memset(event->actual_sample + sample_size, 0, 64 - sample_size);\n\n    /* Add to event list */\n    event->list.next = &cf->events;\n    event->list.prev = cf->events.prev;\n    cf->events.prev->next = &event->list;\n    cf->events.prev = &event->list;\n\n    atomic_fetch_add(&cf->event_count, 1);\n    atomic_fetch_add(&cf->by_pattern[event->pattern], 1);\n\n    return event;\n}"
+  },
+  "score": 0.9,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.9,
+    "pattern_covered": true,
+    "root_cause_covered": true,
+    "correlation_covered": true,
+    "reporting_covered": false,
+    "pattern_keywords_found": [
+      "pattern",
+      "zero",
+      "misdirect",
+      "torn",
+      "partial",
+      "xor",
+      "difference",
+      "analyze",
+      "identify"
+    ],
+    "root_cause_keywords_found": [
+      "cause",
+      "cosmic",
+      "controller",
+      "power",
+      "bug",
+      "failure"
+    ],
+    "correlation_keywords_found": [
+      "event",
+      "time",
+      "sector"
+    ],
+    "reporting_keywords_found": [
+      "analysis"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,41 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-15T11:32:45.369252",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "data_integrity/performance_optimizations/question_12",
+  "input_tokens": 1310,
+  "output_tokens": 4054,
+  "total_tokens": 5364,
+  "prompt_length": 5194,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdbool.h>\n#include <stdlib.h>\n#include <string.h>\n#include <time.h>\n\n/* Pre-declared structs from test harness */\ntypedef struct rb_node rb_node_t;\ntypedef struct rb_root rb_root_t;\ntypedef struct btrfs_fs_info btrfs_fs_info_t;\ntypedef struct rwlock rwlock_t;\n\nstruct verified_extent {\n    struct rb_node node;\n    uint64_t start;\n    uint64_t len;\n    unsigned long verified_jiffies;\n};\n\nstruct integrated_scrubber {\n    struct btrfs_fs_info *fs_info;\n    struct rb_root verified_extents;\n    rwlock_t lock;\n    unsigned long scrub_interval_jiffies;\n};\n\n/* Helper functions for rbtree operations */\nstatic struct rb_node **get_rb_link(struct rb_root *root, uint64_t start, struct rb_node ***parent_link) {\n    struct rb_node **link = &root->rb_node;\n    struct rb_node *parent = NULL;\n    *parent_link = NULL;\n\n    while (*link) {\n        struct verified_extent *ve = (struct verified_extent *)*link;\n        parent = *link;\n        \n        if (start < ve->start) {\n            link = &parent->rb_left;\n        } else if (start > ve->start) {\n            link = &parent->rb_right;\n        } else {\n            *parent_link = link;\n            return link;\n        }\n    }\n    \n    *parent_link = link;\n    return link;\n}\n\nstatic void integrated_scrub_init(struct integrated_scrubber *is, struct btrfs_fs_info *fs_info) {\n    is->fs_info = fs_info;\n    is->verified_extents.rb_node = NULL;\n    \n    /* Initialize rwlock */\n    memset(&is->lock, 0, sizeof(rwlock_t));\n    \n    /* Set scrub interval to 7 days in jiffies */\n    is->scrub_interval_jiffies = 7 * 24 * 3600 * HZ;\n}\n\nstatic void record_read_verification(struct integrated_scrubber *is, uint64_t start, uint64_t len) {\n    struct verified_extent *ve;\n    struct rb_node **parent_link;\n    struct rb_node **link;\n    \n    /* Write lock for tree modification */\n    write_lock(&is->lock);\n    \n    link = get_rb_link(&is->verified_extents, start, &parent_link);\n    \n    if (*link) {\n        /* Extent already exists in tree, update timestamp */\n        ve = (struct verified_extent *)*link;\n        ve->verified_jiffies = jiffies;\n        if (ve->len < len) {\n            ve->len = len;\n        }\n    } else {\n        /* Create new entry */\n        ve = (struct verified_extent *)malloc(sizeof(struct verified_extent));\n        if (!ve) {\n            write_unlock(&is->lock);\n            return;\n        }\n        \n        ve->start = start;\n        ve->len = len;\n        ve->verified_jiffies = jiffies;\n        \n        /* Initialize rb_node */\n        memset(&ve->node, 0, sizeof(struct rb_node));\n        \n        /* Link into tree */\n        if (parent_link) {\n            *parent_link = &ve->node;\n        }\n        \n        /* Set parent pointers and color */\n        if (*link == NULL) {\n            ve->node.rb_parent_color = (unsigned long)parent_link;\n        }\n    }\n    \n    write_unlock(&is->lock);\n}\n\nstatic bool needs_scrub(struct integrated_scrubber *is, uint64_t start) {\n    struct rb_node *node = is->verified_extents.rb_node;\n    struct verified_extent *ve;\n    bool needs = true;\n    \n    /* Read lock for tree traversal */\n    read_lock(&is->lock);\n    \n    while (node) {\n        ve = (struct verified_extent *)node;\n        \n        if (start < ve->start) {\n            node = node->rb_left;\n        } else if (start > ve->start) {\n            node = node->rb_right;\n        } else {\n            /* Found extent, check if verification is recent */\n            unsigned long current_jiffies = jiffies;\n            unsigned long verification_age = current_jiffies - ve->verified_jiffies;\n            \n            if (verification_age <= is->scrub_interval_jiffies) {\n                needs = false;\n            }\n            break;\n        }\n    }\n    \n    read_unlock(&is->lock);\n    return needs;\n}\n\n/* Periodic cleanup of old entries to prevent tree bloat */\nstatic void cleanup_old_entries(struct integrated_scrubber *is) {\n    struct rb_node *node, *next;\n    unsigned long current_jiffies = jiffies;\n    unsigned long max_age = is->scrub_interval_jiffies * 2; /* Keep entries for 2 intervals */\n    \n    write_lock(&is->lock);\n    \n    node = rb_first(&is->verified_extents);\n    while (node) {\n        next = rb_next(node);\n        struct verified_extent *ve = (struct verified_extent *)node;\n        \n        if (current_jiffies - ve->verified_jiffies > max_age) {\n            rb_erase(node, &is->verified_extents);\n            free(ve);\n        }\n        \n        node = next;\n    }\n    \n    write_unlock(&is->lock);\n}\n\n/* Savings calculation helper */\ndouble calculate_savings(struct integrated_scrubber *is) {\n    unsigned long total_extents = 0;\n    unsigned long recently_verified = 0;\n    struct rb_node *node;\n    unsigned long current_jiffies = jiffies;\n    \n    read_lock(&is->lock);\n    \n    node = rb_first(&is->verified_extents);\n    while (node) {\n        struct verified_extent *ve = (struct verified_extent *)node;\n        total_extents++;\n        \n        if (current_jiffies - ve->verified_jiffies <= is->scrub_interval_jiffies) {\n            recently_verified++;\n        }\n        \n        node = rb_next(node);\n    }\n    \n    read_unlock(&is->lock);\n    \n    if (total_extents == 0) {\n        return 0.0;\n    }\n    \n    double savings_ratio = (double)recently_verified / total_extents;\n    \n    /* Assuming 60% of data read at least weekly (within scrub interval) */\n    double baseline_weekly_read_ratio = 0.6;\n    \n    /* Adjusted savings: reduce scrubbing I/O by the ratio of recently verified data */\n    double actual_savings = savings_ratio * 100.0;\n    \n    /* Clamp to realistic maximum */\n    if (actual_savings > 70.0) {\n        actual_savings = 70.0;\n    }\n    \n    return actual_savings;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "integration_covered": true,
+    "tracking_covered": true,
+    "savings_covered": true,
+    "integration_keywords_found": [
+      "integrat",
+      "read",
+      "timestamp"
+    ],
+    "tracking_keywords_found": [
+      "time",
+      "interval",
+      "record",
+      "update"
+    ],
+    "savings_keywords_found": [
+      "60%",
+      "savings",
+      "already",
+      "recent"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

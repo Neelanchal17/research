@@ -1,0 +1,44 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T22:57:43.671737",
+  "model": "deepseek_v3",
+  "run_timestamp": "20260117_225128",
+  "question_path": "file_system_api/new_feature_development/question_04",
+  "input_tokens": 1548,
+  "output_tokens": 1368,
+  "total_tokens": 2916,
+  "llm_response": {
+    "code": "#include <errno.h>\n\nvoid lease_init(lease_system_t *ls) {\n    if (!ls) return;\n    ls->count = 0;\n    memset(ls->leases, 0, sizeof(ls->leases));\n}\n\nstatic lease_entry_t* find_lease_by_inode(lease_system_t *ls, u32 inode) {\n    for (int i = 0; i < ls->count; i++) {\n        if (ls->leases[i].inode == inode) {\n            return &ls->leases[i];\n        }\n    }\n    return NULL;\n}\n\nstatic lease_entry_t* find_lease_by_inode_pid(lease_system_t *ls, u32 inode, s32 pid) {\n    for (int i = 0; i < ls->count; i++) {\n        if (ls->leases[i].inode == inode && ls->leases[i].holder_pid == pid) {\n            return &ls->leases[i];\n        }\n    }\n    return NULL;\n}\n\nint lease_request(lease_system_t *ls, u32 inode, s32 pid, s32 lease_type) {\n    if (!ls || (lease_type != LEASE_READ && lease_type != LEASE_WRITE)) {\n        return -EINVAL;\n    }\n    \n    lease_entry_t *existing = find_lease_by_inode(ls, inode);\n    if (existing) {\n        if (existing->holder_pid == pid) {\n            if (existing->lease_type == lease_type) {\n                return 0;\n            }\n            if (existing->breaking) {\n                return -EWOULDBLOCK;\n            }\n            if (existing->lease_type == LEASE_WRITE && lease_type == LEASE_READ) {\n                existing->lease_type = LEASE_READ;\n                return 0;\n            }\n            if (existing->lease_type == LEASE_READ && lease_type == LEASE_WRITE) {\n                existing->lease_type = LEASE_WRITE;\n                return 0;\n            }\n        }\n        if (existing->breaking) {\n            return -EWOULDBLOCK;\n        }\n        if (lease_type == LEASE_WRITE || existing->lease_type == LEASE_WRITE) {\n            return -EWOULDBLOCK;\n        }\n    }\n    \n    if (ls->count >= MAX_LEASES) {\n        return -ENOSPC;\n    }\n    \n    ls->leases[ls->count].inode = inode;\n    ls->leases[ls->count].holder_pid = pid;\n    ls->leases[ls->count].lease_type = lease_type;\n    ls->leases[ls->count].breaking = false;\n    ls->leases[ls->count].break_to = LEASE_NONE;\n    ls->count++;\n    return 0;\n}\n\nint lease_release(lease_system_t *ls, u32 inode, s32 pid) {\n    if (!ls) return -EINVAL;\n    \n    for (int i = 0; i < ls->count; i++) {\n        if (ls->leases[i].inode == inode && ls->leases[i].holder_pid == pid) {\n            ls->leases[i] = ls->leases[ls->count - 1];\n            ls->count--;\n            return 0;\n        }\n    }\n    return -1;\n}\n\ns32 lease_check_conflict(lease_system_t *ls, u32 inode, s32 lease_type) {\n    if (!ls || (lease_type != LEASE_READ && lease_type != LEASE_WRITE)) {\n        return 0;\n    }\n    \n    lease_entry_t *existing = find_lease_by_inode(ls, inode);\n    if (!existing) return 0;\n    \n    if (existing->breaking) {\n        return existing->holder_pid;\n    }\n    \n    if (lease_type == LEASE_WRITE || existing->lease_type == LEASE_WRITE) {\n        return existing->holder_pid;\n    }\n    \n    return 0;\n}\n\nint lease_break(lease_system_t *ls, u32 inode, s32 break_to) {\n    if (!ls || (break_to != LEASE_NONE && break_to != LEASE_READ)) {\n        return -EINVAL;\n    }\n    \n    lease_entry_t *existing = find_lease_by_inode(ls, inode);\n    if (!existing) return -1;\n    \n    existing->breaking = true;\n    existing->break_to = break_to;\n    return 0;\n}\n\nint lease_break_complete(lease_system_t *ls, u32 inode, s32 pid) {\n    if (!ls) return -EINVAL;\n    \n    lease_entry_t *existing = find_lease_by_inode_pid(ls, inode, pid);\n    if (!existing || !existing->breaking) {\n        return -1;\n    }\n    \n    if (existing->break_to == LEASE_NONE) {\n        lease_release(ls, inode, pid);\n    } else {\n        existing->lease_type = existing->break_to;\n        existing->breaking = false;\n        existing->break_to = LEASE_NONE;\n    }\n    return 0;\n}\n\ns32 lease_get_type(lease_system_t *ls, u32 inode, s32 pid) {\n    if (!ls) return LEASE_NONE;\n    \n    lease_entry_t *existing = find_lease_by_inode_pid(ls, inode, pid);\n    if (!existing) return LEASE_NONE;\n    \n    return existing->lease_type;\n}"
+  },
+  "score": 0.9249999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.9249999999999999,
+    "compiled": true,
+    "tests_passed": 12,
+    "tests_total": 12,
+    "passed_tests": [
+      "write lease",
+      "conflict detect",
+      "blocked",
+      "release/re-grant",
+      "multiple reads",
+      "write vs read",
+      "lease break",
+      "stress 500 ops",
+      "state consistency",
+      "lease upgrade",
+      "multiple files",
+      "release non-existent"
+    ],
+    "failed_tests": [],
+    "correctness_score": 1.0,
+    "performance_score": 0.75,
+    "student_time": 0.003796,
+    "reference_time": 0.002326,
+    "performance_ratio": 1.6319862424763543,
+    "output": "Test 1 (write lease): PASS\nTest 2 (conflict detect): PASS\nTest 3 (blocked): PASS\nTest 4 (release/re-grant): PASS\nTest 5 (multiple reads): PASS\nTest 6 (write vs read): PASS\nTest 7 (lease break): PASS\nTest 8 (stress 500 ops): PASS\nTest 9 (state consistency): PASS\nTest 10 (lease upgrade): PASS\nTest 11 (multiple files): PASS\nTest 12 (release non-existent): PASS\nScore: 12/12\nPERF_TIME: 0.003796\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

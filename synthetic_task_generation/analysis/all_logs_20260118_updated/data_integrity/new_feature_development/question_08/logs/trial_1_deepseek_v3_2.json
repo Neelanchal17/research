@@ -1,0 +1,40 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-13T01:22:14.299606",
+  "model": "sglang-deepseek-v3.2",
+  "question_path": "data_integrity/new_feature_development/question_08",
+  "input_tokens": 1534,
+  "output_tokens": 1367,
+  "llm_response": {
+    "code": "#include <stddef.h>\n#include <string.h>\n#include <stdint.h>\n\nstruct crypto_integrity_ctx;\n\n/* Provided by test harness */\nstruct crypto_shash;\nstruct key;\n\n/* Helper macros */\n#define IS_ERR(ptr) ((uintptr_t)(ptr) > (uintptr_t)4096)\n#define PTR_ERR(ptr) ((int)(intptr_t)(ptr))\n#define cpu_to_le64(x) (x)\n#define spin_lock_init(lock) do { } while (0)\n#define atomic64_set(var, val) do { *(var) = (val); } while (0)\n#define atomic64_inc(var) do { (*(var))++; } while (0)\n#define SHASH_DESC_ON_STACK(name, tfm) \\\n    struct shash_desc name; \\\n    name.tfm = (tfm);\n#define pr_warn(fmt, ...) /* nothing */\n\n/* Mock key functions */\nstruct key_type_logon;\nextern struct key *request_key(struct key_type_logon *, const char *, const char *);\nextern int key_validate(struct key *);\nextern void down_read(void *);\nextern void up_read(void *);\nextern void key_put(struct key *);\n\n/* Mock crypto functions */\nextern struct crypto_shash *crypto_alloc_shash(const char *, int, int);\nextern void crypto_free_shash(struct crypto_shash *);\nextern int crypto_shash_setkey(struct crypto_shash *, const void *, unsigned int);\nextern int crypto_shash_init(struct shash_desc *);\nextern int crypto_shash_update(struct shash_desc *, const void *, unsigned int);\nextern int crypto_shash_final(struct shash_desc *, void *);\nextern int crypto_memneq(const void *, const void *, size_t);\n\n#define HMAC_KEY_SIZE 32\n#define HMAC_TAG_SIZE 32\n\n/* Context structure defined in test harness */\nstruct crypto_integrity_ctx {\n    struct crypto_shash *hmac_tfm;\n    uint8_t master_key[HMAC_KEY_SIZE];\n    struct key *keyring_key;\n    /* spinlock_t lock; */\n    long long blocks_verified;\n    long long tamper_attempts;\n};\n\nstruct shash_desc {\n    struct crypto_shash *tfm;\n};\n\nstatic int crypto_integrity_init(struct crypto_integrity_ctx *ctx,\n                                 const char *key_description)\n{\n    struct key *key;\n    int ret;\n\n    spin_lock_init(&ctx->lock);\n    atomic64_set(&ctx->blocks_verified, 0);\n    atomic64_set(&ctx->tamper_attempts, 0);\n\n    ctx->hmac_tfm = crypto_alloc_shash(\"hmac(sha256)\", 0, 0);\n    if (IS_ERR(ctx->hmac_tfm))\n        return PTR_ERR(ctx->hmac_tfm);\n\n    key = request_key(&key_type_logon, key_description, NULL);\n    if (IS_ERR(key)) {\n        crypto_free_shash(ctx->hmac_tfm);\n        return PTR_ERR(key);\n    }\n\n    ret = key_validate(key);\n    if (ret == 0) {\n        down_read(&key->sem);\n        memcpy(ctx->master_key, key->payload.data[0], HMAC_KEY_SIZE);\n        up_read(&key->sem);\n    }\n\n    ctx->keyring_key = key;\n\n    ret = crypto_shash_setkey(ctx->hmac_tfm, ctx->master_key, HMAC_KEY_SIZE);\n    if (ret) {\n        key_put(key);\n        crypto_free_shash(ctx->hmac_tfm);\n        return ret;\n    }\n\n    return 0;\n}\n\nstatic int crypto_integrity_compute_hmac(struct crypto_integrity_ctx *ctx,\n                                         uint64_t sector,\n                                         const void *data, size_t len,\n                                         uint8_t *tag)\n{\n    SHASH_DESC_ON_STACK(desc, ctx->hmac_tfm);\n    uint64_t sector_le = cpu_to_le64(sector);\n    int ret;\n\n    desc.tfm = ctx->hmac_tfm;\n\n    ret = crypto_shash_init(&desc);\n    if (ret)\n        return ret;\n\n    ret = crypto_shash_update(&desc, (uint8_t *)&sector_le, sizeof(sector_le));\n    if (ret)\n        return ret;\n\n    ret = crypto_shash_update(&desc, data, len);\n    if (ret)\n        return ret;\n\n    return crypto_shash_final(&desc, tag);\n}\n\nstatic int crypto_integrity_verify_hmac(struct crypto_integrity_ctx *ctx,\n                                        uint64_t sector,\n                                        const void *data, size_t len,\n                                        const uint8_t *stored_tag)\n{\n    uint8_t computed_tag[HMAC_TAG_SIZE];\n    int ret;\n\n    ret = crypto_integrity_compute_hmac(ctx, sector, data, len, computed_tag);\n    if (ret)\n        return ret;\n\n    atomic64_inc(&ctx->blocks_verified);\n\n    if (crypto_memneq(computed_tag, stored_tag, HMAC_TAG_SIZE)) {\n        atomic64_inc(&ctx->tamper_attempts);\n        pr_warn(\"dm-integrity: HMAC mismatch at sector %llu - possible tampering\\n\",\n                (unsigned long long)sector);\n        return -5; /* -EBADMSG */\n    }\n\n    return 0;\n}\n"
+  },
+  "score": 0.8,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8,
+    "hmac_covered": true,
+    "key_derivation_covered": true,
+    "tamper_covered": true,
+    "performance_covered": false,
+    "hmac_keywords_found": [
+      "hmac",
+      "mac",
+      "sha256",
+      "compute_hmac",
+      "verify"
+    ],
+    "key_keywords_found": [
+      "key",
+      "master"
+    ],
+    "tamper_keywords_found": [
+      "tamper",
+      "log",
+      "integrity"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "prompt_length": 5525,
+  "total_tokens": 2901
+}

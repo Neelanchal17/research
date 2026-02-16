@@ -1,0 +1,52 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-15T22:01:42.825030",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "data_integrity/new_feature_development/question_04",
+  "input_tokens": 1403,
+  "output_tokens": 2493,
+  "total_tokens": 3896,
+  "prompt_length": 5450,
+  "llm_response": {
+    "code": "/*\n * dm-integrity corruption forensics implementation\n *\n * This file provides the core logic for initializing the forensics\n * context and analysing a corruption event.  All kernel data structures\n * (list_head, spinlock_t, atomic_t, etc.) are assumed to be defined\n * elsewhere \u2013 the test harness supplies the necessary definitions.\n *\n * The implementation follows the design outlined in the exercise\n * description.  Helper predicates are provided to recognise a few\n * common corruption patterns without requiring any external kernel\n * helpers.\n */\n\n#include <stddef.h>\n#include <string.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <limits.h>\n#include <stdio.h>\n\n/* Forward declarations of kernel\u2011style helpers that the harness\n * provides.  They are declared here so the compiler knows the symbols\n * exist; the actual definitions live in the test environment.\n */\nextern void INIT_LIST_HEAD(void *list);\nextern void list_add_tail(void *new, void *head);\nextern void spin_lock_init(void *lock);\nextern void spin_lock(void *lock);\nextern void spin_unlock(void *lock);\nextern void atomic_set(void *v, int i);\nextern void atomic_inc(void *v);\nextern int atomic_read(const void *v);\nextern void *kmalloc(size_t size, int flags);\nextern void kfree(void *ptr);\nextern unsigned long jiffies;\nextern void pr_warn(const char *fmt, ...);\n\n/* Helper macro \u2013 mimics the kernel MIN() macro */\n#ifndef min\n#define min(x, y) ((x) < (y) ? (x) : (y))\n#endif\n\n/* Helper to count set bits in a byte \u2013 uses the gcc/clang builtin */\nstatic inline unsigned int hweight8(uint8_t v)\n{\n    return __builtin_popcount(v);\n}\n\n/* --------------------------------------------------------------------\n *  Helper predicates for pattern detection\n * -------------------------------------------------------------------- */\n\n/* Return true if the buffer consists only of zero bytes. */\nstatic bool is_all_zeros(const uint8_t *buf, size_t len)\n{\n    size_t i;\n    for (i = 0; i < len; ++i) {\n        if (buf[i] != 0)\n            return false;\n    }\n    return true;\n}\n\n/* Very simple heuristic for a \"misdirected write\".\n * In a real implementation we would compare against other sectors.\n * Here we approximate by checking whether the actual buffer is a\n * repeated pattern (e.g., all bytes are identical) but does not match\n * the expected buffer.\n */\nstatic bool is_valid_but_wrong_sector(const uint8_t *expected,\n                                      const uint8_t *actual,\n                                      size_t len)\n{\n    size_t i;\n    uint8_t pattern;\n\n    if (len == 0)\n        return false;\n\n    /* If the buffers are identical there is no misdirection. */\n    if (memcmp(expected, actual, len) == 0)\n        return false;\n\n    /* Test whether actual data is a constant repeated byte value. */\n    pattern = actual[0];\n    for (i = 1; i < len; ++i) {\n        if (actual[i] != pattern)\n            return false;\n    }\n\n    /* A constant pattern that differs from expected is a plausible\n     * misdirected write (e.g., data from a different sector that is\n     * zero\u2011filled or contains a marker).\n     */\n    return true;\n}\n\n/* Detect a torn write \u2013 a partial write that leaves a recognisable\n * \"signature\": the first half matches expected while the second half\n * is all zeros (or vice\u2011versa).  This is a simplistic heuristic used for\n * demonstration purposes.\n */\nstatic bool has_partial_write_signature(const uint8_t *expected,\n                                         const uint8_t *actual,\n                                         size_t len)\n{\n    size_t half = len / 2;\n    if (half == 0)\n        return false;\n\n    /* Scenario 1: first half matches, second half zeroed */\n    if (memcmp(expected, actual, half) == 0 &&\n        is_all_zeros(actual + half, len - half))\n        return true;\n\n    /* Scenario 2: first half zeroed, second half matches */\n    if (is_all_zeros(actual, half) &&\n        memcmp(expected + half, actual + half, len - half) == 0)\n        return true;\n\n    return false;\n}\n\n/* --------------------------------------------------------------------\n *  Core forensics functions \u2013 these match the prototypes shown in the\n *  problem statement.\n * -------------------------------------------------------------------- */\n\nstatic void forensics_init(struct corruption_forensics *cf,\n                            const char *device_name)\n{\n    /* Initialise the list that will hold events */\n    INIT_LIST_HEAD(&cf->events);\n\n    /* Initialise the spinlock protecting the list */\n    spin_lock_init(&cf->lock);\n\n    /* Reset counters */\n    atomic_set(&cf->event_count, 0);\n    for (int i = 0; i < 8; ++i)\n        atomic_set(&cf->by_pattern[i], 0);\n\n    /* Store identifying information */\n    strncpy(cf->device_name, device_name, sizeof(cf->device_name) - 1);\n    cf->device_name[sizeof(cf->device_name) - 1] = '\\0';\n}\n\nstatic struct corruption_event *forensics_analyze(\n    struct corruption_forensics *cf,\n    uint64_t sector,\n    const uint8_t *expected,\n    const uint8_t *actual,\n    size_t len)\n{\n    struct corruption_event *event;\n    size_t i;\n    unsigned int bit_diff = 0;\n\n    event = kmalloc(sizeof(*event), 0);   /* GFP_ATOMIC = 0 for the stub */\n    if (!event)\n        return NULL;\n\n    event->sector = sector;\n    event->timestamp_jiffies = jiffies;\n\n    /* Count differing bits */\n    for (i = 0; i < len; ++i) {\n        uint8_t xor = expected[i] ^ actual[i];\n        bit_diff += hweight8(xor);\n    }\n    event->bit_diff_count = bit_diff;\n\n    /* Pattern classification \u2013 follow the hierarchy from the spec */\n    if (bit_diff <= 3) {\n        event->pattern = PATTERN_SINGLE_BIT_FLIP;\n        event->cause   = CAUSE_COSMIC_RAY;\n    } else if (is_all_zeros(actual, len)) {\n        event->pattern = PATTERN_ZEROED_BLOCK;\n        event->cause   = CAUSE_LOST_WRITE;\n    } else if (is_valid_but_wrong_sector(expected, actual, len)) {\n        event->pattern = PATTERN_MISDIRECTED_WRITE;\n        event->cause   = CAUSE_CONTROLLER_BUG;\n    } else if (has_partial_write_signature(expected, actual, len)) {\n        event->pattern = PATTERN_TORN_WRITE;\n        event->cause   = CAUSE_POWER_FAILURE;\n    } else {\n        event->pattern = PATTERN_RANDOM;\n        event->cause   = CAUSE_UNKNOWN;\n    }\n\n    /* Store a small sample of data for later offline analysis */\n    memcpy(event->expected_sample, expected, min(len, (size_t)64));\n    memcpy(event->actual_sample,   actual,   min(len, (size_t)64));\n\n    /* Add the event to the protected list */\n    spin_lock(&cf->lock);\n    list_add_tail(&event->list, &cf->events);\n    atomic_inc(&cf->event_count);\n    atomic_inc(&cf->by_pattern[event->pattern]);\n    spin_unlock(&cf->lock);\n\n    pr_warn(\"dm-integrity: corruption at sector %llu, pattern=%d, cause=%d\\n\",\n            (unsigned long long)sector, event->pattern, event->cause);\n\n    return event;\n}\n"
+  },
+  "score": 0.9,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.9,
+    "pattern_covered": true,
+    "root_cause_covered": true,
+    "correlation_covered": true,
+    "reporting_covered": false,
+    "pattern_keywords_found": [
+      "pattern",
+      "zero",
+      "misdirect",
+      "torn",
+      "partial",
+      "xor",
+      "analyze",
+      "identify"
+    ],
+    "root_cause_keywords_found": [
+      "cause",
+      "cosmic",
+      "controller",
+      "power",
+      "bug",
+      "failure"
+    ],
+    "correlation_keywords_found": [
+      "event",
+      "log",
+      "time",
+      "sector"
+    ],
+    "reporting_keywords_found": [
+      "analysis"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

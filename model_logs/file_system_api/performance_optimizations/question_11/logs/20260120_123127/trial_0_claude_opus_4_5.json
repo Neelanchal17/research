@@ -1,0 +1,37 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-20T12:33:32.828110",
+  "model": "claude-opus-4.5",
+  "run_timestamp": "20260120_123127",
+  "question_path": "file_system_api/performance_optimizations/question_11",
+  "input_tokens": 2260,
+  "output_tokens": 1789,
+  "total_tokens": 4049,
+  "llm_response": {
+    "code": "\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <sys/mman.h>\n#include <unistd.h>\n\n/**\n * Initializes the mmap manager for a file with the specified size.\n */\nvoid mm_init(struct mmap_manager *mm, int fd, u64 file_size) {\n    mm->fd = fd;\n    mm->file_size = file_size;\n    mm->region_count = 0;\n    mm->map_calls = 0;\n    mm->unmap_calls = 0;\n    mm->hits = 0;\n    \n    for (int i = 0; i < MAX_REGIONS; i++) {\n        mm->regions[i].file_offset = 0;\n        mm->regions[i].addr = NULL;\n        mm->regions[i].size = 0;\n        mm->regions[i].valid = 0;\n        mm->regions[i].access_count = 0;\n    }\n}\n\n/**\n * Accesses a file region, creating a mapping if needed with LRU eviction.\n */\nvoid* mm_access(struct mmap_manager *mm, u64 offset, size_t size) {\n    /* Validate parameters */\n    if (offset + size > mm->file_size) {\n        return NULL;\n    }\n    \n    /* Calculate the aligned region offset */\n    u64 region_offset = (offset / REGION_SIZE) * REGION_SIZE;\n    \n    /* Check if offset+size fits within a single region starting at region_offset */\n    u64 end_needed = offset + size;\n    u64 region_end = region_offset + REGION_SIZE;\n    \n    /* Determine actual region size (handle end of file) */\n    size_t actual_region_size = REGION_SIZE;\n    if (region_offset + actual_region_size > mm->file_size) {\n        actual_region_size = mm->file_size - region_offset;\n    }\n    \n    /* Search for existing mapping */\n    for (int i = 0; i < MAX_REGIONS; i++) {\n        if (mm->regions[i].valid && mm->regions[i].file_offset == region_offset) {\n            /* Cache hit */\n            mm->hits++;\n            mm->regions[i].access_count++;\n            \n            /* Return pointer to the requested offset within the region */\n            size_t offset_within_region = offset - region_offset;\n            return (char*)mm->regions[i].addr + offset_within_region;\n        }\n    }\n    \n    /* Cache miss - need to create new mapping */\n    int slot = -1;\n    \n    /* Find an empty slot */\n    for (int i = 0; i < MAX_REGIONS; i++) {\n        if (!mm->regions[i].valid) {\n            slot = i;\n            break;\n        }\n    }\n    \n    /* If no empty slot, perform LRU eviction */\n    if (slot == -1) {\n        int lru_idx = 0;\n        int min_access = mm->regions[0].access_count;\n        \n        for (int i = 1; i < MAX_REGIONS; i++) {\n            if (mm->regions[i].valid && mm->regions[i].access_count < min_access) {\n                min_access = mm->regions[i].access_count;\n                lru_idx = i;\n            }\n        }\n        \n        /* Unmap the LRU region */\n        if (mm->regions[lru_idx].addr != NULL) {\n            munmap(mm->regions[lru_idx].addr, mm->regions[lru_idx].size);\n            mm->unmap_calls++;\n        }\n        mm->regions[lru_idx].valid = 0;\n        mm->regions[lru_idx].addr = NULL;\n        mm->region_count--;\n        slot = lru_idx;\n    }\n    \n    /* Create new mapping */\n    void *addr = mmap(NULL, actual_region_size, PROT_READ | PROT_WRITE,\n                      MAP_SHARED, mm->fd, region_offset);\n    \n    if (addr == MAP_FAILED) {\n        return NULL;\n    }\n    \n    mm->map_calls++;\n    \n    /* Initialize the region */\n    mm->regions[slot].file_offset = region_offset;\n    mm->regions[slot].addr = addr;\n    mm->regions[slot].size = actual_region_size;\n    mm->regions[slot].valid = 1;\n    mm->regions[slot].access_count = 1;\n    mm->region_count++;\n    \n    /* Return pointer to the requested offset within the region */\n    size_t offset_within_region = offset - region_offset;\n    return (char*)addr + offset_within_region;\n}\n\n/**\n * Releases the mapping for a specific file offset.\n */\nvoid mm_release(struct mmap_manager *mm, u64 offset) {\n    /* Calculate the aligned region offset */\n    u64 region_offset = (offset / REGION_SIZE) * REGION_SIZE;\n    \n    /* Find and release the region */\n    for (int i = 0; i < MAX_REGIONS; i++) {\n        if (mm->regions[i].valid && mm->regions[i].file_offset == region_offset) {\n            if (mm->regions[i].addr != NULL) {\n                munmap(mm->regions[i].addr, mm->regions[i].size);\n                mm->unmap_calls++;\n            }\n            mm->regions[i].valid = 0;\n            mm->regions[i].addr = NULL;\n            mm->regions[i].size = 0;\n            mm->regions[i].access_count = 0;\n            mm->region_count--;\n            return;\n        }\n    }\n}\n\n/**\n * Unmaps and flushes all active mappings.\n */\nvoid mm_flush(struct mmap_manager *mm) {\n    for (int i = 0; i < MAX_REGIONS; i++) {\n        if (mm->regions[i].valid) {\n            if (mm->regions[i].addr != NULL) {\n                munmap(mm->regions[i].addr, mm->regions[i].size);\n                mm->unmap_calls++;\n            }\n            mm->regions[i].valid = 0;\n            mm->regions[i].addr = NULL;\n            mm->regions[i].size = 0;\n            mm->regions[i].access_count = 0;\n        }\n    }\n    mm->region_count = 0;\n}\n\n/**\n * Calculates the cache hit rate (hits / (hits + map_calls)).\n */\nfloat mm_hit_rate(struct mmap_manager *mm) {\n    int total = mm->hits + mm->map_calls;\n    if (total == 0) {\n        return 0.0f;\n    }\n    return (float)mm->hits / (float)total;\n}\n"
+  },
+  "score": 0.6499999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6499999999999999,
+    "compiled": true,
+    "tests_passed": 2,
+    "tests_total": 4,
+    "passed_tests": [
+      "cached region",
+      "LRU eviction"
+    ],
+    "failed_tests": [
+      "first access",
+      "hit rate 0.00"
+    ],
+    "correctness_score": 0.5,
+    "performance_score": 1.0,
+    "student_time": 9.926842,
+    "reference_time": 9.925431,
+    "performance_ratio": 1.000142160073452,
+    "output": "Test 1 (first access): FAIL\nTest 2 (cached region): PASS\nTest 3 (LRU eviction): PASS\nTest 4 (hit rate 0.00): FAIL\nScore: 2/4\nPERF_TIME: 9.926842\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,171 @@
+# New Feature Development Question 11: File Change Notification (Linux Kernel Compatible)
+
+## Background
+Linux provides inotify and fanotify for file change notification. The inotify API uses watch descriptors (`wd`) to monitor inodes for events. Events include `IN_CREATE`, `IN_DELETE`, `IN_MODIFY`, `IN_ACCESS`, etc. The `fsnotify` subsystem provides the underlying infrastructure. Watches are associated with `struct inode` and events are queued for reading via a file descriptor.
+
+**Linux Source Files Reference:**
+- `fs/notify/inotify/` - inotify implementation
+- `fs/notify/fsnotify.c` - Core notification framework
+- `include/linux/inotify.h` - Event constants
+
+## Task
+
+Add file change notification support similar to inotify.
+
+## Required Implementation
+
+You must implement the following functions in C using kernel-compatible types:
+
+```c
+#include <linux/types.h>
+
+#define EXT4_MAX_WATCHES 32
+#define EXT4_MAX_EVENTS 64
+
+/* Event masks (matching inotify) */
+#define IN_CREATE   0x00000100
+#define IN_DELETE   0x00000200
+#define IN_MODIFY   0x00000002
+#define IN_ACCESS   0x00000001
+#define IN_MOVE     0x00000040
+
+struct ext4_watch {
+    s32 wd;           /* Watch descriptor */
+    u32 i_ino;        /* Inode being watched */
+    u32 mask;         /* Events to watch for */
+    bool valid;
+};
+
+struct ext4_fsnotify_event {
+    s32 wd;
+    u32 i_ino;
+    u32 mask;         /* Event that occurred */
+    bool valid;
+};
+
+struct ext4_notify_group {
+    struct ext4_watch watches[EXT4_MAX_WATCHES];
+    struct ext4_fsnotify_event events[EXT4_MAX_EVENTS];
+    u32 watch_count;
+    u32 event_head;
+    u32 event_tail;
+    u32 next_wd;
+};
+
+/**
+ * Initialize the notification system to an empty state.
+ * @param ns Pointer to the notify_system structure to initialize
+ */
+void notify_init(struct notify_system *ns);
+
+/**
+ * Add a watch for file events on an inode.
+ * @param ns Pointer to the notify_system structure
+ * @param inode Inode number to watch
+ * @param mask Bitmask of events to watch for (EVENT_CREATE, EVENT_DELETE, etc.)
+ * @return Watch descriptor (>=0) on success, -1 if watch table is full
+ */
+int notify_add_watch(struct notify_system *ns, int inode, uint32_t mask);
+
+/**
+ * Remove a previously added watch.
+ * @param ns Pointer to the notify_system structure
+ * @param watch_id Watch descriptor to remove
+ * @return 0 on success, -1 if watch_id not found
+ */
+int notify_remove_watch(struct notify_system *ns, int watch_id);
+
+/**
+ * Emit an event for an inode, notifying any matching watches.
+ * @param ns Pointer to the notify_system structure
+ * @param inode Inode number where the event occurred
+ * @param event_type Type of event that occurred (EVENT_CREATE, EVENT_DELETE, etc.)
+ */
+void notify_emit(struct notify_system *ns, int inode, uint32_t event_type);
+
+/**
+ * Poll for the next pending event.
+ * @param ns Pointer to the notify_system structure
+ * @param event Pointer to fs_event structure to store the event
+ * @return 0 on success (event copied to output), -1 if no events pending
+ */
+int notify_poll(struct notify_system *ns, struct fs_event *event);
+
+/**
+ * Get the number of pending events in the queue.
+ * @param ns Pointer to the notify_system structure
+ * @return Number of pending events in the queue
+ */
+int notify_pending(struct notify_system *ns);
+```
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define MAX_WATCHES 16
+#define MAX_EVENTS 32
+
+typedef enum {
+    EVENT_CREATE = 0x01,
+    EVENT_DELETE = 0x02,
+    EVENT_MODIFY = 0x04,
+    EVENT_ACCESS = 0x08,
+    EVENT_MOVE   = 0x10
+} EventMask;
+
+struct watch_entry {
+    int inode;
+    uint32_t mask;
+    bool valid;
+};
+
+struct fs_event {
+    int watch_id;
+    int inode;
+    uint32_t event_type;
+    bool valid;
+};
+
+struct notify_system {
+    struct watch_entry watches[MAX_WATCHES];
+    struct fs_event events[MAX_EVENTS];
+    int watch_count;
+    int event_head;
+    int event_tail;
+};
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, file operations work correctly
+2. **Space Efficiency (30%)**: Fragmentation, utilization
+3. **Performance (30%)**: Read/write/seek times
+
+Different allocation and indexing algorithms may achieve different efficiency scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

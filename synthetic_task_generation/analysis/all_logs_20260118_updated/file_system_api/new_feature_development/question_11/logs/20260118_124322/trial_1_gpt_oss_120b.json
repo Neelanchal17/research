@@ -1,0 +1,45 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-18T12:44:26.303493",
+  "model": "gpt_oss_120b",
+  "run_timestamp": "20260118_124322",
+  "question_path": "file_system_api/new_feature_development/question_11",
+  "input_tokens": 1537,
+  "output_tokens": 2783,
+  "total_tokens": 4320,
+  "llm_response": {
+    "code": "/*\n * Asynchronous I/O Queue implementation (kernel\u2011style API)\n *\n * The implementation follows the specifications given in the problem\n * description.  It uses only the types and constants supplied by the test\n * harness and the standard C library.\n */\n\n#include <stddef.h>   /* for size_t */\n#include <string.h>   /* for memcpy */\n#include <stdbool.h>\n#include <errno.h>\n\n/* Forward declarations of the types that are provided by the harness */\n/*\ntypedef uint8_t  u8;\ntypedef uint16_t u16;\ntypedef uint32_t u32;\ntypedef uint64_t u64;\ntypedef int8_t   s8;\ntypedef int16_t  s16;\ntypedef int32_t  s32;\ntypedef int64_t  s64;\n\n#define MAX_REQUESTS 256\n#define MAX_DATA 4096\n\ntypedef enum {\n    AIO_READ,\n    AIO_WRITE,\n    AIO_SYNC\n} aio_op_t;\n\ntypedef enum {\n    AIO_PENDING,\n    AIO_IN_PROGRESS,\n    AIO_COMPLETED,\n    AIO_ERROR\n} aio_status_t;\n\ntypedef struct {\n    int id;\n    int fd;\n    aio_op_t op;\n    size_t offset;\n    size_t length;\n    uint8_t data[MAX_DATA];\n    aio_status_t status;\n    int priority;\n    ssize_t result;\n    bool in_use;\n} aio_request_t;\n\ntypedef struct {\n    aio_request_t requests[MAX_REQUESTS];\n    int next_id;\n    int pending_count;\n    int completed_count;\n} aio_queue_t;\n*/\n\n/* --------------------------------------------------------------------- */\n/* Helper: locate a request by its id. Returns pointer or NULL. */\nstatic aio_request_t *find_req(aio_queue_t *q, s32 id)\n{\n    int i;\n    for (i = 0; i < MAX_REQUESTS; ++i) {\n        if (q->requests[i].in_use && q->requests[i].id == id)\n            return &q->requests[i];\n    }\n    return NULL;\n}\n\n/* --------------------------------------------------------------------- */\nvoid aio_init(aio_queue_t *q)\n{\n    int i;\n    if (!q)\n        return;\n    q->next_id = 0;\n    q->pending_count = 0;\n    q->completed_count = 0;\n    for (i = 0; i < MAX_REQUESTS; ++i) {\n        q->requests[i].in_use = false;\n    }\n}\n\n/* --------------------------------------------------------------------- */\nstatic int allocate_slot(aio_queue_t *q)\n{\n    int i;\n    for (i = 0; i < MAX_REQUESTS; ++i) {\n        if (!q->requests[i].in_use)\n            return i;\n    }\n    return -1; /* no free slot */\n}\n\ns32 aio_submit_read(aio_queue_t *q, int fd, size_t offset, size_t length, int priority)\n{\n    int slot;\n    aio_request_t *r;\n\n    if (!q || length > MAX_DATA)\n        return -1;\n\n    slot = allocate_slot(q);\n    if (slot < 0)\n        return -1;            /* queue full */\n\n    r = &q->requests[slot];\n    r->id = q->next_id++;\n    r->fd = fd;\n    r->op = AIO_READ;\n    r->offset = offset;\n    r->length = length;\n    r->priority = priority;\n    r->status = AIO_PENDING;\n    r->result = 0;\n    r->in_use = true;\n    /* data buffer is not used for reads; zero it for cleanliness */\n    memset(r->data, 0, sizeof(r->data));\n\n    q->pending_count++;\n    return r->id;\n}\n\ns32 aio_submit_write(aio_queue_t *q, int fd, size_t offset, const char *data, size_t length, int priority)\n{\n    int slot;\n    aio_request_t *r;\n\n    if (!q || !data || length > MAX_DATA)\n        return -1;\n\n    slot = allocate_slot(q);\n    if (slot < 0)\n        return -1;            /* queue full */\n\n    r = &q->requests[slot];\n    r->id = q->next_id++;\n    r->fd = fd;\n    r->op = AIO_WRITE;\n    r->offset = offset;\n    r->length = length;\n    r->priority = priority;\n    r->status = AIO_PENDING;\n    r->result = 0;\n    r->in_use = true;\n    memcpy(r->data, data, length);\n    if (length < MAX_DATA)\n        memset(r->data + length, 0, MAX_DATA - length);\n\n    q->pending_count++;\n    return r->id;\n}\n\naio_status_t aio_get_status(aio_queue_t *q, s32 req_id)\n{\n    aio_request_t *r;\n    if (!q)\n        return AIO_ERROR;\n    r = find_req(q, req_id);\n    if (!r)\n        return AIO_ERROR;\n    return r->status;\n}\n\nssize_t aio_wait(aio_queue_t *q, s32 req_id)\n{\n    aio_request_t *r;\n    if (!q)\n        return -EINVAL;\n    r = find_req(q, req_id);\n    if (!r)\n        return -EINVAL;\n\n    /* Simple busy\u2011wait simulation: keep processing pending requests until\n       the target request reaches a terminal state. */\n    while (r->status == AIO_PENDING || r->status == AIO_IN_PROGRESS) {\n        s32 processed = aio_process_one(q);\n        if (processed < 0) {\n            /* No more work to do \u2013 break to avoid infinite loop. */\n            break;\n        }\n        /* If the processed request is the one we are waiting for, its\n           status will be updated inside aio_process_one, so the loop will\n           exit on the next iteration. */\n    }\n\n    if (r->status == AIO_COMPLETED)\n        return r->result;\n    else if (r->status == AIO_ERROR)\n        return -EINVAL;   /* generic error code for the harness */\n    else\n        return -EIO;      /* unexpected state */\n}\n\ns32 aio_process_one(aio_queue_t *q)\n{\n    int i, selected = -1;\n    int highest_prio = -1;\n\n    if (!q)\n        return -1;\n\n    /* Find the highest\u2011priority pending request. */\n    for (i = 0; i < MAX_REQUESTS; ++i) {\n        aio_request_t *r = &q->requests[i];\n        if (r->in_use && r->status == AIO_PENDING) {\n            if (r->priority > highest_prio ||\n                (r->priority == highest_prio && (selected == -1 || r->id < q->requests[selected].id))) {\n                highest_prio = r->priority;\n                selected = i;\n            }\n        }\n    }\n\n    if (selected == -1)\n        return -1;   /* nothing to do */\n\n    aio_request_t *req = &q->requests[selected];\n    /* Mark as in\u2011progress, then immediately complete (simulation). */\n    req->status = AIO_IN_PROGRESS;\n\n    /* Simulate the operation. For this educational model we just pretend\n       that the I/O always succeeds and transfers the requested number of\n       bytes. */\n    switch (req->op) {\n        case AIO_READ:\n        case AIO_WRITE:\n            req->result = (ssize_t)req->length;\n            break;\n        case AIO_SYNC:\n            req->result = 0;\n            break;\n        default:\n            req->result = -EINVAL;\n            req->status = AIO_ERROR;\n            q->pending_count--;\n            q->completed_count++;\n            return req->id;\n    }\n\n    req->status = AIO_COMPLETED;\n    q->pending_count--;\n    q->completed_count++;\n    return req->id;\n}\n\nint aio_cancel(aio_queue_t *q, s32 req_id)\n{\n    aio_request_t *r;\n    if (!q)\n        return -1;\n    r = find_req(q, req_id);\n    if (!r)\n        return -1;\n    if (r->status != AIO_PENDING)\n        return -1;   /* cannot cancel if already in\u2011progress or finished */\n\n    r->status = AIO_ERROR;\n    r->result = -ECANCELED;\n    q->pending_count--;\n    q->completed_count++;\n    return 0;\n}\n\nu32 aio_pending_count(aio_queue_t *q)\n{\n    if (!q)\n        return 0;\n    return (u32)q->pending_count;\n}\n"
+  },
+  "score": 0.9416666666666667,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.9416666666666667,
+    "compiled": true,
+    "tests_passed": 11,
+    "tests_total": 12,
+    "passed_tests": [
+      "submit read",
+      "submit write",
+      "pending status",
+      "process one",
+      "completed status",
+      "cancel",
+      "stress 500 ops",
+      "cancel+process",
+      "write request",
+      "unique IDs",
+      "cancel completed"
+    ],
+    "failed_tests": [
+      "priority"
+    ],
+    "correctness_score": 0.9166666666666666,
+    "performance_score": 1.0,
+    "student_time": 0.013201,
+    "reference_time": 0.410131,
+    "performance_ratio": 0.03218727674816095,
+    "output": "Test 1 (submit read): PASS\nTest 2 (submit write): PASS\nTest 3 (pending status): PASS\nTest 4 (process one): PASS\nTest 5 (completed status): PASS\nTest 6 (cancel): PASS\nTest 7 (priority): FAIL (processed=0, expected=1)\nTest 8 (stress 500 ops): PASS\nTest 9 (cancel+process): PASS\nTest 10 (write request): PASS\nTest 11 (unique IDs): PASS\nTest 12 (cancel completed): PASS\nScore: 11/12\nPERF_TIME: 0.013201\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

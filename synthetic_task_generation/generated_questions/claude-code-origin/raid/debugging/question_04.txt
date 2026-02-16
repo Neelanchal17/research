@@ -1,0 +1,154 @@
+# Debugging Question 4: RAID-5 Incorrect Parity Disk Calculation
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** RAID, RAID-5, Parity Rotation, Mapping Bug
+**Language:** C
+
+**Context:**
+The following RAID-5 parity rotation function has a bug that causes the parity
+disk to be calculated incorrectly for certain stripes, leading to data corruption.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <string.h>
+  3
+  4  #define NUM_DISKS 5
+  5  #define BLOCKS_PER_DISK 1000
+  6
+  7  struct raid5_config {
+  8      int num_disks;
+  9      int rotation;  /* left-symmetric, left-asymmetric, etc. */
+ 10  };
+ 11
+ 12  /* Get parity disk for a given stripe - left-symmetric layout */
+ 13  int get_parity_disk(struct raid5_config *cfg, int stripe_num) {
+ 14      /* Bug: Using modulo of stripe by (num_disks - 1) instead of num_disks */
+ 15      return stripe_num % (cfg->num_disks - 1);
+ 16  }
+ 17
+ 18  /* Map logical block to physical disk */
+ 19  int get_data_disk(struct raid5_config *cfg, int logical_block) {
+ 20      int data_disks = cfg->num_disks - 1;
+ 21      int stripe = logical_block / data_disks;
+ 22      int pos_in_stripe = logical_block % data_disks;
+ 23      int parity_disk = get_parity_disk(cfg, stripe);
+ 24
+ 25      /* Data disk: skip parity disk */
+ 26      if (pos_in_stripe >= parity_disk) {
+ 27          return pos_in_stripe + 1;
+ 28      }
+ 29      return pos_in_stripe;
+ 30  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 15 (should be modulo num_disks, not num_disks - 1)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 13  int get_parity_disk(struct raid5_config *cfg, int stripe_num) {
+ 14      /* Correct: Parity rotates across ALL disks */
+ 15      return stripe_num % cfg->num_disks;
+ 16  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define NUM_DISKS 5
+
+struct raid5_config {
+    int num_disks;
+    int rotation;
+};
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+int main() {
+    struct raid5_config cfg = {NUM_DISKS, 0};
+    int passed = 0;
+
+    /* Test 1: Parity rotation covers all 5 disks */
+    int parity_on_disk[NUM_DISKS] = {0};
+    for (int s = 0; s < NUM_DISKS; s++) {
+        int pd = get_parity_disk(&cfg, s);
+        parity_on_disk[pd] = 1;
+    }
+    int all_covered = 1;
+    for (int d = 0; d < NUM_DISKS; d++) {
+        if (!parity_on_disk[d]) all_covered = 0;
+    }
+    if (all_covered) {
+        printf("Test 1 (parity rotation): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (parity rotation): FAIL\n");
+    }
+
+    /* Test 2: Parity disk 0 for stripe 0 */
+    if (get_parity_disk(&cfg, 0) == 0) {
+        printf("Test 2 (stripe 0 parity): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (stripe 0 parity): FAIL (got %d)\n",
+               get_parity_disk(&cfg, 0));
+    }
+
+    /* Test 3: Parity disk 4 for stripe 4 */
+    if (get_parity_disk(&cfg, 4) == 4) {
+        printf("Test 3 (stripe 4 parity): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (stripe 4 parity): FAIL (got %d)\n",
+               get_parity_disk(&cfg, 4));
+    }
+
+    /* Test 4: Data disk mapping avoids parity */
+    int data_disk = get_data_disk(&cfg, 0);
+    int parity = get_parity_disk(&cfg, 0);
+    if (data_disk != parity && data_disk < NUM_DISKS) {
+        printf("Test 4 (data avoids parity): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (data avoids parity): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+
+    if "15" in line_answer:
+        score += 0.3
+
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+
+    return {
+        "score": score,
+        "line_correct": "15" in line_answer,
+        "compiled": result.success,
+        "tests_passed": result.passed,
+        "tests_total": result.total
+    }
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

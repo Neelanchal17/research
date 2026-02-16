@@ -1,0 +1,211 @@
+# New Feature Development Question 11: Asynchronous I/O Queue
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** File System API, Async I/O, Request Queue
+**Language:** C
+
+**Task:**
+Implement an asynchronous I/O request queue that can batch and prioritize
+file operations.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_REQUESTS 256
+#define MAX_DATA 4096
+
+typedef enum {
+    AIO_READ,
+    AIO_WRITE,
+    AIO_SYNC
+} aio_op_t;
+
+typedef enum {
+    AIO_PENDING,
+    AIO_IN_PROGRESS,
+    AIO_COMPLETED,
+    AIO_ERROR
+} aio_status_t;
+
+typedef struct {
+    int id;
+    int fd;
+    aio_op_t op;
+    size_t offset;
+    size_t length;
+    uint8_t data[MAX_DATA];
+    aio_status_t status;
+    int priority;       /* Lower = higher priority */
+    ssize_t result;     /* Bytes transferred or error */
+    bool in_use;
+} aio_request_t;
+
+typedef struct {
+    aio_request_t requests[MAX_REQUESTS];
+    int next_id;
+    int pending_count;
+    int completed_count;
+} aio_queue_t;
+
+/* Initialize AIO queue */
+void aio_init(aio_queue_t *q);
+
+/* Submit async read request. Returns request ID or -1 */
+int aio_submit_read(aio_queue_t *q, int fd, size_t offset, size_t length, int priority);
+
+/* Submit async write request. Returns request ID or -1 */
+int aio_submit_write(aio_queue_t *q, int fd, size_t offset,
+                     const void *data, size_t length, int priority);
+
+/* Get status of request */
+aio_status_t aio_get_status(aio_queue_t *q, int req_id);
+
+/* Wait for request completion. Returns result. */
+ssize_t aio_wait(aio_queue_t *q, int req_id);
+
+/* Process one pending request (simulate completion) */
+int aio_process_one(aio_queue_t *q);
+
+/* Cancel pending request */
+int aio_cancel(aio_queue_t *q, int req_id);
+
+/* Get count of pending requests */
+int aio_pending_count(aio_queue_t *q);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+#define MAX_REQUESTS 256
+#define MAX_DATA 4096
+
+typedef enum {
+    AIO_READ,
+    AIO_WRITE,
+    AIO_SYNC
+} aio_op_t;
+
+typedef enum {
+    AIO_PENDING,
+    AIO_IN_PROGRESS,
+    AIO_COMPLETED,
+    AIO_ERROR
+} aio_status_t;
+
+typedef struct {
+    int id;
+    int fd;
+    aio_op_t op;
+    size_t offset;
+    size_t length;
+    uint8_t data[MAX_DATA];
+    aio_status_t status;
+    int priority;
+    ssize_t result;
+    bool in_use;
+} aio_request_t;
+
+typedef struct {
+    aio_request_t requests[MAX_REQUESTS];
+    int next_id;
+    int pending_count;
+    int completed_count;
+} aio_queue_t;
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    aio_queue_t q;
+
+    /* Test 1: Submit read request */
+    aio_init(&q);
+    int r1 = aio_submit_read(&q, 1, 0, 4096, 5);
+    if (r1 >= 0 && aio_pending_count(&q) == 1) {
+        printf("Test 1 (submit read): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (submit read): FAIL\n");
+    }
+
+    /* Test 2: Submit write request */
+    char data[] = "test data";
+    int r2 = aio_submit_write(&q, 1, 0, data, 9, 3);
+    if (r2 >= 0 && r2 != r1 && aio_pending_count(&q) == 2) {
+        printf("Test 2 (submit write): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (submit write): FAIL\n");
+    }
+
+    /* Test 3: Status is pending */
+    if (aio_get_status(&q, r1) == AIO_PENDING) {
+        printf("Test 3 (pending status): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (pending status): FAIL\n");
+    }
+
+    /* Test 4: Process request */
+    int processed = aio_process_one(&q);
+    if (processed >= 0 && aio_pending_count(&q) == 1) {
+        printf("Test 4 (process one): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (process one): FAIL\n");
+    }
+
+    /* Test 5: Completed status */
+    if (aio_get_status(&q, processed) == AIO_COMPLETED) {
+        printf("Test 5 (completed status): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (completed status): FAIL\n");
+    }
+
+    /* Test 6: Cancel request */
+    int r3 = aio_submit_read(&q, 2, 100, 1000, 10);
+    int ret = aio_cancel(&q, r3);
+    if (ret == 0 && aio_pending_count(&q) == 1) {
+        printf("Test 6 (cancel): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (cancel): FAIL\n");
+    }
+
+    /* Test 7: Priority processing (higher priority first) */
+    aio_init(&q);
+    int low = aio_submit_read(&q, 1, 0, 100, 10);
+    int high = aio_submit_read(&q, 1, 0, 100, 1);
+    processed = aio_process_one(&q);
+    if (processed == high) {  /* High priority processed first */
+        printf("Test 7 (priority): PASS\n");
+        passed++;
+    } else {
+        printf("Test 7 (priority): FAIL (processed=%d, expected=%d)\n", processed, high);
+    }
+
+    printf("Score: %d/7\n", passed);
+    return passed == 7 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 7, "passed": result.passed, "total": 7}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 7 points
+- Pass threshold: 7/7 (100%)

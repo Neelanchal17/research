@@ -1,0 +1,117 @@
+# Network Operation Error Handling Issue
+
+## Background
+NFS operations may timeout due to network issues. The client must properly handle timeouts and either retry the operation or report an error. Failing to handle timeouts can leave operations in an inconsistent state.
+
+## Problem Description
+During network instability, clients report that file writes appear to succeed but data is actually lost. The application receives success responses even when the server never received the write request.
+
+## Context
+RPC calls occasionally timeout even though the network is healthy. Increasing the timeout doesn't help; the calls never complete.
+
+
+## Buggy Code
+```c
+ 1  #include <stdint.h>
+ 2  #include <errno.h>
+ 3  #include <stdbool.h>
+ 4  #define RPC_TIMEOUT -110
+ 5  #define RPC_SUCCESS 0
+ 6  #define MAX_RETRIES 3
+ 7  typedef struct {
+ 8      uint64_t offset;
+ 9      size_t count;
+10      char *data;
+11  } write_args_t;
+12  typedef struct {
+13      size_t bytes_written;
+14      int status;
+15  } write_result_t;
+16  int rpc_write(write_args_t *args, write_result_t *result);
+17  int nfs_write(uint64_t offset, const char *data, size_t count) {
+18      write_args_t args = {
+19          .offset = offset,
+20          .count = count,
+21          .data = (char *)data
+22      };
+23      write_result_t result;
+24      int retries = 0;
+25      int rpc_status;
+26      do {
+27          rpc_status = rpc_write(&args, &result);
+28          if (rpc_status == RPC_SUCCESS) {
+29              break;
+30          }
+31          retries++;
+32      } while (retries < MAX_RETRIES);
+33      return result.bytes_written;
+34  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Network congestion detection wrong at line 21
+B) Missing error return at lines 17-34 - returns bytes_written even on failure without checking final status
+C) Socket buffer full at line 28
+D) Thread pool exhaustion at line 27
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <errno.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define RPC_TIMEOUT -110
+#define RPC_SUCCESS 0
+#define MAX_RETRIES 3
+#define ETIMEDOUT 110
+
+typedef struct {
+    uint64_t offset;
+    size_t count;
+    char *data;
+} write_args_t;
+
+typedef struct {
+    size_t bytes_written;
+    int status;
+} write_result_t;
+
+/* Helper functions provided by test harness */
+int rpc_write(write_args_t *args, write_result_t *result);
+void reset_rpc_simulation(int fail_count);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

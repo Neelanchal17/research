@@ -1,0 +1,29 @@
+# AFS Specific Schedule Analysis
+
+## Background
+
+The Andrew File System (AFS) uses a callback-based cache coherence protocol. The afs.py simulator allows you to specify exact schedules using the -S flag. The schedule string indicates which client runs next at each step, where '0' means client 0 runs and '1' means client 1 runs. The schedule repeats if it's shorter than the total number of operations. For example:
+- -S 01: Alternates between client 0 and client 1
+- -S 100011: Client 0 runs once, then 0 again, then 0 again, then 1, then 1, then 1
+- The schedule wraps around if needed Combined with the -A flag for workloads, you can deterministically control the exact interleaving of operations.
+
+## Question
+
+Now let's construct some specific schedules. When running with the -A oa1:w1:c1,oa1:r1:c1 flag, also run with the following schedules: -S 01, -S 100011, -S 011100, and others of which you can think. What value will client 1 read?
+
+## Expected Answer
+
+Workload: Client 0 does open-write-close, Client 1 does open-read-close on file 'a'.
+File 'a' starts with value 0; Client 0's write changes it to 1. **Schedule -S 01 (alternating):**
+Order: c0-open, c1-open, c0-write, c1-read, c0-close, c1-close
+- c1 opens before c0 closes, so c1 gets value 0 from server
+- c1 reads: **0** **Schedule -S 100011:**
+Order: c0-open, c0-write, c0-close, c1-open, c1-read, c1-close
+- c0 completes entirely first, flushes value 1 to server
+- c1 opens after c0 closes, fetches value 1
+- c1 reads: **1** **Schedule -S 011100:**
+Order: c0-open, c1-open, c1-read, c1-close, c0-write, c0-close
+- c1 opens and reads before c0 even writes
+- c1 reads: **0** Key insight: Client 1 reads 1 only if its open operation happens AFTER client 0's close operation (which flushes the written value to the server). Otherwise, client 1 reads the old value 0. Other schedules to try:
+- -S 000111: c1 reads 1 (c0 finishes first)
+- -S 010101: c1 reads 0 (c1 opens before c0 closes)

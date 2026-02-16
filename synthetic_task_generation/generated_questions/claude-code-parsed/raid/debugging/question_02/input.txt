@@ -1,0 +1,127 @@
+# Task: Linux md RAID-0 Striping Issue
+
+## Background
+The RAID-0 mapping problem requires translating logical block addresses to physical disk locations. For striping with N disks and a given stripe size, the disk number is determined by (logical_position / stripe_size) % N, and the offset within that disk depends on which stripe round we are in. Careful arithmetic is essential when handling stripe boundaries and calculating disk offsets.
+
+In the Linux kernel, RAID-0 address mapping is implemented in `drivers/md/raid0.c`. The `raid0_make_request()` function calculates the target disk and offset using `sector_div()` for division. The `strip_zone` structure handles cases where disks have different sizes.
+
+**Language:** C (Linux Kernel Module Style)
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** struct raid, RAID-0, Striping, Off-by-One Error, Linux md
+
+**Linux Source Files to Reference:**
+- `drivers/md/raid0.c` - Stripe mapping in raid0_make_request()
+- `drivers/md/md.h` - sector_t and related types
+- `include/linux/raid/md_u.h` - struct raid user-space interface
+
+## Context
+A RAID-0 array reports successful writes, but reading back shows data from wrong stripe positions. Data appears shifted or interleaved incorrectly.
+
+
+## Buggy Code
+
+```c
+ 1  #ifndef __KERNEL__
+ 2  #include <stdio.h>
+ 3  #include <stdlib.h>
+ 4  #include <string.h>
+ 5  #include <stdint.h>
+ 6  #include <stdbool.h>
+ 7
+ 8  typedef uint8_t  u8;
+ 9  typedef uint32_t u32;
+10  typedef uint64_t u64;
+11
+12  #endif
+13
+14  #define NUM_DISKS 4
+15  #define STRIPE_SIZE 4096
+16  #define BLOCKS_PER_DISK 1000
+17
+18  struct raid0_array {
+19      u8 disks[NUM_DISKS][BLOCKS_PER_DISK * STRIPE_SIZE];
+20  };
+21
+22  int raid0_read(Raid0Array *array, u64 offset,
+23                 u8 *buffer, u32 length) {
+24      u32 bytes_read = 0;
+25
+26      while (bytes_read < length) {
+27          u64 logical_pos = offset + bytes_read;
+28          u64 stripe_num = logical_pos / STRIPE_SIZE;
+29          u64 stripe_offset = logical_pos % STRIPE_SIZE;
+30
+31          int disk = stripe_num % NUM_DISKS;
+32          u64 disk_block = stripe_num / NUM_DISKS;
+33          u32 bytes_in_stripe = STRIPE_SIZE - stripe_offset;
+34          u32 to_read = length - bytes_read;
+35          if (to_read > bytes_in_stripe) {
+36              to_read = bytes_in_stripe;
+37          }
+38          u64 disk_offset = disk_block * STRIPE_SIZE + stripe_offset + 1;
+39
+40          memcpy(buffer + bytes_read,
+41                 array->disks[disk] + disk_offset,
+42                 to_read);
+43
+44          bytes_read += to_read;
+45      }
+46
+47      return 0;
+48  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Stripe count overflow at line 28
+B) Disk offset calculation error at line 38 - adds spurious +1 causing off-by-one in disk offset
+C) Block size mismatch at line 15
+D) Chunk size boundary error at line 33
+
+## Part 2 - FIX_IMPLEMENTATION
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define NUM_DISKS 4
+#define STRIPE_SIZE 8
+#define BLOCKS_PER_DISK 100
+
+struct raid0_array {
+    uint8_t disks[NUM_DISKS][BLOCKS_PER_DISK * STRIPE_SIZE];
+};
+
+/* Function prototypes */
+
+/**
+ * raid0_read - Read data from a RAID-0 array spanning multiple stripes.
+ * @param array Pointer to the raid0_array structure
+ * @param offset Starting byte offset in the logical address space
+ * @param buffer Pointer to buffer where read data will be stored
+ * @param length Number of bytes to read
+ * @return 0 on success
+ */
+int raid0_read(struct raid0_array *array, uint64_t offset, uint8_t *buffer, size_t length);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.

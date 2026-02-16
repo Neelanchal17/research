@@ -1,0 +1,153 @@
+# New Feature Development Question 2: Incremental Checkpoint
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Medium
+**Topics:** LFS, Checkpoint Region, Incremental Updates
+**Language:** C
+
+**Task:**
+Implement incremental checkpoint updates that only write changed imap pieces to reduce checkpoint overhead.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_IMAP_PIECES 16
+#define INODES_PER_PIECE 64
+
+typedef struct {
+    int32_t addrs[INODES_PER_PIECE];
+    bool dirty;
+} ImapPiece;
+
+typedef struct {
+    ImapPiece pieces[MAX_IMAP_PIECES];
+    int32_t piece_disk_addrs[MAX_IMAP_PIECES];
+    uint32_t last_checkpoint_time;
+    uint32_t current_time;
+    int dirty_count;
+    int checkpoint_count;
+} IncrementalCP;
+
+/* Initialize incremental checkpoint */
+void icp_init(IncrementalCP *icp);
+
+/* Update inode address (marks piece as dirty) */
+void icp_update_inode(IncrementalCP *icp, int inode_num, int32_t disk_addr);
+
+/* Create incremental checkpoint. Returns pieces written */
+int icp_checkpoint(IncrementalCP *icp, int32_t next_disk_addr);
+
+/* Get count of dirty pieces */
+int icp_get_dirty_count(IncrementalCP *icp);
+
+/* Get checkpoint count */
+int icp_get_checkpoint_count(IncrementalCP *icp);
+
+/* Advance time */
+void icp_tick(IncrementalCP *icp);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_IMAP_PIECES 16
+#define INODES_PER_PIECE 64
+
+typedef struct {
+    int32_t addrs[INODES_PER_PIECE];
+    bool dirty;
+} ImapPiece;
+
+typedef struct {
+    ImapPiece pieces[MAX_IMAP_PIECES];
+    int32_t piece_disk_addrs[MAX_IMAP_PIECES];
+    uint32_t last_checkpoint_time;
+    uint32_t current_time;
+    int dirty_count;
+    int checkpoint_count;
+} IncrementalCP;
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    IncrementalCP icp;
+
+    /* Test 1: Update marks piece dirty */
+    icp_init(&icp);
+    icp_update_inode(&icp, 0, 100);
+    if (icp_get_dirty_count(&icp) == 1) {
+        printf("Test 1 (dirty marking): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (dirty marking): FAIL\n");
+    }
+
+    /* Test 2: Multiple updates to same piece */
+    icp_update_inode(&icp, 1, 101);  /* Same piece as inode 0 */
+    if (icp_get_dirty_count(&icp) == 1) {
+        printf("Test 2 (same piece): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (same piece): FAIL\n");
+    }
+
+    /* Test 3: Updates to different pieces */
+    icp_update_inode(&icp, 64, 200);  /* Different piece */
+    if (icp_get_dirty_count(&icp) == 2) {
+        printf("Test 3 (diff pieces): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (diff pieces): FAIL\n");
+    }
+
+    /* Test 4: Checkpoint clears dirty flags */
+    int written = icp_checkpoint(&icp, 1000);
+    if (written == 2 && icp_get_dirty_count(&icp) == 0) {
+        printf("Test 4 (checkpoint clears): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (checkpoint clears): FAIL\n");
+    }
+
+    /* Test 5: Incremental - only dirty pieces written */
+    icp_update_inode(&icp, 0, 300);
+    written = icp_checkpoint(&icp, 1100);
+    if (written == 1) {
+        printf("Test 5 (incremental): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (incremental): FAIL (wrote %d)\n", written);
+    }
+
+    /* Test 6: Checkpoint count */
+    if (icp_get_checkpoint_count(&icp) == 2) {
+        printf("Test 6 (checkpoint count): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (checkpoint count): FAIL\n");
+    }
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 5/6 (83%)

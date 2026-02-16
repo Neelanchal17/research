@@ -1,0 +1,151 @@
+## Task: Delta Journaling
+**Language:** C
+**Difficulty:** Hard
+**Topics:** Journaling, Delta Encoding, Space Efficiency
+
+Implement delta journaling to reduce journal space by storing only changed bytes.
+
+**Provided Code Structure:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#define BLOCK_SIZE 4096
+#define MAX_DELTAS 64
+
+typedef struct {
+    uint16_t offset;
+    uint16_t length;
+    uint8_t *data;
+} Delta;
+
+typedef struct {
+    uint64_t block_id;
+    Delta deltas[MAX_DELTAS];
+    int delta_count;
+    size_t total_delta_size;
+} DeltaEntry;
+
+typedef struct {
+    DeltaEntry *entries;
+    int entry_count;
+    int max_entries;
+    uint64_t full_blocks_saved;
+    uint64_t bytes_saved;
+} DeltaJournal;
+
+void dj_init(DeltaJournal *dj, int max_entries);
+bool dj_compute_delta(const uint8_t *old_block, const uint8_t *new_block, DeltaEntry *out);
+bool dj_append(DeltaJournal *dj, uint64_t block_id, const uint8_t *old_block, const uint8_t *new_block);
+bool dj_apply_delta(const uint8_t *base_block, const DeltaEntry *delta, uint8_t *out_block);
+void dj_get_stats(DeltaJournal *dj, uint64_t *entries, uint64_t *bytes_saved, double *compression_ratio);
+void dj_destroy(DeltaJournal *dj);
+```
+
+**Baseline Metrics:**
+- Full block journaling: 4KB per write
+- No compression
+
+**Target Metrics:**
+- Space savings: >= 60% for typical metadata updates
+- Delta computation: < 1ms per block
+- Correct reconstruction: 100%
+
+**Potential Optimization Methods:**
+1. Compare old and new block byte-by-byte
+2. Identify contiguous changed regions
+3. Store only changed regions with offsets
+4. Fall back to full block if delta too large
+
+**Your Task:**
+
+```c
+__STUDENT_CODE__
+```
+
+**Test Harness:**
+
+```c
+int main() {
+    int passed = 0, total = 5;
+
+    printf("Test 1: Initialize delta journal... ");
+    {
+        DeltaJournal dj;
+        dj_init(&dj, 100);
+        if (dj.entry_count == 0 && dj.max_entries == 100) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        dj_destroy(&dj);
+    }
+
+    printf("Test 2: Compute delta for small change... ");
+    {
+        uint8_t old_block[BLOCK_SIZE] = {0};
+        uint8_t new_block[BLOCK_SIZE] = {0};
+        // Change only 10 bytes
+        memset(new_block + 100, 0xFF, 10);
+        DeltaEntry delta;
+        bool ok = dj_compute_delta(old_block, new_block, &delta);
+        if (ok && delta.delta_count >= 1 && delta.total_delta_size < BLOCK_SIZE) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 3: Apply delta reconstructs block... ");
+    {
+        uint8_t old_block[BLOCK_SIZE] = {0};
+        uint8_t new_block[BLOCK_SIZE] = {0};
+        uint8_t reconstructed[BLOCK_SIZE] = {0};
+        memset(new_block + 50, 0xAA, 20);
+        DeltaEntry delta;
+        dj_compute_delta(old_block, new_block, &delta);
+        bool ok = dj_apply_delta(old_block, &delta, reconstructed);
+        if (ok && memcmp(reconstructed, new_block, BLOCK_SIZE) == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 4: Append to journal tracks stats... ");
+    {
+        DeltaJournal dj;
+        dj_init(&dj, 100);
+        uint8_t old_block[BLOCK_SIZE] = {0};
+        uint8_t new_block[BLOCK_SIZE] = {0};
+        memset(new_block + 200, 0xBB, 50);
+        dj_append(&dj, 0, old_block, new_block);
+        if (dj.entry_count == 1 && dj.bytes_saved > 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        dj_destroy(&dj);
+    }
+
+    printf("Test 5: Compression ratio calculation... ");
+    {
+        DeltaJournal dj;
+        dj_init(&dj, 100);
+        uint8_t old_block[BLOCK_SIZE] = {0};
+        uint8_t new_block[BLOCK_SIZE] = {0};
+        // Small change = high compression
+        memset(new_block + 0, 0xCC, 8);
+        dj_append(&dj, 0, old_block, new_block);
+        uint64_t entries, saved;
+        double ratio;
+        dj_get_stats(&dj, &entries, &saved, &ratio);
+        // 8 bytes changed out of 4096 = high ratio
+        if (ratio > 1.0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        dj_destroy(&dj);
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Scoring:** Total 5 points, Pass threshold 4/5 (80%)

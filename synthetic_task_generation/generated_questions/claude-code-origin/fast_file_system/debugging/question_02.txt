@@ -1,0 +1,104 @@
+# Debugging Question 2: Fragment Allocation Overlap Bug
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** Fast File System, Fragments, Allocation Bug
+**Language:** C
+
+**Buggy Code:**
+```c
+#define FRAGS_PER_BLOCK 8
+
+struct frag_alloc {
+    uint8_t bitmap[64];  /* Each bit = 1 fragment */
+    int free_count;
+};
+
+int alloc_fragments(struct frag_alloc *fa, int count) {
+    for (int block = 0; block < 64; block++) {
+        int consecutive = 0;
+        int start_frag = -1;
+
+        for (int frag = 0; frag < 8; frag++) {
+            // BUG ON LINE 15: Wrong bit test logic
+            if (fa->bitmap[block] & (1 << frag)) {  // Line 15
+                if (start_frag == -1) start_frag = frag;
+                consecutive++;
+                if (consecutive >= count) {
+                    /* Mark as allocated */
+                    for (int i = 0; i < count; i++) {
+                        fa->bitmap[block] |= (1 << (start_frag + i));
+                    }
+                    fa->free_count -= count;
+                    return block * 8 + start_frag;
+                }
+            } else {
+                consecutive = 0;
+                start_frag = -1;
+            }
+        }
+    }
+    return -1;
+}
+```
+
+**Expected Answer:**
+- Bug Location: Line 15
+- Bug Type: Inverted condition - checking if bit is SET (allocated) instead of CLEAR (free)
+- The condition `if (fa->bitmap[block] & (1 << frag))` treats allocated bits as free
+
+**Expected Fix:**
+```c
+// Line 15 should be:
+if (!(fa->bitmap[block] & (1 << frag))) {  // Check if bit is CLEAR (free)
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define FRAGS_PER_BLOCK 8
+
+struct frag_alloc {
+    uint8_t bitmap[64];
+    int free_count;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct frag_alloc fa;
+    int passed = 0;
+
+    memset(&fa, 0, sizeof(fa));
+    fa.free_count = 64 * 8;
+
+    /* Test 1: Allocate from empty bitmap */
+    int f1 = alloc_fragments(&fa, 2);
+    if (f1 >= 0 && fa.free_count == 64 * 8 - 2) {
+        printf("Test 1 (alloc empty): PASS\n"); passed++;
+    } else { printf("Test 1 (alloc empty): FAIL\n"); }
+
+    /* Test 2: Second allocation doesn't overlap */
+    int f2 = alloc_fragments(&fa, 2);
+    if (f2 >= 0 && f2 != f1) {
+        printf("Test 2 (no overlap): PASS\n"); passed++;
+    } else { printf("Test 2 (no overlap): FAIL\n"); }
+
+    /* Test 3: Large allocation works */
+    memset(&fa, 0, sizeof(fa));
+    fa.free_count = 64 * 8;
+    int f3 = alloc_fragments(&fa, 6);
+    if (f3 >= 0) {
+        printf("Test 3 (large alloc): PASS\n"); passed++;
+    } else { printf("Test 3 (large alloc): FAIL\n"); }
+
+    printf("Score: %d/3\n", passed);
+    return passed == 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 3 points

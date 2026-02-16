@@ -1,0 +1,145 @@
+## Task: Incomplete Checkpoint Detection
+**Language:** C
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** Journaling, Checkpoint
+
+**Buggy Code:**
+
+```c
+#include <stdio.h>
+#include <stdbool.h>
+
+typedef struct {
+    int superblock_addr;
+    int oldest_txn;
+    void *superblock;
+} Journal;
+
+typedef struct {
+    void *blocks[64];
+    int final_addrs[64];
+    int num_blocks;
+    bool checkpointed;
+} Transaction;
+
+void write_block(int addr, void *data);
+void flush(void);
+
+void checkpoint_transaction(Journal *j, Transaction *txn) {
+    // Write blocks to final locations
+    for (int i = 0; i < txn->num_blocks; i++) {
+        write_block(txn->final_addrs[i], txn->blocks[i]);
+    }
+
+    txn->checkpointed = true;
+
+    // BUG: No flush before updating journal superblock!
+    j->oldest_txn++;
+    write_block(j->superblock_addr, j->superblock);
+}
+```
+
+**Part 1 - LINE_IDENTIFICATION:**
+
+What can happen if a crash occurs during this checkpoint operation?
+A) The transaction data will be corrupted
+B) The transaction may be freed before checkpoint completes, causing data loss on re-recovery
+C) The journal will become full
+D) Duplicate data will exist on disk
+
+**Expected Answer:** B
+
+**Part 2 - FIX_IMPLEMENTATION:**
+
+```c
+__STUDENT_CODE__
+```
+
+**Provided Code Structure:**
+
+```c
+#include <stdio.h>
+#include <stdbool.h>
+
+typedef struct {
+    int superblock_addr;
+    int oldest_txn;
+} Journal;
+
+typedef struct {
+    int blocks[64];
+    int final_addrs[64];
+    int num_blocks;
+    bool checkpointed;
+} Transaction;
+
+void checkpoint_init(void);
+void write_block(int addr, int data);
+void flush_cache(void);
+bool checkpoint_transaction(Journal *j, Transaction *txn);
+```
+
+**Test Harness:**
+
+```c
+#include <stdio.h>
+
+int write_count = 0;
+int flush_count = 0;
+int sb_write_position = -1;
+int last_flush_position = -1;
+
+void write_block(int addr, int data) {
+    if (addr == 0) sb_write_position = write_count;
+    write_count++;
+}
+void flush_cache(void) { last_flush_position = write_count; flush_count++; }
+
+int main() {
+    int passed = 0, total = 3;
+
+    printf("Test 1: Flush before superblock update... ");
+    {
+        write_count = 0; flush_count = 0; sb_write_position = -1; last_flush_position = -1;
+        Journal j = {0, 0};
+        Transaction txn = {0};
+        txn.num_blocks = 2;
+        txn.final_addrs[0] = 100;
+        txn.final_addrs[1] = 101;
+        checkpoint_transaction(&j, &txn);
+        if (last_flush_position != -1 && last_flush_position < sb_write_position) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL (flush=%d, sb=%d)\n", last_flush_position, sb_write_position);
+    }
+
+    printf("Test 2: All blocks written... ");
+    {
+        write_count = 0; flush_count = 0;
+        Journal j = {0, 0};
+        Transaction txn = {0};
+        txn.num_blocks = 3;
+        checkpoint_transaction(&j, &txn);
+        if (write_count >= 4) { printf("PASS\n"); passed++; }
+        else printf("FAIL (expected 4+, got %d)\n", write_count);
+    }
+
+    printf("Test 3: Transaction marked checkpointed... ");
+    {
+        Journal j = {0, 0};
+        Transaction txn = {0};
+        txn.num_blocks = 1;
+        checkpoint_transaction(&j, &txn);
+        if (txn.checkpointed) { printf("PASS\n"); passed++; }
+        else printf("FAIL\n");
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Answer Derivation:**
+The journal superblock is updated before ensuring all checkpoint writes are durable. A crash could leave blocks not written but the transaction marked as checkpointed, causing data loss.
+
+**Scoring:** Total 3 points, Pass threshold 2/3 (67%)

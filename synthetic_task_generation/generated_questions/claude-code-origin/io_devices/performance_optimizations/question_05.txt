@@ -1,0 +1,227 @@
+# Performance Optimization Question 5: Hybrid Polling-Interrupt Strategy
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** I/O Devices, Polling, Interrupts, Hybrid
+**Language:** C
+
+**Performance Metric:** CPU efficiency and latency balance
+**Measurement Method:** Track poll ratio, average latency, and CPU utilization
+**Baseline:** Fixed strategy (always poll or always interrupt)
+**Target:** >80% poll ratio for fast devices, <30% for slow devices
+
+**Potential Optimization Methods:**
+- Initial polling phase with timeout
+- Adaptive switching based on device response history
+- Exponential backoff before interrupt fallback
+- Moving average of completion times for prediction
+
+**Task:**
+Implement a hybrid I/O completion strategy that switches between polling and interrupts
+based on device behavior.
+
+**Unoptimized Code:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+/* Simple fixed polling - wastes CPU on slow devices */
+bool poll_only_wait(volatile uint32_t *status_reg) {
+    while (*status_reg == 0) {
+        /* Spin - wastes CPU cycles */
+    }
+    return true;
+}
+
+/* Simple interrupt only - high overhead for fast devices */
+bool interrupt_only_wait(int irq_line) {
+    sleep_until_interrupt(irq_line);
+    return true;
+}
+```
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+struct device {
+    volatile uint32_t *status_reg;
+    int completion_time_us;  /* Simulated completion time */
+};
+
+struct hybrid_strategy {
+    int poll_threshold_us;
+    int switch_threshold;
+
+    int total_completions;
+    int poll_completions;
+    int fast_completions;  /* Completions under poll_threshold */
+
+    uint64_t total_latency_us;
+    uint64_t total_poll_time_us;
+    uint64_t total_wait_time_us;
+
+    bool prefer_polling;  /* Adaptive preference */
+};
+
+/* Initialize hybrid strategy.
+ * poll_threshold_us: Poll for this long before switching to interrupt
+ * switch_threshold: Number of fast completions before preferring polling
+ */
+void hybrid_init(struct hybrid_strategy *s, int poll_threshold_us, int switch_threshold);
+
+/* Start an I/O operation */
+void hybrid_start_io(struct hybrid_strategy *s);
+
+/* Wait for I/O completion using adaptive strategy.
+ * Returns completion latency in microseconds.
+ */
+int hybrid_wait_completion(struct hybrid_strategy *s, struct device *dev);
+
+/* Get ratio of completions handled by polling */
+double hybrid_get_poll_ratio(struct hybrid_strategy *s);
+
+/* Get average completion latency */
+double hybrid_get_avg_latency(struct hybrid_strategy *s);
+
+/* Get CPU efficiency (useful work / total CPU time) */
+double hybrid_get_cpu_efficiency(struct hybrid_strategy *s);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdlib.h>
+
+struct device {
+    volatile uint32_t *status_reg;
+    int completion_time_us;
+};
+
+struct hybrid_strategy {
+    int poll_threshold_us;
+    int switch_threshold;
+
+    int total_completions;
+    int poll_completions;
+    int fast_completions;
+
+    uint64_t total_latency_us;
+    uint64_t total_poll_time_us;
+    uint64_t total_wait_time_us;
+
+    bool prefer_polling;
+};
+
+static uint32_t sim_status = 0;
+static int sim_elapsed_us = 0;
+
+void busy_wait_us(int us) {
+    sim_elapsed_us += us;
+}
+
+void sleep_until_interrupt(int us) {
+    sim_elapsed_us += us;
+}
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct hybrid_strategy s;
+
+    /* Test 1: Fast device - should use polling */
+    hybrid_init(&s, 50, 5);
+    struct device fast_dev = {&sim_status, 5};  /* 5us completion */
+    for (int i = 0; i < 100; i++) {
+        sim_elapsed_us = 0;
+        sim_status = 0;
+        hybrid_start_io(&s);
+        hybrid_wait_completion(&s, &fast_dev);
+    }
+    double poll_ratio = hybrid_get_poll_ratio(&s);
+    if (poll_ratio >= 0.8) {
+        printf("Test 1 (fast device poll ratio %.2f): PASS\n", poll_ratio);
+        passed++;
+    } else {
+        printf("Test 1 (fast device poll ratio %.2f): FAIL (target: >=0.8)\n", poll_ratio);
+    }
+
+    /* Test 2: Slow device - should use interrupts */
+    hybrid_init(&s, 50, 5);
+    struct device slow_dev = {&sim_status, 500};  /* 500us completion */
+    for (int i = 0; i < 100; i++) {
+        sim_elapsed_us = 0;
+        sim_status = 0;
+        hybrid_start_io(&s);
+        hybrid_wait_completion(&s, &slow_dev);
+    }
+    poll_ratio = hybrid_get_poll_ratio(&s);
+    if (poll_ratio <= 0.3) {
+        printf("Test 2 (slow device poll ratio %.2f): PASS\n", poll_ratio);
+        passed++;
+    } else {
+        printf("Test 2 (slow device poll ratio %.2f): FAIL (target: <=0.3)\n", poll_ratio);
+    }
+
+    /* Test 3: Latency should be reasonable for slow device */
+    double avg_lat = hybrid_get_avg_latency(&s);
+    if (avg_lat < 600) {
+        printf("Test 3 (slow device latency %.2f us): PASS\n", avg_lat);
+        passed++;
+    } else {
+        printf("Test 3 (slow device latency %.2f us): FAIL (target: <600)\n", avg_lat);
+    }
+
+    /* Test 4: CPU efficiency for slow device */
+    double efficiency = hybrid_get_cpu_efficiency(&s);
+    if (efficiency >= 0.9) {
+        printf("Test 4 (slow device CPU efficiency %.2f): PASS\n", efficiency);
+        passed++;
+    } else {
+        printf("Test 4 (slow device CPU efficiency %.2f): FAIL (target: >=0.9)\n", efficiency);
+    }
+
+    /* Test 5: Mixed device - should adapt */
+    hybrid_init(&s, 50, 5);
+    srand(42);
+    for (int i = 0; i < 100; i++) {
+        sim_elapsed_us = 0;
+        sim_status = 0;
+        struct device mixed_dev = {&sim_status, (rand() % 2) ? 5 : 500};
+        hybrid_start_io(&s);
+        hybrid_wait_completion(&s, &mixed_dev);
+    }
+    poll_ratio = hybrid_get_poll_ratio(&s);
+    if (poll_ratio >= 0.3 && poll_ratio <= 0.7) {
+        printf("Test 5 (mixed device poll ratio %.2f): PASS\n", poll_ratio);
+        passed++;
+    } else {
+        printf("Test 5 (mixed device poll ratio %.2f): FAIL (target: 0.3-0.7)\n", poll_ratio);
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed >= 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2")
+    if not result.success:
+        return {"score": 0, "error": "Compilation failed"}
+
+    return {
+        "score": result.passed / 5,
+        "passed": result.passed,
+        "total": 5
+    }
+```
+
+**Scoring:**
+- Each test: 20%
+- Pass threshold: 4/5 tests (80%)

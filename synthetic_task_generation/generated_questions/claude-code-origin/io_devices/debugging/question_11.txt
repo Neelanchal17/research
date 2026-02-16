@@ -1,0 +1,222 @@
+# Debugging Question 11: Interrupt Livelock
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** I/O Devices, Interrupts, Livelock
+**Language:** C
+
+**Context:**
+This network interrupt handler processes packets in an infinite loop, checking for
+new packets after processing each one. At high packet rates, new packets arrive
+faster than they can be processed, causing the handler to never return and
+starving the rest of the system (interrupt livelock).
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2
+  3  #define INT_STATUS  0x00
+  4  #define RX_READY    0x01
+  5
+  6  struct device {
+  7      volatile uint32_t *regs;
+  8  };
+  9
+ 10  uint32_t read_reg(struct device *dev, int offset);
+ 11  void write_reg(struct device *dev, int offset, uint32_t val);
+ 12  void process_rx_packet(struct device *dev);
+ 13
+ 14  void network_interrupt_handler(struct device *dev) {
+ 15      while (1) {
+ 16          uint32_t status = read_reg(dev, INT_STATUS);
+ 17          if (status == 0) {
+ 18              break;
+ 19          }
+ 20
+ 21          if (status & RX_READY) {
+ 22              process_rx_packet(dev);  /* Each packet may trigger new interrupt */
+ 23          }
+ 24
+ 25          /* Acknowledge current interrupts */
+ 26          write_reg(dev, INT_STATUS, status);
+ 27
+ 28          /* BUG: At high rates, new packets arrive before we exit,
+ 29             causing infinite loop in handler */
+ 30      }
+ 31  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 15 and 28-30 (the while(1) loop keeps checking for new
+packets indefinitely; at high packet rates, new packets arrive before the loop
+completes, causing the handler to never return - this is interrupt livelock)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 14  void network_interrupt_handler(struct device *dev) {
+ 15      int budget = 64;  /* Process up to 64 packets per interrupt */
+ 16      int processed = 0;
+ 17
+ 18      uint32_t status = read_reg(dev, INT_STATUS);
+ 19
+ 20      /* Acknowledge interrupts immediately */
+ 21      write_reg(dev, INT_STATUS, status);
+ 22
+ 23      while (status & RX_READY && processed < budget) {
+ 24          process_rx_packet(dev);
+ 25          processed++;
+ 26          status = read_reg(dev, INT_STATUS);
+ 27      }
+ 28
+ 29      /* If more work remains, rely on next interrupt */
+ 30  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define INT_STATUS  0x00
+#define RX_READY    0x01
+
+struct device {
+    volatile uint32_t *regs;
+};
+
+static uint32_t fake_regs[4];
+static int packets_processed = 0;
+static int handler_iterations = 0;
+static int max_iterations = 1000;  /* Prevent real infinite loop in test */
+static int packets_pending = 0;
+
+uint32_t read_reg(struct device *dev, int offset) {
+    handler_iterations++;
+    if (handler_iterations > max_iterations) {
+        return 0;  /* Force exit to prevent hang */
+    }
+    if (packets_pending > 0) {
+        return RX_READY;
+    }
+    return 0;
+}
+
+void write_reg(struct device *dev, int offset, uint32_t val) {
+    /* Acknowledge */
+}
+
+void process_rx_packet(struct device *dev) {
+    packets_processed++;
+    if (packets_pending > 0) {
+        packets_pending--;
+    }
+}
+
+void reset_test(void) {
+    memset(fake_regs, 0, sizeof(fake_regs));
+    packets_processed = 0;
+    handler_iterations = 0;
+    packets_pending = 0;
+}
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+int main() {
+    struct device dev = {fake_regs};
+    int passed = 0;
+
+    /* Test 1: Normal case - few packets */
+    reset_test();
+    packets_pending = 5;
+    network_interrupt_handler(&dev);
+    if (packets_processed >= 5) {
+        printf("Test 1 (few packets): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (few packets): FAIL (processed=%d)\n", packets_processed);
+    }
+
+    /* Test 2: Handler must exit in bounded time (no livelock) */
+    reset_test();
+    packets_pending = 500;  /* Many packets */
+    network_interrupt_handler(&dev);
+    /* Handler should process limited packets and exit, not all 500 */
+    if (handler_iterations < 200) {  /* Should exit well before hitting limit */
+        printf("Test 2 (bounded iterations): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (bounded iterations): FAIL (iterations=%d)\n",
+               handler_iterations);
+    }
+
+    /* Test 3: Some packets still processed even with many pending */
+    reset_test();
+    packets_pending = 500;
+    network_interrupt_handler(&dev);
+    if (packets_processed > 0 && packets_processed <= 128) {
+        printf("Test 3 (limited processing): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (limited processing): FAIL (processed=%d)\n",
+               packets_processed);
+    }
+
+    /* Test 4: Empty queue - no packets */
+    reset_test();
+    packets_pending = 0;
+    network_interrupt_handler(&dev);
+    if (packets_processed == 0) {
+        printf("Test 4 (empty queue): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (empty queue): FAIL (processed=%d)\n", packets_processed);
+    }
+
+    /* Test 5: Exactly at budget boundary */
+    reset_test();
+    packets_pending = 64;
+    network_interrupt_handler(&dev);
+    if (packets_processed > 0 && packets_processed <= 64) {
+        printf("Test 5 (boundary): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (boundary): FAIL (processed=%d)\n", packets_processed);
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed == 5 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+
+    # Check line identification (30%)
+    if any(x in line_answer for x in ["15", "28", "29", "30"]):
+        score += 0.3
+
+    # Compile and run (70%)
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2  # Compilation bonus
+        score += 0.5 * (result.passed / result.total)
+
+    return {
+        "score": score,
+        "line_correct": any(x in line_answer for x in ["15", "28", "29", "30"]),
+        "compiled": result.success,
+        "tests_passed": result.passed,
+        "tests_total": result.total
+    }
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

@@ -1,0 +1,32 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-15T22:24:47.593588",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_215529",
+  "question_path": "data_integrity/performance_optimizations/question_09",
+  "input_tokens": 1005,
+  "output_tokens": 3397,
+  "total_tokens": 4402,
+  "prompt_length": 4197,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdbool.h>\n#include <string.h>\n#include <stdlib.h>\n\ntypedef unsigned int gfp_t;\ntypedef uint32_t u32;\ntypedef struct spinlock { char dummy; } spinlock_t;\ntypedef struct page { char dummy; } page;\ntypedef struct dm_integrity_c { char dummy; } dm_integrity_c;\ntypedef struct bio { \n    void *bi_private; \n    void (*bi_end_io)(struct bio*); \n    char dummy[64]; \n} bio;\ntypedef void (*bio_end_io_t)(struct bio*);\n\nextern void* kmalloc(size_t size, gfp_t flags);\nextern void kfree(void* ptr);\nextern void* kmap_atomic(struct page* page);\nextern void kunmap_atomic(void* addr);\nextern void spin_lock_init(spinlock_t* lock);\nextern void spin_lock_irqsave(spinlock_t* lock, unsigned long* flags);\nextern void spin_unlock_irqrestore(spinlock_t* lock, unsigned long flags);\nextern u32 crc32(u32 crc, const void* data, size_t length);\n\ntypedef struct lazy_verified_block {\n    struct page *page;\n    u32 stored_checksum;\n    bool verified;\n    bool valid;\n    spinlock_t lock;\n} lazy_verified_block;\n\ntypedef struct lazy_read_ctx {\n    struct dm_integrity_c *ic;\n    struct bio *bio;\n    struct lazy_verified_block *block;\n    bio_end_io_t original_bi_end_io;\n    void *original_bi_private;\n} lazy_read_ctx;\n\nstatic struct lazy_verified_block *lazy_block_alloc(struct page *page, u32 checksum) {\n    struct lazy_verified_block *block;\n    \n    block = kmalloc(sizeof(*block), 0);\n    if (!block)\n        return NULL;\n    \n    block->page = page;\n    block->stored_checksum = checksum;\n    block->verified = false;\n    block->valid = false;\n    spin_lock_init(&block->lock);\n    \n    return block;\n}\n\nstatic bool lazy_block_verify(struct lazy_verified_block *block) {\n    unsigned long flags;\n    bool result;\n    \n    spin_lock_irqsave(&block->lock, &flags);\n    if (!block->verified) {\n        void *data = kmap_atomic(block->page);\n        u32 computed = crc32(0, data, 4096);\n        kunmap_atomic(data);\n        \n        block->valid = (computed == block->stored_checksum);\n        block->verified = true;\n    }\n    result = block->valid;\n    spin_unlock_irqrestore(&block->lock, flags);\n    \n    return result;\n}\n\nstatic struct page *lazy_block_get_data(struct lazy_verified_block *block, bool force_verify) {\n    if (force_verify && !block->verified) {\n        if (!lazy_block_verify(block))\n            return NULL;\n    }\n    return block->page;\n}\n\nstatic void lazy_read_endio(struct bio *bio) {\n    struct lazy_read_ctx *ctx = bio->bi_private;\n    \n    if (bio->bi_end_io != lazy_read_endio) {\n        bio->bi_end_io = ctx->original_bi_end_io;\n        bio->bi_private = ctx->original_bi_private;\n        \n        if (!lazy_block_verify(ctx->block)) {\n            bio->bi_status = 5;\n        }\n        \n        kfree(ctx);\n        bio->bi_end_io(bio);\n    }\n}\n\nstatic void dm_integrity_map_read(struct dm_integrity_c *ic, struct bio *bio) {\n    u32 stored_checksum = 0;\n    struct page *data_page = NULL;\n    \n    stored_checksum = 0;\n    data_page = (struct page*)0x1;\n    \n    struct lazy_verified_block *block = lazy_block_alloc(data_page, stored_checksum);\n    if (!block) {\n        bio->bi_status = 1;\n        return;\n    }\n    \n    struct lazy_read_ctx *ctx = kmalloc(sizeof(*ctx), 0);\n    if (!ctx) {\n        kfree(block);\n        bio->bi_status = 1;\n        return;\n    }\n    \n    ctx->ic = ic;\n    ctx->bio = bio;\n    ctx->block = block;\n    ctx->original_bi_end_io = bio->bi_end_io;\n    ctx->original_bi_private = bio->bi_private;\n    \n    bio->bi_private = ctx;\n    bio->bi_end_io = lazy_read_endio;\n    \n    return;\n}\n\nstatic void dm_integrity_submit_bio(struct bio *bio) {\n    struct dm_integrity_c *ic = (struct dm_integrity_c*)0x1;\n    dm_integrity_map_read(ic, bio);\n}"
+  },
+  "score": 0.4,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.4,
+    "lazy_pattern_covered": true,
+    "security_covered": false,
+    "performance_covered": false,
+    "lazy_keywords_found": [
+      "lazy",
+      "verify",
+      "_verified",
+      "get_data"
+    ],
+    "security_keywords_found": [],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

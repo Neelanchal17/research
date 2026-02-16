@@ -1,0 +1,29 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-20T12:29:31.986788",
+  "model": "gpt-5.2",
+  "run_timestamp": "20260120_122710",
+  "question_path": "flash_ssd/performance_optimizations/question_07",
+  "input_tokens": 878,
+  "output_tokens": 1630,
+  "total_tokens": 2508,
+  "llm_response": {
+    "code": "void fcache_init(FreqCache *cache, int capacity)\n{\n\tint i;\n\n\tif (!cache)\n\t\treturn;\n\n\tcache->size = (capacity > 0) ? capacity : 0;\n\tcache->count = 0;\n\tcache->hits = 0;\n\tcache->total = 0;\n\tcache->pages = NULL;\n\tcache->frequency = NULL;\n\tcache->data = NULL;\n\n\tif (!cache->size)\n\t\treturn;\n\n\tcache->pages = (int *)malloc(sizeof(int) * (size_t)cache->size);\n\tcache->frequency = (int *)malloc(sizeof(int) * (size_t)cache->size);\n\tcache->data = (char **)malloc(sizeof(char *) * (size_t)cache->size);\n\n\tif (!cache->pages || !cache->frequency || !cache->data) {\n\t\tfree(cache->pages);\n\t\tfree(cache->frequency);\n\t\tfree(cache->data);\n\t\tcache->pages = NULL;\n\t\tcache->frequency = NULL;\n\t\tcache->data = NULL;\n\t\tcache->size = 0;\n\t\treturn;\n\t}\n\n\tfor (i = 0; i < cache->size; i++) {\n\t\tcache->pages[i] = -1;\n\t\tcache->frequency[i] = 0;\n\t\tcache->data[i] = NULL;\n\t}\n}\n\nvoid fcache_destroy(FreqCache *cache)\n{\n\tint i;\n\n\tif (!cache)\n\t\treturn;\n\n\tif (cache->data) {\n\t\tfor (i = 0; i < cache->size; i++)\n\t\t\tfree(cache->data[i]);\n\t}\n\n\tfree(cache->pages);\n\tfree(cache->frequency);\n\tfree(cache->data);\n\n\tcache->pages = NULL;\n\tcache->frequency = NULL;\n\tcache->data = NULL;\n\tcache->size = 0;\n\tcache->count = 0;\n\tcache->hits = 0;\n\tcache->total = 0;\n}\n\nstatic int __fcache_find(FreqCache *cache, int page)\n{\n\tint i;\n\n\tif (!cache || !cache->pages || cache->size <= 0)\n\t\treturn -1;\n\n\tfor (i = 0; i < cache->size; i++) {\n\t\tif (cache->pages[i] == page)\n\t\t\treturn i;\n\t}\n\n\treturn -1;\n}\n\nstatic int __fcache_pick_victim(FreqCache *cache)\n{\n\tint i;\n\tint victim = -1;\n\tint min_freq;\n\n\tif (!cache || cache->size <= 0)\n\t\treturn -1;\n\n\tvictim = 0;\n\tmin_freq = cache->frequency[0];\n\n\tfor (i = 1; i < cache->size; i++) {\n\t\tif (cache->frequency[i] < min_freq) {\n\t\t\tmin_freq = cache->frequency[i];\n\t\t\tvictim = i;\n\t\t}\n\t}\n\n\treturn victim;\n}\n\nvoid fcache_insert(FreqCache *cache, int page, const char *data)\n{\n\tint idx;\n\tint slot;\n\tchar *copy;\n\tsize_t len;\n\n\tif (!cache || cache->size <= 0)\n\t\treturn;\n\n\tif (!cache->pages || !cache->frequency || !cache->data)\n\t\treturn;\n\n\tidx = __fcache_find(cache, page);\n\tif (idx >= 0) {\n\t\t/* Update existing entry */\n\t\tif (!data)\n\t\t\treturn;\n\t\tlen = strlen(data) + 1;\n\t\tcopy = (char *)malloc(len);\n\t\tif (!copy)\n\t\t\treturn;\n\t\tmemcpy(copy, data, len);\n\t\tfree(cache->data[idx]);\n\t\tcache->data[idx] = copy;\n\t\tif (cache->frequency[idx] < 0)\n\t\t\tcache->frequency[idx] = 0;\n\t\tcache->frequency[idx]++;\n\t\treturn;\n\t}\n\n\tif (!data)\n\t\treturn;\n\n\tlen = strlen(data) + 1;\n\tcopy = (char *)malloc(len);\n\tif (!copy)\n\t\treturn;\n\tmemcpy(copy, data, len);\n\n\tif (cache->count < cache->size) {\n\t\t/* Find first free slot */\n\t\tslot = -1;\n\t\tfor (idx = 0; idx < cache->size; idx++) {\n\t\t\tif (cache->pages[idx] == -1) {\n\t\t\t\tslot = idx;\n\t\t\t\tbreak;\n\t\t\t}\n\t\t}\n\t\tif (slot < 0)\n\t\t\tslot = cache->count;\n\n\t\tcache->pages[slot] = page;\n\t\tcache->frequency[slot] = 1;\n\t\tcache->data[slot] = copy;\n\t\tcache->count++;\n\t\treturn;\n\t}\n\n\t/* Evict LFU entry */\n\tslot = __fcache_pick_victim(cache);\n\tif (slot < 0) {\n\t\tfree(copy);\n\t\treturn;\n\t}\n\n\tfree(cache->data[slot]);\n\tcache->data[slot] = copy;\n\tcache->pages[slot] = page;\n\tcache->frequency[slot] = 1;\n}\n\nint fcache_read(FreqCache *cache, int page, char *buf)\n{\n\tint idx;\n\tsize_t len;\n\n\tif (!cache || cache->size <= 0)\n\t\treturn 0;\n\tif (!buf)\n\t\treturn 0;\n\tif (!cache->pages || !cache->frequency || !cache->data)\n\t\treturn 0;\n\n\tcache->total++;\n\n\tidx = __fcache_find(cache, page);\n\tif (idx < 0)\n\t\treturn 0;\n\n\tif (!cache->data[idx])\n\t\treturn 0;\n\n\tlen = strlen(cache->data[idx]) + 1;\n\tmemcpy(buf, cache->data[idx], len);\n\tcache->frequency[idx]++;\n\tcache->hits++;\n\treturn 1;\n}\n\nint fcache_get_hit_rate(FreqCache *cache)\n{\n\tlong long rate;\n\n\tif (!cache || cache->total <= 0)\n\t\treturn 0;\n\n\trate = (long long)cache->hits * 100LL;\n\trate /= (long long)cache->total;\n\n\tif (rate < 0)\n\t\treturn 0;\n\tif (rate > 100)\n\t\treturn 100;\n\treturn (int)rate;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "passed": 3,
+    "total": 3,
+    "compiled": true,
+    "output": "Test 1 (read hit): PASS\nTest 2 (freq keeps hot): PASS\nTest 3 (hit rate > 50%): PASS (100.00)\nScore: 3/3\nPERF_TIME: 0.011387\n",
+    "student_time": 0.011387,
+    "ref_time": 0.009487,
+    "time_ratio": 1.2002740592389585
+  },
+  "error": null,
+  "error_traceback": null
+}

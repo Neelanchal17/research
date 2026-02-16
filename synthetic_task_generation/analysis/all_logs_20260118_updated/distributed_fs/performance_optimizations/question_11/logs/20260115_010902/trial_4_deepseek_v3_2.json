@@ -1,0 +1,28 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-15T14:10:57.869284",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "distributed_fs/performance_optimizations/question_11",
+  "input_tokens": 946,
+  "output_tokens": 5408,
+  "total_tokens": 6354,
+  "prompt_length": 3849,
+  "llm_response": {
+    "code": "import time\nimport threading\nimport queue\nfrom typing import Dict, List, Optional\n\nclass PipelinedFileTransfer:\n    def __init__(self, network_latency_ms: float = 20.0,\n                 bandwidth_mbps: float = 100.0,\n                 pipeline_depth: int = 8):\n        self.network_latency_ms = network_latency_ms\n        self.bandwidth_mbps = bandwidth_mbps\n        self.pipeline_depth = pipeline_depth\n        self.rpc_count = 0\n        self._files: Dict[str, bytes] = {}\n        self._lock = threading.Lock()\n    \n    def _transfer_time(self, size_bytes: int) -> float:\n        \"\"\"Calculate transfer time for data\"\"\"\n        return size_bytes / (self.bandwidth_mbps * 1000000 / 8)\n    \n    def create_file(self, path: str, size: int):\n        \"\"\"Create file with given size\"\"\"\n        self._files[path] = b'x' * size\n    \n    def read_chunk(self, path: str, offset: int, length: int) -> bytes:\n        \"\"\"Read a chunk - waits for full round trip\"\"\"\n        # Simulate network latency + transfer time\n        time.sleep(self.network_latency_ms / 1000.0)\n        \n        with self._lock:\n            self.rpc_count += 1\n        \n        if path not in self._files:\n            return b''\n        \n        data = self._files[path][offset:offset+length]\n        time.sleep(self._transfer_time(len(data)))\n        return data\n    \n    def read_file(self, path: str, chunk_size: int = 65536) -> bytes:\n        \"\"\"Read entire file in chunks - PIPELINED\"\"\"\n        if path not in self._files:\n            return b''\n        \n        file_size = len(self._files[path])\n        result = bytearray(file_size)\n        \n        # Calculate number of chunks\n        num_chunks = (file_size + chunk_size - 1) // chunk_size\n        \n        # Thread-safe queues for requests and responses\n        request_queue = queue.Queue()\n        response_queue = queue.Queue()\n        \n        # Worker thread function\n        def worker():\n            while True:\n                try:\n                    chunk_idx, offset, length = request_queue.get(timeout=0.1)\n                except queue.Empty:\n                    break\n                \n                data = self.read_chunk(path, offset, length)\n                response_queue.put((chunk_idx, data))\n                request_queue.task_done()\n        \n        # Start worker threads\n        workers = []\n        for _ in range(self.pipeline_depth):\n            t = threading.Thread(target=worker, daemon=True)\n            t.start()\n            workers.append(t)\n        \n        # Send initial batch of requests\n        chunks_sent = 0\n        while chunks_sent < min(self.pipeline_depth, num_chunks):\n            offset = chunks_sent * chunk_size\n            length = min(chunk_size, file_size - offset)\n            request_queue.put((chunks_sent, offset, length))\n            chunks_sent += 1\n        \n        # Process responses and send new requests\n        chunks_received = 0\n        next_write_idx = 0\n        pending_results = {}\n        \n        while chunks_received < num_chunks:\n            # Get next response\n            chunk_idx, data = response_queue.get()\n            chunks_received += 1\n            \n            # Store result in pending dict\n            pending_results[chunk_idx] = data\n            \n            # Write contiguous chunks to result\n            while next_write_idx in pending_results:\n                offset = next_write_idx * chunk_size\n                length = min(chunk_size, file_size - offset)\n                result[offset:offset+len(pending_results[next_write_idx])] = pending_results[next_write_idx]\n                del pending_results[next_write_idx]\n                next_write_idx += 1\n            \n            # Send next request if any remain\n            if chunks_sent < num_chunks:\n                offset = chunks_sent * chunk_size\n                length = min(chunk_size, file_size - offset)\n                request_queue.put((chunks_sent, offset, length))\n                chunks_sent += 1\n        \n        # Wait for all workers to finish\n        request_queue.join()\n        for t in workers:\n            t.join()\n        \n        return bytes(result)\n    \n    def get_stats(self) -> Dict[str, int]:\n        with self._lock:\n            return {\"rpc_count\": self.rpc_count}\n"
+  },
+  "score": 0.6,
+  "passed": true,
+  "evaluation_result": {
+    "tests_passed": 3,
+    "total_tests": 5,
+    "test1_basic": "PASS",
+    "test2_integrity": "PASS",
+    "test3_speedup": "FAIL: 123.7ms (expected < 120.0ms)",
+    "test4_depth": "PASS: deep=112.6ms <= shallow=142.3ms",
+    "test5_2x_speedup": "FAIL: 1.6x speedup (need 2x)",
+    "score": 0.6
+  },
+  "error": null,
+  "error_traceback": null
+}

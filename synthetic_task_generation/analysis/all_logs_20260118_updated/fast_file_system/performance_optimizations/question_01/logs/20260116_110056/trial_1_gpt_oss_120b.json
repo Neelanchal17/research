@@ -1,0 +1,25 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-16T12:07:25.460961",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "fast_file_system/performance_optimizations/question_01",
+  "input_tokens": 738,
+  "output_tokens": 1647,
+  "total_tokens": 2385,
+  "prompt_length": 2649,
+  "llm_response": {
+    "code": "/*\n * Block Group Locality Allocator implementation\n *\n * The allocator tracks free blocks per block group (cg) and tries to keep\n * allocations as local as possible.  When the preferred cg is full it looks\n * for the nearest cg with free space.  The \"seek distance\" is measured as the\n * absolute distance (in cg indices) between the cg used for the current\n * allocation and the cg used for the previous allocation.  This metric is\n * accumulated in total_seeks and the average is computed on demand.\n */\n\n#include <stddef.h>\n#include <math.h>\n\n/* The following definitions are provided by the test harness and must not be\n * re\u2011declared:\n *   #define NUM_CG 8\n *   #define BLOCKS_PER_CG 256\n *   struct cg_allocator { ... };\n */\n\n/* Initialise the allocator:\n *   - every cg starts with BLOCKS_PER_CG free blocks;\n *   - no previous allocation (last_alloc_cg set to -1);\n *   - seek/alloc counters cleared.\n */\nvoid cga_init(struct cg_allocator *cga)\n{\n    if (!cga)\n        return; /* defensive \u2013 should never happen in tests */\n\n    for (int i = 0; i < NUM_CG; ++i)\n        cga->free_blocks[i] = BLOCKS_PER_CG;\n\n    cga->last_alloc_cg = -1;   /* indicates that no allocation has been made */\n    cga->total_seeks = 0;\n    cga->total_allocs = 0;\n}\n\n/* Helper: find the nearest cg that still has free blocks.\n *   - start at preferred_cg; if it has free space, use it.\n *   - otherwise expand the search radius outward (1,2,\u2026) checking the left\n *     and right neighbours.  The first cg with a free block is chosen.\n *   - return -1 if all cgs are exhausted.\n */\nstatic int find_nearest_cg(struct cg_allocator *cga, int preferred_cg)\n{\n    if (preferred_cg < 0 || preferred_cg >= NUM_CG)\n        return -1;   /* invalid request */\n\n    if (cga->free_blocks[preferred_cg] > 0)\n        return preferred_cg;\n\n    for (int d = 1; d < NUM_CG; ++d) {\n        int left  = preferred_cg - d;\n        int right = preferred_cg + d;\n        if (left >= 0 && cga->free_blocks[left] > 0)\n            return left;\n        if (right < NUM_CG && cga->free_blocks[right] > 0)\n            return right;\n    }\n    return -1;   /* everything is full */\n}\n\n/* Allocate a single block respecting locality.\n *   - preferred_cg is the group that would give optimal locality.\n *   - the function returns the cg index that actually supplied the block,\n *     or -1 if allocation failed (no free blocks anywhere).\n *   - internal metrics are updated: free_blocks, total_allocs and total_seeks.\n */\nint cga_alloc_block(struct cg_allocator *cga, int preferred_cg)\n{\n    if (!cga)\n        return -1;\n\n    int chosen = find_nearest_cg(cga, preferred_cg);\n    if (chosen == -1)\n        return -1;   /* out of space */\n\n    /* Update free\u2011block count */\n    cga->free_blocks[chosen]--;\n\n    /* Compute seek distance relative to previous allocation */\n    if (cga->last_alloc_cg != -1) {\n        int dist = chosen - cga->last_alloc_cg;\n        if (dist < 0) dist = -dist;\n        cga->total_seeks += dist;\n    }\n    /* If this is the first allocation we treat distance as 0 (nothing added). */\n\n    cga->total_allocs++;\n    cga->last_alloc_cg = chosen;\n    return chosen;\n}\n\n/* Return the average seek distance per allocation as a double.\n *   - If no allocation has been performed, the average is defined as 0.0.\n */\ndouble cga_avg_seek_distance(struct cg_allocator *cga)\n{\n    if (!cga || cga->total_allocs == 0)\n        return 0.0;\n    return (double)cga->total_seeks / (double)cga->total_allocs;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "passed": 3,
+    "total": 3,
+    "output": "Test 1 (locality 0.00): PASS\nTest 2 (fallback): PASS\nTest 3 (multi-file 0.08): PASS\nScore: 3/3\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

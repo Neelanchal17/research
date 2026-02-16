@@ -1,0 +1,21 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-14T13:23:20.545310",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "file_system_api/performance_optimizations/question_07",
+  "input_tokens": 703,
+  "output_tokens": 942,
+  "total_tokens": 1645,
+  "prompt_length": 2900,
+  "llm_response": {
+    "code": "/* Implementation of File Descriptor Pooling */\n\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define MAX_POOL_SIZE 32\n\nstruct fd_entry {\n    char path[256];\n    int fd;\n    u32 ref_count;\n    bool valid;\n    u64 last_use;\n};\n\nstruct fd_pool {\n    struct fd_entry entries[MAX_POOL_SIZE];\n    u32 count;\n    u32 opens;\n    u32 closes;\n    u32 hits;\n};\n\nvoid fdp_init(struct fd_pool *pool) {\n    memset(pool, 0, sizeof(struct fd_pool));\n}\n\nint fdp_open(struct fd_pool *pool, const char *path, int flags) {\n    // Search for existing entry\n    u64 current_time = 0; // Simplified; real implementation would use jiffies or ktime_get_ns\n    for (u32 i = 0; i < MAX_POOL_SIZE; i++) {\n        if (pool->entries[i].valid && strcmp(pool->entries[i].path, path) == 0) {\n            pool->entries[i].ref_count++;\n            pool->entries[i].last_use = current_time;\n            pool->hits++;\n            return pool->entries[i].fd;\n        }\n    }\n\n    // No existing entry found, open new file\n    int fd = open(path, flags);\n    if (fd < 0) {\n        return fd; // return error\n    }\n\n    // Find empty slot or evict least recently used\n    u32 lru_index = 0;\n    u64 lru_time = ~0ULL;\n    bool found_empty = false;\n    for (u32 i = 0; i < MAX_POOL_SIZE; i++) {\n        if (!pool->entries[i].valid) {\n            lru_index = i;\n            found_empty = true;\n            break;\n        }\n        if (pool->entries[i].last_use < lru_time) {\n            lru_time = pool->entries[i].last_use;\n            lru_index = i;\n        }\n    }\n\n    // Evict if necessary\n    if (!found_empty && pool->entries[lru_index].valid) {\n        close(pool->entries[lru_index].fd);\n        pool->closes++;\n    }\n\n    // Insert new entry\n    struct fd_entry *entry = &pool->entries[lru_index];\n    strncpy(entry->path, path, sizeof(entry->path) - 1);\n    entry->path[sizeof(entry->path) - 1] = '\\0';\n    entry->fd = fd;\n    entry->ref_count = 1;\n    entry->valid = true;\n    entry->last_use = current_time;\n\n    if (!found_empty) {\n        pool->count = MAX_POOL_SIZE; // Stay at max\n    } else if (pool->count < MAX_POOL_SIZE) {\n        pool->count++;\n    }\n\n    pool->opens++;\n    return fd;\n}\n\nvoid fdp_close(struct fd_pool *pool, int fd) {\n    for (u32 i = 0; i < MAX_POOL_SIZE; i++) {\n        if (pool->entries[i].valid && pool->entries[i].fd == fd) {\n            if (--pool->entries[i].ref_count == 0) {\n                // Do not actually close; keep in pool\n                // In real kernel, this would be fput() without closing\n                // Here we mark invalid for user-space simulation\n                pool->entries[i].valid = false;\n                pool->count--;\n            }\n            return;\n        }\n    }\n}\n\nu32 fdp_get_open_count(struct fd_pool *pool) {\n    return pool->count;\n}\n\nfloat fdp_hit_rate(struct fd_pool *pool) {\n    u32 total = pool->opens;\n    if (total == 0) return 0.0f;\n    return (float)pool->hits / total;\n}"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,33 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-14T01:27:56.551298",
+  "model": "sglang-deepseek-v3.2",
+  "run_timestamp": "20260114_005633",
+  "question_path": "data_integrity/performance_optimizations/question_06",
+  "input_tokens": 1055,
+  "output_tokens": 1627,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <pthread.h>\n\n#define BATCH_SIZE 64\n#define PAGE_SIZE 4096\n\n// Simulated kernel types for compatibility\ntypedef int sector_t;\ntypedef unsigned int u32;\ntypedef struct spinlock {\n    pthread_mutex_t mutex;\n} spinlock_t;\ntypedef struct list_head {\n    struct list_head *next, *prev;\n} list_head;\ntypedef struct workqueue_struct {\n    pthread_t thread;\n} workqueue_struct;\ntypedef struct work_struct {\n    void (*func)(struct work_struct *work);\n} work_struct;\n\n// Pre-declared structs as per guidelines\nstruct verify_item {\n    struct list_head list;\n    sector_t sector;\n    void *data;\n    u32 stored_checksum;\n    bool valid;\n};\n\nstruct batch_verifier {\n    struct list_head pending;\n    spinlock_t lock;\n    int count;\n    int batch_size;\n    struct workqueue_struct *verify_wq;\n    struct work_struct verify_work;\n};\n\n// Helper functions to simulate kernel operations\nstatic void INIT_LIST_HEAD(struct list_head *list) {\n    list->next = list;\n    list->prev = list;\n}\n\nstatic void spin_lock_init(spinlock_t *lock) {\n    pthread_mutex_init(&lock->mutex, NULL);\n}\n\nstatic void spin_lock(spinlock_t *lock) {\n    pthread_mutex_lock(&lock->mutex);\n}\n\nstatic void spin_unlock(spinlock_t *lock) {\n    pthread_mutex_unlock(&lock->mutex);\n}\n\nstatic void INIT_WORK(struct work_struct *work, void (*func)(struct work_struct *)) {\n    work->func = func;\n}\n\nstatic struct workqueue_struct *alloc_workqueue(const char *name, int flags, int max_active) {\n    (void)name; (void)flags; (void)max_active;\n    struct workqueue_struct *wq = malloc(sizeof(struct workqueue_struct));\n    if (!wq) return NULL;\n    return wq;\n}\n\nstatic void queue_work(struct workqueue_struct *wq, struct work_struct *work) {\n    (void)wq;\n    // In simulation, just run the work function directly for simplicity\n    if (work->func) work->func(work);\n}\n\nstatic void list_add_tail(struct list_head *new, struct list_head *head) {\n    new->next = head;\n    new->prev = head->prev;\n    head->prev->next = new;\n    head->prev = new;\n}\n\nstatic void list_splice_init(struct list_head *list, struct list_head *head) {\n    if (list->next == list) return;\n    list->next->prev = head;\n    list->prev->next = head->next;\n    head->next->prev = list->prev;\n    head->next = list->next;\n    INIT_LIST_HEAD(list);\n}\n\n#define list_for_each_entry_safe(item, tmp, head, member) \\\n    for (item = (typeof(item))((char *)((head)->next) - offsetof(typeof(*item), member)), \\\n         tmp = (typeof(tmp))((char *)(item->member.next) - offsetof(typeof(*item), member)); \\\n         &item->member != (head); \\\n         item = tmp, tmp = (typeof(tmp))((char *)(tmp->member.next) - offsetof(typeof(*tmp), member)))\n\nstatic u32 crc32(u32 crc, const void *buf, size_t len) {\n    // Simplified CRC simulation\n    const unsigned char *p = buf;\n    for (size_t i = 0; i < len; i++) {\n        crc ^= p[i];\n        for (int j = 0; j < 8; j++) {\n            crc = (crc >> 1) ^ ((crc & 1) ? 0xEDB88320 : 0);\n        }\n    }\n    return crc;\n}\n\nstatic void do_batch_verify(struct work_struct *work);\n\nstatic void batch_verify_init(struct batch_verifier *bv, int batch_size) {\n    INIT_LIST_HEAD(&bv->pending);\n    spin_lock_init(&bv->lock);\n    bv->count = 0;\n    bv->batch_size = batch_size;\n    bv->verify_wq = alloc_workqueue(\"dm-integrity-batch\", 0, 0);\n    INIT_WORK(&bv->verify_work, do_batch_verify);\n}\n\nstatic int queue_verification(struct batch_verifier *bv,\n                               sector_t sector, void *data, u32 stored_cs) {\n    struct verify_item *item;\n\n    item = malloc(sizeof(*item));\n    if (!item)\n        return -ENOMEM;\n\n    item->sector = sector;\n    item->data = data;\n    item->stored_checksum = stored_cs;\n    item->valid = false;\n    INIT_LIST_HEAD(&item->list);\n\n    spin_lock(&bv->lock);\n    list_add_tail(&item->list, &bv->pending);\n    bv->count++;\n\n    if (bv->count >= bv->batch_size) {\n        queue_work(bv->verify_wq, &bv->verify_work);\n    }\n    spin_unlock(&bv->lock);\n\n    return 0;\n}\n\nstatic void do_batch_verify(struct work_struct *work) {\n    struct batch_verifier *bv = (struct batch_verifier *)((char *)work - offsetof(struct batch_verifier, verify_work));\n    struct verify_item *item, *tmp;\n    struct list_head batch;\n\n    INIT_LIST_HEAD(&batch);\n\n    spin_lock(&bv->lock);\n    list_splice_init(&bv->pending, &batch);\n    bv->count = 0;\n    spin_unlock(&bv->lock);\n\n    list_for_each_entry_safe(item, tmp, &batch, list) {\n        u32 computed = crc32(0, item->data, PAGE_SIZE);\n        item->valid = (computed == item->stored_checksum);\n        // In real kernel, signal completion (e.g., via callback or setting status)\n        // For simulation, we just set item->valid\n    }\n\n    // Clean up batch items (in kernel, this would be done by caller)\n    list_for_each_entry_safe(item, tmp, &batch, list) {\n        list_del(&item->list);\n        free(item);\n    }\n}"
+  },
+  "score": 0.55,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.55,
+    "batching_covered": true,
+    "async_covered": false,
+    "tradeoff_covered": false,
+    "batching_keywords_found": [
+      "batch",
+      "queue",
+      "pending",
+      "batch_size"
+    ],
+    "async_keywords_found": [
+      "thread"
+    ],
+    "tradeoff_keywords_found": []
+  },
+  "error": null,
+  "prompt_length": 4053,
+  "total_tokens": 2682
+}

@@ -1,0 +1,45 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-14T01:11:58.129023",
+  "model": "sglang-deepseek-v3.2",
+  "run_timestamp": "20260114_005633",
+  "question_path": "data_integrity/new_feature_development/question_07",
+  "input_tokens": 1295,
+  "output_tokens": 1759,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <time.h>\n\n#define RISK_THRESHOLD_HIGH   80\n#define RISK_THRESHOLD_MEDIUM 50\n#define SECTOR_SIZE 512\n#define NEARBY_RANGE 10\n\nstruct sector_event {\n    struct sector_event *next;\n    unsigned long timestamp_jiffies;\n    int event_type;\n};\n\nstruct sector_stats {\n    uint64_t sector;\n    struct sector_event *events;\n    int event_count;\n    int risk_score;\n    struct sector_stats *left;\n    struct sector_stats *right;\n};\n\nstruct disk_stats {\n    uint64_t total_sectors;\n    uint64_t age_hours;\n    int smart_reallocated_count;\n    int smart_pending_count;\n    int recent_error_rate;\n};\n\nstruct corruption_predictor {\n    struct sector_stats *sector_tree;\n    struct disk_stats disk;\n    int lock;\n};\n\nstatic struct sector_stats *find_or_create_sector_stats(struct corruption_predictor *cp, uint64_t sector) {\n    struct sector_stats **node = &cp->sector_tree;\n    while (*node) {\n        if ((*node)->sector == sector) {\n            return *node;\n        } else if (sector < (*node)->sector) {\n            node = &(*node)->left;\n        } else {\n            node = &(*node)->right;\n        }\n    }\n    *node = (struct sector_stats *)calloc(1, sizeof(struct sector_stats));\n    if (*node) {\n        (*node)->sector = sector;\n        (*node)->events = NULL;\n        (*node)->event_count = 0;\n        (*node)->risk_score = 0;\n        (*node)->left = NULL;\n        (*node)->right = NULL;\n    }\n    return *node;\n}\n\nstatic void add_event_to_sector(struct sector_stats *ss, int event_type) {\n    struct sector_event *event = (struct sector_event *)malloc(sizeof(struct sector_event));\n    if (!event) return;\n    event->timestamp_jiffies = (unsigned long)time(NULL);\n    event->event_type = event_type;\n    event->next = ss->events;\n    ss->events = event;\n    ss->event_count++;\n}\n\nstatic int count_nearby_errors(struct corruption_predictor *cp, uint64_t sector) {\n    int count = 0;\n    struct sector_stats *current = cp->sector_tree;\n    struct sector_stats *stack[100];\n    int top = -1;\n    while (current || top >= 0) {\n        while (current) {\n            stack[++top] = current;\n            current = current->left;\n        }\n        current = stack[top--];\n        uint64_t diff = (current->sector > sector) ? current->sector - sector : sector - current->sector;\n        if (diff <= NEARBY_RANGE && current->event_count > 0) {\n            count++;\n        }\n        current = current->right;\n    }\n    return count;\n}\n\nstatic int calculate_risk_score(struct corruption_predictor *cp, struct sector_stats *ss) {\n    int score = 0;\n    score += (ss->event_count * 10 > 40) ? 40 : ss->event_count * 10;\n    score += count_nearby_errors(cp, ss->sector) * 4;\n    if (cp->disk.smart_reallocated_count > 10) score += 10;\n    if (cp->disk.smart_pending_count > 5) score += 10;\n    if (cp->disk.recent_error_rate > 10) score += 20;\n    else if (cp->disk.recent_error_rate > 5) score += 10;\n    return (score > 100) ? 100 : score;\n}\n\nvoid predictor_record_event(struct corruption_predictor *cp, uint64_t sector, int event_type) {\n    if (!cp) return;\n    struct sector_stats *ss = find_or_create_sector_stats(cp, sector);\n    if (!ss) return;\n    add_event_to_sector(ss, event_type);\n    ss->risk_score = calculate_risk_score(cp, ss);\n}\n\nint predictor_get_high_risk(struct corruption_predictor *cp, int threshold, uint64_t *sectors, int max_sectors) {\n    if (!cp || !sectors || max_sectors <= 0) return 0;\n    int count = 0;\n    struct sector_stats *current = cp->sector_tree;\n    struct sector_stats *stack[100];\n    int top = -1;\n    while (current || top >= 0) {\n        while (current) {\n            stack[++top] = current;\n            current = current->left;\n        }\n        current = stack[top--];\n        if (current->risk_score >= threshold) {\n            sectors[count++] = current->sector;\n            if (count >= max_sectors) break;\n        }\n        current = current->right;\n    }\n    return count;\n}\n\nvoid predictor_recommend_migration(struct corruption_predictor *cp) {\n    if (!cp) return;\n    uint64_t high_risk[100];\n    uint64_t medium_risk[100];\n    int high_count = predictor_get_high_risk(cp, RISK_THRESHOLD_HIGH, high_risk, 100);\n    int medium_count = predictor_get_high_risk(cp, RISK_THRESHOLD_MEDIUM, medium_risk, 100);\n    printf(\"Migration recommendations:\\n\");\n    printf(\"High-risk sectors (>=%d%%): %d\\n\", RISK_THRESHOLD_HIGH, high_count);\n    for (int i = 0; i < high_count; i++) {\n        printf(\"  Sector %llu\\n\", (unsigned long long)high_risk[i]);\n    }\n    printf(\"Medium-risk sectors (>=%d%%): %d\\n\", RISK_THRESHOLD_MEDIUM, medium_count);\n    for (int i = 0; i < medium_count; i++) {\n        printf(\"  Sector %llu\\n\", (unsigned long long)medium_risk[i]);\n    }\n    if (high_count == 0 && medium_count == 0) {\n        printf(\"No sectors currently require migration.\\n\");\n    }\n}\n\nvoid predictor_cleanup(struct corruption_predictor *cp) {\n    if (!cp) return;\n    struct sector_stats *current = cp->sector_tree;\n    struct sector_stats *stack[100];\n    int top = -1;\n    while (current || top >= 0) {\n        while (current) {\n            stack[++top] = current;\n            current = current->left;\n        }\n        current = stack[top--];\n        struct sector_stats *right = current->right;\n        struct sector_event *event = current->events;\n        while (event) {\n            struct sector_event *next = event->next;\n            free(event);\n            event = next;\n        }\n        free(current);\n        current = right;\n    }\n    cp->sector_tree = NULL;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "feature_engineering_covered": true,
+    "prediction_covered": true,
+    "action_covered": true,
+    "false_positive_covered": true,
+    "feature_keywords_found": [
+      "error",
+      "sector",
+      "smart",
+      "age",
+      "nearby"
+    ],
+    "prediction_keywords_found": [
+      "predict",
+      "risk",
+      "score",
+      "threshold",
+      "calculate"
+    ],
+    "action_keywords_found": [
+      "migrat",
+      "recommend"
+    ],
+    "false_positive_keywords_found": [
+      "threshold"
+    ]
+  },
+  "error": null,
+  "prompt_length": 5118,
+  "total_tokens": 3054
+}

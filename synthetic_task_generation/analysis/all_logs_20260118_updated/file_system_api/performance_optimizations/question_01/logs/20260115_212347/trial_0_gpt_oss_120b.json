@@ -1,0 +1,21 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T21:46:47.899876",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_212347",
+  "question_path": "file_system_api/performance_optimizations/question_01",
+  "input_tokens": 882,
+  "output_tokens": 1695,
+  "total_tokens": 2577,
+  "prompt_length": 3488,
+  "llm_response": {
+    "code": "#include <unistd.h>\n#include <string.h>\n#include <stdio.h>\n#include <errno.h>\n#include <time.h>\n#include <stdint.h>\n\n/* Types from the test harness */\ntypedef uint32_t u32;\n\n/* Forward declaration \u2013 the struct is defined in the test harness */\nstruct buffered_writer;\n\n/* Initialize a buffered writer with a file descriptor */\nvoid bw_init(struct buffered_writer *bw, int fd)\n{\n    if (!bw)\n        return;\n    bw->fd = fd;\n    bw->buf_pos = 0;\n    bw->write_count = 0;\n    /* Record the current time as the last flush moment */\n    if (clock_gettime(CLOCK_MONOTONIC, &bw->last_flush) != 0) {\n        /* If clock_gettime fails, zero the structure; tests will still work */\n        memset(&bw->last_flush, 0, sizeof(bw->last_flush));\n    }\n}\n\n/* Helper: perform a robust write that handles partial writes */\nstatic ssize_t robust_write(int fd, const void *buf, size_t count)\n{\n    size_t left = count;\n    const char *ptr = (const char *)buf;\n    while (left) {\n        ssize_t ret = write(fd, ptr, left);\n        if (ret < 0) {\n            if (errno == EINTR)\n                continue;   /* retry */\n            return -1;        /* genuine error */\n        }\n        left -= ret;\n        ptr += ret;\n    }\n    return (ssize_t)count;\n}\n\n/* Flush the internal buffer to the underlying file descriptor */\nvoid bw_flush(struct buffered_writer *bw)\n{\n    if (!bw || bw->buf_pos == 0)\n        return;\n\n    if (robust_write(bw->fd, bw->buffer, bw->buf_pos) < 0) {\n        /* In a test environment we simply print the error and continue */\n        perror(\"bw_flush write error\");\n    } else {\n        bw->write_count++;\n    }\n    bw->buf_pos = 0;\n    /* Update last flush timestamp */\n    if (clock_gettime(CLOCK_MONOTONIC, &bw->last_flush) != 0) {\n        memset(&bw->last_flush, 0, sizeof(bw->last_flush));\n    }\n}\n\n/* Write data into the buffer; flush when the buffer becomes full */\nvoid bw_write(struct buffered_writer *bw, const char *data, size_t len)\n{\n    if (!bw || !data || len == 0)\n        return;\n\n    const char *ptr = data;\n    size_t remaining = len;\n\n    while (remaining) {\n        size_t space = BUFFER_SIZE - bw->buf_pos;\n        if (space == 0) {\n            bw_flush(bw);\n            space = BUFFER_SIZE;\n        }\n\n        /* If the incoming chunk is larger than a full buffer and the buffer is empty,\n           write it directly to avoid unnecessary copying. */\n        if (bw->buf_pos == 0 && remaining >= BUFFER_SIZE) {\n            size_t direct = (remaining / BUFFER_SIZE) * BUFFER_SIZE; /* multiple of BUFFER_SIZE */\n            if (robust_write(bw->fd, ptr, direct) < 0) {\n                perror(\"bw_write direct write error\");\n                return;\n            }\n            bw->write_count++;\n            ptr += direct;\n            remaining -= direct;\n            continue;\n        }\n\n        size_t to_copy = remaining < space ? remaining : space;\n        memcpy(bw->buffer + bw->buf_pos, ptr, to_copy);\n        bw->buf_pos += to_copy;\n        ptr += to_copy;\n        remaining -= to_copy;\n\n        if (bw->buf_pos == BUFFER_SIZE)\n            bw_flush(bw);\n    }\n}\n\n/* Flush if the timeout since the last flush has expired */\nvoid bw_check_timeout(struct buffered_writer *bw)\n{\n    if (!bw || bw->buf_pos == 0)\n        return;\n\n    struct timespec now;\n    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)\n        return;\n\n    long elapsed_ms = (now.tv_sec - bw->last_flush.tv_sec) * 1000L +\n                      (now.tv_nsec - bw->last_flush.tv_nsec) / 1000000L;\n    if (elapsed_ms >= FLUSH_TIMEOUT_MS)\n        bw_flush(bw);\n}\n\n/* Return the number of write() system calls performed */\nu32 bw_get_write_count(struct buffered_writer *bw)\n{\n    if (!bw)\n        return 0;\n    return (u32)bw->write_count;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,25 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-16T11:33:16.611144",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "flash_ssd/basic_implementation/question_08",
+  "input_tokens": 708,
+  "output_tokens": 1957,
+  "total_tokens": 2665,
+  "prompt_length": 2928,
+  "llm_response": {
+    "code": "/*\n * Sequential Free Page Allocator implementation\n *\n * The allocator maintains an array of booleans indicating whether each page\n * in the SSD is free (true) or allocated (false). Allocation proceeds\n * sequentially, advancing a write pointer through pages within the current\n * block, and moving to the next block when the current one is full.\n */\n\n#include <stdlib.h>\n#include <stdbool.h>\n#include <stddef.h>\n\n/* Forward declarations of kmalloc/kfree to satisfy the kernel\u2011style API.\n * In the test harness these may be mapped to the standard malloc/free.\n */\n#ifndef kmalloc\n#define kmalloc(size, flags)  malloc(size)\n#endif\n#ifndef kfree\n#define kfree(ptr)           free(ptr)\n#endif\n\n/* Function implementations */\n\nvoid allocator_init(FreePageAllocator *alloc, int n, int n2)\n{\n    if (!alloc)\n        return;\n    alloc->num_blocks = n;\n    alloc->pages_per_block = n2;\n    alloc->current_block = 0;\n    alloc->current_page = 0;\n    alloc->free_count = n * n2;\n    /* Allocate the bitmap; true indicates a free page. */\n    alloc->page_free = (bool *)kmalloc(n * n2 * sizeof(bool), 0);\n    if (alloc->page_free) {\n        for (int i = 0; i < n * n2; ++i)\n            alloc->page_free[i] = true;\n    }\n}\n\nvoid allocator_destroy(FreePageAllocator *alloc)\n{\n    if (!alloc)\n        return;\n    if (alloc->page_free) {\n        kfree(alloc->page_free);\n        alloc->page_free = NULL;\n    }\n    alloc->num_blocks = 0;\n    alloc->pages_per_block = 0;\n    alloc->current_block = 0;\n    alloc->current_page = 0;\n    alloc->free_count = 0;\n}\n\nint allocator_get_free_count(FreePageAllocator *alloc)\n{\n    if (!alloc)\n        return 0;\n    return alloc->free_count;\n}\n\nint allocator_is_block_full(FreePageAllocator *alloc, int block)\n{\n    if (!alloc || block < 0 || block >= alloc->num_blocks)\n        return 1; /* treat as full / error */\n    int base = block * alloc->pages_per_block;\n    for (int i = 0; i < alloc->pages_per_block; ++i) {\n        if (alloc->page_free[base + i])\n            return 0; /* not full */\n    }\n    return 1; /* full */\n}\n\nvoid allocator_free_block(FreePageAllocator *alloc, int n)\n{\n    if (!alloc || n < 0 || n >= alloc->num_blocks)\n        return;\n    int base = n * alloc->pages_per_block;\n    for (int i = 0; i < alloc->pages_per_block; ++i) {\n        int idx = base + i;\n        if (!alloc->page_free[idx]) {\n            alloc->page_free[idx] = true;\n            alloc->free_count++;\n        }\n    }\n    /* If the freed block is earlier than the current pointer, we leave the\n     * current pointer untouched; allocation will naturally wrap around when\n     * it reaches that block.\n     */\n}\n\nvoid allocator_allocate(FreePageAllocator *alloc, void *b, void *p)\n{\n    int *block_ret = (int *)b;\n    int *page_ret = (int *)p;\n\n    if (!alloc || !block_ret || !page_ret)\n        return;\n    if (alloc->free_count == 0)\n        return; /* no free pages */\n\n    int total_blocks = alloc->num_blocks;\n    int pages_per = alloc->pages_per_block;\n    int start_block = alloc->current_block;\n    int start_page = alloc->current_page;\n    int blk = start_block;\n    int pg = start_page;\n\n    while (1) {\n        int idx = blk * pages_per + pg;\n        if (alloc->page_free[idx]) {\n            /* Allocate this page */\n            alloc->page_free[idx] = false;\n            alloc->free_count--;\n            *block_ret = blk;\n            *page_ret = pg;\n            /* Advance write pointer for next allocation */\n            pg++;\n            if (pg >= pages_per) {\n                pg = 0;\n                blk = (blk + 1) % total_blocks;\n            }\n            alloc->current_block = blk;\n            alloc->current_page = pg;\n            return;\n        }\n        /* Move to next page */\n        pg++;\n        if (pg >= pages_per) {\n            pg = 0;\n            blk = (blk + 1) % total_blocks;\n        }\n        /* Completed a full cycle without finding a free page? */\n        if (blk == start_block && pg == start_page)\n            break; /* no free page (should not happen because free_count > 0) */\n    }\n    /* No page allocated \u2013 leave outputs unchanged */\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 6,
+    "total": 6,
+    "compiled": true,
+    "output": "Test 1 (initial free count): PASS\nTest 2 (first alloc): PASS\nTest 3 (block full): PASS\nTest 4 (next block): PASS\nTest 5 (free count): PASS\nTest 6 (after free): PASS\nScore: 6/6\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,43 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-16T00:33:35.112746",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_002959",
+  "question_path": "data_integrity/performance_optimizations/question_03",
+  "input_tokens": 939,
+  "output_tokens": 1454,
+  "total_tokens": 2393,
+  "prompt_length": 3644,
+  "llm_response": {
+    "code": "/*\n * Checksum cache implementation for dm\u2011integrity.\n * This file provides the core lookup and invalidate functions required by the\n * test harness.  All required structures (checksum_cache, checksum_cache_entry,\n * spinlock_t, atomic_t, etc.) are declared elsewhere \u2013 we only supply the\n * function bodies.\n */\n\n#include <linux/hashtable.h>   /* only for the DECLARE_HASHTABLE macro \u2013 provided by harness */\n#include <linux/rculist.h>     /* for RCU list helpers \u2013 provided by harness */\n#include <linux/spinlock.h>    /* for spin_lock()/spin_unlock() \u2013 provided by harness */\n#include <linux/atomic.h>      /* atomic operations \u2013 provided by harness */\n#include <linux/jiffies.h>     /* jiffies, time_before() \u2013 provided by harness */\n\n/* -------------------------------------------------------------------\n * cache_lookup \u2013 return a cached entry for @sector if it is still valid.\n * ------------------------------------------------------------------- */\nstatic struct checksum_cache_entry *cache_lookup(struct checksum_cache *cache,\n                                                sector_t sector)\n{\n    struct checksum_cache_entry *entry;\n    u32 hash;\n\n    /* Compute the hash bucket index using the generic kernel hash helper. */\n    hash = hash_64(sector, CACHE_BITS);\n\n    rcu_read_lock();\n    hlist_for_each_entry_rcu(entry, &cache->table[hash], node) {\n        if (entry->sector == sector) {\n            /* Verify that the entry has not expired. */\n            if (time_before(jiffies,\n                            entry->verified_jiffies + cache->ttl_jiffies)) {\n                rcu_read_unlock();\n                return entry;          /* cache hit */\n            }\n            /* Entry is stale \u2013 fall through to treat as miss. */\n            break;\n        }\n    }\n    rcu_read_unlock();\n    return NULL;                       /* cache miss */\n}\n\n/* -------------------------------------------------------------------\n * cache_invalidate \u2013 remove any cached checksum for @sector.\n * This must be called under the write path (e.g. after a block is\n * modified) to keep the cache coherent.\n * ------------------------------------------------------------------- */\nstatic void cache_invalidate(struct checksum_cache *cache, sector_t sector)\n{\n    struct checksum_cache_entry *entry;\n    u32 hash;\n\n    hash = hash_64(sector, CACHE_BITS);\n\n    spin_lock(&cache->lock);\n    hlist_for_each_entry_rcu(entry, &cache->table[hash], node) {\n        if (entry->sector == sector) {\n            hlist_del_rcu(&entry->node);\n            /* Defer the free until all readers have finished. */\n            call_rcu(&entry->rcu, cache_entry_free_rcu);\n            atomic_dec(&cache->entries);\n            break;\n        }\n    }\n    spin_unlock(&cache->lock);\n}\n\n/* -------------------------------------------------------------------\n * cache_insert \u2013 add a new verified checksum to the cache.\n * If the cache is full the oldest entry (by verified_jiffies) is evicted.\n * ------------------------------------------------------------------- */\nstatic void cache_insert(struct checksum_cache *cache,\n                         sector_t sector, u32 checksum)\n{\n    struct checksum_cache_entry *new;\n    struct checksum_cache_entry *old = NULL;\n    u32 hash;\n    unsigned long now = jiffies;\n\n    new = kmalloc(sizeof(*new), GFP_KERNEL);\n    if (!new)\n        return; /* allocation failure \u2013 let the caller recompute the checksum */\n\n    new->sector = sector;\n    new->checksum = checksum;\n    new->verified_jiffies = now;\n    INIT_HLIST_NODE(&new->node);\n    INIT_RCU_HEAD(&new->rcu);\n\n    hash = hash_64(sector, CACHE_BITS);\n\n    spin_lock(&cache->lock);\n    /* Simple LRU eviction when max_entries is reached. */\n    if (atomic_read(&cache->entries) >= cache->max_entries) {\n        int i;\n        for (i = 0; i < (1 << CACHE_BITS); i++) {\n            struct hlist_node *tmp;\n            hlist_for_each_entry_rcu(old, &cache->table[i], node) {\n                if (!old || old->verified_jiffies < now) {\n                    old = old; /* keep the oldest candidate */\n                }\n            }\n            if (old)\n                break;\n        }\n        if (old) {\n            hlist_del_rcu(&old->node);\n            call_rcu(&old->rcu, cache_entry_free_rcu);\n            atomic_dec(&cache->entries);\n        }\n    }\n\n    hlist_add_head_rcu(&new->node, &cache->table[hash]);\n    atomic_inc(&cache->entries);\n    spin_unlock(&cache->lock);\n}\n\n/* -------------------------------------------------------------------\n * cache_entry_free_rcu \u2013 RCU callback used to finally free an entry.\n * ------------------------------------------------------------------- */\nstatic void cache_entry_free_rcu(struct rcu_head *rcu)\n{\n    struct checksum_cache_entry *entry = container_of(rcu, struct checksum_cache_entry, rcu);\n    kfree(entry);\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "cache_design_covered": true,
+    "invalidation_covered": true,
+    "performance_covered": false,
+    "cache_keywords_found": [
+      "cache",
+      "lru",
+      "ttl",
+      "expir",
+      "max_entries",
+      "hit",
+      "miss",
+      "lookup",
+      "hash"
+    ],
+    "invalidation_keywords_found": [
+      "invalidat",
+      "write",
+      "stale",
+      "evict",
+      "remove"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,41 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-16T04:04:30.453625",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260116_035156",
+  "question_path": "data_integrity/performance_optimizations/question_03",
+  "input_tokens": 891,
+  "output_tokens": 1520,
+  "total_tokens": 2411,
+  "prompt_length": 3644,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define CACHE_BITS 14\n#define HASH_TABLE_SIZE (1 << CACHE_BITS)\n#define MAX_CACHE_ENTRIES 16384\n#define DEFAULT_TTL_SECONDS 60\n\ntypedef uint64_t sector_t;\ntypedef uint32_t u32;\nextern unsigned long jiffies;\n\nstruct checksum_cache_entry {\n    struct hlist_node node;\n    struct rcu_head rcu;\n    sector_t sector;\n    u32 checksum;\n    unsigned long verified_jiffies;\n};\n\nstruct hlist_head {\n    struct hlist_node *first;\n};\n\nstruct hlist_node {\n    struct hlist_node *next, **pprev;\n};\n\nstruct rcu_head {\n    struct rcu_head *next;\n    void (*func)(struct rcu_head *head);\n};\n\nstruct checksum_cache {\n    struct hlist_head table[HASH_TABLE_SIZE];\n    spinlock_t lock;\n    atomic_t entries;\n    int max_entries;\n    unsigned long ttl_jiffies;\n};\n\ntypedef struct {\n    int counter;\n} atomic_t;\n\nstatic inline void atomic_set(atomic_t *v, int i) { v->counter = i; }\nstatic inline int atomic_read(const atomic_t *v) { return v->counter; }\nstatic inline void atomic_inc(atomic_t *v) { v->counter++; }\nstatic inline void atomic_dec(atomic_t *v) { v->counter--; }\n\nstatic inline void spin_lock(spinlock_t *lock) { /* In real kernel, this would lock */ }\nstatic inline void spin_unlock(spinlock_t *lock) { /* In real kernel, this would unlock */ }\nstatic inline void spin_lock_init(spinlock_t *lock) { /* Initialize lock */ }\n\nstatic inline void call_rcu(struct rcu_head *head, void (*func)(struct rcu_head *head)) {\n    // In real implementation, this would defer the free\n    func(head);\n}\n\nstatic inline u32 hash_64(u64 val, unsigned int bits) {\n    return (u32)(val) & ((1 << bits) - 1);\n}\n\nstatic inline bool time_before(unsigned long a, unsigned long b) {\n    return (long)(a - b) < 0;\n}\n\nstatic void cache_entry_free_rcu(struct rcu_head *rcu) {\n    struct checksum_cache_entry *entry = \n        container_of(rcu, struct checksum_cache_entry, rcu);\n    free(entry);\n}\n\nvoid hlist_add_head_rcu(struct hlist_node *node, struct hlist_head *head) {\n    node->next = head->first;\n    if (head->first)\n        head->first->pprev = &node->next;\n    head->first = node;\n    node->pprev = &head->first;\n}\n\nvoid hlist_del_rcu(struct hlist_node *node) {\n    if (node->prev)\n        node->prev->next = node->next;\n    else\n        /* Handle head of list */;\n    if (node->next)\n        node->next->prev = node->prev;\n}\n\n#define container_of(ptr, type, member) ({          \\\n    void *__mptr = (void *)(ptr);                    \\\n    ((type *)(__mptr - offsetof(type, member))); })\n\n#define offsetof(TYPE, MEMBER) ((size_t) &((TYPE *)0)->MEMBER)\n\nstatic struct checksum_cache_entry *cache_lookup(\n    struct checksum_cache *cache, sector_t sector)\n{\n    struct checksum_cache_entry *entry;\n    u32 hash = hash_64(sector, CACHE_BITS);\n    struct hlist_head *head = &cache->table[hash];\n\n    rcu_read_lock();\n    for (struct hlist_node *pos = head->first; pos; pos = pos->next) {\n        entry = container_of(pos, struct checksum_cache_entry, node);\n        if (entry->sector == sector) {\n            if (time_before(jiffies, entry->verified_jiffies + cache->ttl_jiffies)) {\n                rcu_read_unlock();\n                return entry;  /* Cache hit */\n            }\n        }\n    }\n    rcu_read_unlock();\n    return NULL;  /* Cache miss */\n}\n\nstatic void cache_invalidate(struct checksum_cache *cache, sector_t sector)\n{\n    /* Called on write to invalidate stale entry */\n    struct checksum_cache_entry *entry;\n    u32 hash = hash_64(sector, CACHE_BITS);\n    struct hlist_head *head = &cache->table[hash];\n\n    spin_lock(&cache->lock);\n    for (struct hlist_node *pos = head->first; pos; pos = pos->next) {\n        entry = container_of(pos, struct checksum_cache_entry, node);\n        if (entry->sector == sector) {\n            hlist_del_rcu(&entry->node);\n            call_rcu(&entry->rcu, cache_entry_free_rcu);\n            atomic_dec(&cache->entries);\n            break;\n        }\n    }\n    spin_unlock(&cache->lock);\n}\n\nstatic int cache_insert(struct checksum_cache *cache, sector_t sector, u32 checksum)\n{\n    struct checksum_cache_entry *entry;\n    u32 hash = hash_64(sector, CACHE_BITS);\n\n    /* Check if we need to evict an entry */\n    if (atomic_read(&cache->entries) >= cache->max_entries) {\n        /* Simple eviction: remove first entry in hash bucket */\n        struct hlist_head *head = &cache->table[hash];\n        if (head->first) {\n            entry = container_of(head->first, struct checksum_cache_entry, node);\n            hlist_del_rcu(&entry->node);\n            call_rcu(&entry->rcu, cache_entry_free_rcu);\n            atomic_dec(&cache->entries);\n        }\n    }\n\n    /* Allocate and insert new entry */\n    entry = malloc(sizeof(*entry));\n    if (!entry)\n        return -ENOMEM;\n\n    entry->sector = sector;\n    entry->checksum = checksum;\n    entry->verified_jiffies = jiffies;\n\n    spin_lock(&cache->lock);\n    hlist_add_head_rcu(&entry->node, &cache->table[hash]);\n    atomic_inc(&cache->entries);\n    spin_unlock(&cache->lock);\n\n    return 0;\n}"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "cache_design_covered": true,
+    "invalidation_covered": true,
+    "performance_covered": false,
+    "cache_keywords_found": [
+      "cache",
+      "ttl",
+      "max_entries",
+      "hit",
+      "miss",
+      "lookup",
+      "hash"
+    ],
+    "invalidation_keywords_found": [
+      "invalidat",
+      "write",
+      "stale",
+      "evict",
+      "remove"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

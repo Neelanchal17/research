@@ -1,0 +1,30 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-17T15:48:06.055798",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "crash_consistency/performance_optimizations/question_09",
+  "input_tokens": 1290,
+  "output_tokens": 2172,
+  "total_tokens": 3462,
+  "prompt_length": 5312,
+  "llm_response": {
+    "code": "#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n\n/* Assume the structs are defined elsewhere as per the problem statement */\n\nstatic size_t delta_entry_size(const DeltaEntry *de)\n{\n    size_t sz = 0;\n    for (int i = 0; i < de->delta_count; ++i) {\n        sz += sizeof(uint16_t) * 2;          // offset + length metadata\n        sz += de->deltas[i].length;          // payload\n    }\n    return sz;\n}\n\nbool dj_compute_delta(const uint8_t *old_block, const uint8_t *new_block, DeltaEntry *out)\n{\n    if (!old_block || !new_block || !out)\n        return false;\n\n    out->delta_count = 0;\n    out->total_delta_size = 0;\n    out->block_id = 0; // caller will fill\n\n    int i = 0;\n    while (i < BLOCK_SIZE) {\n        if (old_block[i] != new_block[i]) {\n            /* start of a run of differences */\n            uint16_t off = (uint16_t)i;\n            uint16_t len = 0;\n            while (i < BLOCK_SIZE && old_block[i] != new_block[i]) {\n                ++len;\n                ++i;\n            }\n            if (out->delta_count >= MAX_DELTAS)\n                return false;   // too many runs -> fallback to full block\n\n            Delta *d = &out->deltas[out->delta_count];\n            d->offset = off;\n            d->length = len;\n            d->data = (uint8_t *)malloc(len);\n            if (!d->data)\n                return false;\n            memcpy(d->data, new_block + off, len);\n            out->total_delta_size += len;\n            out->delta_count++;\n        } else {\n            ++i;\n        }\n    }\n\n    /* If the delta would be larger than a full block, indicate failure */\n    if (out->total_delta_size + out->delta_count * (sizeof(uint16_t) * 2) >= BLOCK_SIZE)\n        return false;\n\n    return true;\n}\n\nbool dj_append(DeltaJournal *dj, uint64_t block_id,\n               const uint8_t *old_block, const uint8_t *new_block)\n{\n    if (!dj || !old_block || !new_block)\n        return false;\n\n    DeltaEntry tmp;\n    memset(&tmp, 0, sizeof(tmp));\n    if (!dj_compute_delta(old_block, new_block, &tmp))\n        return false;   // delta too complex, caller may fall back to full block journaling\n\n    if (tmp.delta_count == 0) {\n        /* No changes \u2013 nothing to journal */\n        return true;\n    }\n\n    if (dj->entry_count >= dj->max_entries)\n        return false;   // journal full\n\n    DeltaEntry *e = &dj->entries[dj->entry_count];\n    e->block_id = block_id;\n    e->delta_count = tmp.delta_count;\n    e->total_delta_size = tmp.total_delta_size;\n    for (int i = 0; i < tmp.delta_count; ++i) {\n        e->deltas[i].offset = tmp.deltas[i].offset;\n        e->deltas[i].length = tmp.deltas[i].length;\n        e->deltas[i].data = tmp.deltas[i].data; // transfer ownership\n    }\n\n    /* Update statistics */\n    size_t saved = BLOCK_SIZE - delta_entry_size(e);\n    dj->bytes_saved += saved;\n    dj->full_blocks_saved++;\n    dj->entry_count++;\n\n    return true;\n}\n\nbool dj_apply_delta(const uint8_t *base_block, const DeltaEntry *delta, uint8_t *out_block)\n{\n    if (!base_block || !delta || !out_block)\n        return false;\n\n    memcpy(out_block, base_block, BLOCK_SIZE);\n    for (int i = 0; i < delta->delta_count; ++i) {\n        const Delta *d = &delta->deltas[i];\n        if (d->offset + d->length > BLOCK_SIZE)\n            return false; // out of bounds\n        memcpy(out_block + d->offset, d->data, d->length);\n    }\n    return true;\n}\n\nvoid dj_destroy(DeltaJournal *dj)\n{\n    if (!dj)\n        return;\n    for (int i = 0; i < dj->entry_count; ++i) {\n        DeltaEntry *e = &dj->entries[i];\n        for (int j = 0; j < e->delta_count; ++j) {\n            free(e->deltas[j].data);\n            e->deltas[j].data = NULL;\n        }\n    }\n    free(dj->entries);\n    dj->entries = NULL;\n    dj->entry_count = 0;\n    dj->max_entries = 0;\n    dj->full_blocks_saved = 0;\n    dj->bytes_saved = 0;\n}\n\nvoid dj_get_stats(DeltaJournal *dj, uint64_t *entries, uint64_t *bytes_saved, double *compression_ratio)\n{\n    if (!dj || !entries || !bytes_saved || !compression_ratio)\n        return;\n    *entries = (uint64_t)dj->entry_count;\n    *bytes_saved = dj->bytes_saved;\n    if (dj->entry_count == 0) {\n        *compression_ratio = 1.0;\n    } else {\n        double original = (double)dj->entry_count * (double)BLOCK_SIZE;\n        double delta_sz = original - (double)dj->bytes_saved;\n        if (delta_sz <= 0.0)\n            *compression_ratio = 1.0;\n        else\n            *compression_ratio = original / delta_sz;\n    }\n}\n\nvoid dj_init(DeltaJournal *dj, int max_entries)\n{\n    if (!dj || max_entries <= 0) {\n        return;\n    }\n    dj->entries = (DeltaEntry *)calloc(max_entries, sizeof(DeltaEntry));\n    dj->entry_count = 0;\n    dj->max_entries = max_entries;\n    dj->full_blocks_saved = 0;\n    dj->bytes_saved = 0;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "student_time": 5.3e-05,
+    "reference_time": 5.3e-05,
+    "time_ratio": 1.0,
+    "output": "Test 1: Initialize delta journal... PASS\nTest 2: Compute delta for small change... PASS\nTest 3: Apply delta reconstructs block... PASS\nTest 4: Append to journal tracks stats... PASS\nTest 5: Compression ratio calculation... PASS\n\nScore: 5/5\nPERF_TIME: 0.000053\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

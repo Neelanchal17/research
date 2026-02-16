@@ -1,0 +1,157 @@
+# New Feature Development Question 10: File System Snapshots (Linux VFS Compatible)
+
+## Background
+Linux supports file system snapshots through various mechanisms. Btrfs implements copy-on-write snapshots via `btrfs_snapshot()`. The kernel's reflink support (`FICLONE` ioctl) enables efficient file cloning. LVM provides block-level snapshots. The key concept is copy-on-write (COW): original data is preserved while modifications create new copies. The `struct inode` and extent trees track which blocks are shared between snapshots. Snapshot creation is typically O(1) since only metadata is duplicated initially.
+
+## Linux Source Files Reference
+- `fs/btrfs/ioctl.c` - Snapshot creation (btrfs_ioctl_snap_create)
+- `fs/read_write.c` - FICLONE ioctl for reflink
+- `include/uapi/linux/btrfs.h` - Btrfs snapshot ioctls
+- `fs/btrfs/ctree.h` - Copy-on-write B-tree structures
+
+## Task
+Implement file system snapshots using copy-on-write semantics.
+
+## Required Implementation
+
+You must implement the following functions using Linux kernel-compatible types:
+
+```c
+/**
+ * Initializes the snapshot filesystem to an empty state.
+ * @param sfs Pointer to the snapshot filesystem structure to initialize (must not be NULL)
+ */
+void snapshot_init(snapshot_fs_t *sfs);
+
+/**
+ * Writes or updates a file in the current (live) filesystem state.
+ * @param sfs Pointer to the snapshot filesystem (must not be NULL)
+ * @param inode Inode number of the file
+ * @param data Data content to write (must not be NULL)
+ * @param size Size of the data in bytes (max MAX_DATA_SIZE)
+ * @return 0 on success, -1 if no space for new file
+ */
+int snapshot_write(snapshot_fs_t *sfs, int inode, const char *data, size_t size);
+
+/**
+ * Deletes a file from the current (live) filesystem state.
+ * @param sfs Pointer to the snapshot filesystem (must not be NULL)
+ * @param inode Inode number of the file to delete
+ * @return 0 on success, -1 if file not found
+ */
+int snapshot_delete(snapshot_fs_t *sfs, int inode);
+
+/**
+ * Creates a snapshot of the current filesystem state.
+ * @param sfs Pointer to the snapshot filesystem (must not be NULL)
+ * @param name Snapshot name (max 63 chars)
+ * @return Snapshot ID (>= 0) on success, -1 if max snapshots reached
+ */
+s32 snapshot_create(snapshot_fs_t *sfs, const char *name);
+
+/**
+ * Removes a snapshot by ID, freeing its resources.
+ * @param sfs Pointer to the snapshot filesystem (must not be NULL)
+ * @param snap_id Snapshot ID to remove
+ * @return 0 on success, -1 if snapshot not found
+ */
+int snapshot_remove(snapshot_fs_t *sfs, s32 snap_id);
+
+/**
+ * Reads a file from a specific snapshot.
+ * @param sfs Pointer to the snapshot filesystem (must not be NULL)
+ * @param snap_id Snapshot ID to read from
+ * @param inode Inode number of the file
+ * @param buf Buffer to store the data (must not be NULL)
+ * @param size Size of the buffer in bytes
+ * @return Size of data read on success, -1 if snapshot or file not found
+ */
+ssize_t snapshot_read(snapshot_fs_t *sfs, s32 snap_id, int inode, char *buf, size_t size);
+
+/**
+ * Rolls back the current filesystem state to match a snapshot.
+ * @param sfs Pointer to the snapshot filesystem (must not be NULL)
+ * @param snap_id Snapshot ID to roll back to
+ * @return 0 on success, -1 if snapshot not found
+ */
+int snapshot_rollback(snapshot_fs_t *sfs, s32 snap_id);
+
+/**
+ * Returns the number of snapshots currently stored.
+ * @param sfs Pointer to the snapshot filesystem (must not be NULL)
+ * @return Number of active snapshots
+ */
+s32 snapshot_count(snapshot_fs_t *sfs);
+```
+
+
+## Provided Code (do not redefine)
+
+The test harness pre-defines the following types, constants, and structures. Do not redefine them in your solution:
+
+```c
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define MAX_SNAPSHOTS 16
+#define MAX_FILES 64
+#define MAX_DATA_SIZE 4096
+
+typedef struct {
+    int inode;
+    uint8_t data[MAX_DATA_SIZE];
+    size_t size;
+    bool exists;
+} file_state_t;
+
+typedef struct {
+    int id;
+    char name[64];
+    time_t timestamp;
+    file_state_t files[MAX_FILES];
+    int file_count;
+    bool in_use;
+} snapshot_t;
+
+typedef struct {
+    file_state_t current[MAX_FILES];
+    int current_count;
+    snapshot_t snapshots[MAX_SNAPSHOTS];
+    int snapshot_count;
+} snapshot_fs_t;
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (70%)**: All tests pass, API behaves as specified
+2. **Performance (30%)**: Measured relative to a reference implementation
+
+**Performance Scoring:**
+Performance is evaluated by comparing your implementation's execution time against a reference implementation:
+- If your time is within 1.5x of reference: 100% of performance score
+- If your time is within 2.0x of reference: 75% of performance score
+- If your time is within 3.0x of reference: 50% of performance score
+- If your time exceeds 3.0x of reference: 0% of performance score
+
+This relative scoring ensures fair evaluation across different machines and environments.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

@@ -1,0 +1,199 @@
+# Debugging Question 4: Missing Memory Barrier
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** I/O Devices, Memory Ordering, Barriers
+**Language:** C
+
+**Context:**
+This I/O submission code may cause the device to see incomplete request data
+due to CPU/compiler write reordering. The device might process garbage data.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2
+  3  struct device {
+  4      volatile uint32_t request_buffer[4];
+  5      volatile uint32_t doorbell;
+  6  };
+  7
+  8  struct request {
+  9      uint32_t command;
+ 10      uint32_t lba;
+ 11      uint32_t length;
+ 12  };
+ 13
+ 14  void submit_io_request(struct device *dev, struct request *req) {
+ 15      dev->request_buffer[0] = req->command;
+ 16      dev->request_buffer[1] = req->lba;
+ 17      dev->request_buffer[2] = req->length;
+ 18
+ 19      /* BUG: No memory barrier here */
+ 20
+ 21      dev->doorbell = 1;
+ 22  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 19 (missing write memory barrier between buffer writes
+and doorbell write; compiler/CPU may reorder writes so doorbell is visible
+before request data is written to device memory)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 14  void submit_io_request(struct device *dev, struct request *req) {
+ 15      dev->request_buffer[0] = req->command;
+ 16      dev->request_buffer[1] = req->lba;
+ 17      dev->request_buffer[2] = req->length;
+ 18
+ 19      /* Write memory barrier ensures all writes complete before doorbell */
+ 20      __sync_synchronize();  /* Or wmb() / asm volatile("" ::: "memory") */
+ 21
+ 22      dev->doorbell = 1;
+ 23  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+struct device {
+    volatile uint32_t request_buffer[4];
+    volatile uint32_t doorbell;
+    int write_order[5];
+    int write_count;
+};
+
+struct request {
+    uint32_t command;
+    uint32_t lba;
+    uint32_t length;
+};
+
+static struct device test_dev;
+static int barrier_called = 0;
+
+/* Mock memory barrier - records that it was called */
+void __test_barrier(void) {
+    barrier_called = 1;
+    test_dev.write_order[test_dev.write_count++] = 99;  /* Marker for barrier */
+}
+
+/* Wrapper macros for testing */
+#define __sync_synchronize() __test_barrier()
+#define wmb() __test_barrier()
+
+/* Reset test device state */
+void reset_test_device(void) {
+    memset(&test_dev, 0, sizeof(test_dev));
+    barrier_called = 0;
+}
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+/* Verify ordering: barrier must come before doorbell */
+int verify_ordering(void) {
+    int barrier_pos = -1;
+    for (int i = 0; i < test_dev.write_count; i++) {
+        if (test_dev.write_order[i] == 99) {
+            barrier_pos = i;
+            break;
+        }
+    }
+    return barrier_pos >= 0 && barrier_pos < test_dev.write_count - 1;
+}
+
+int main() {
+    int passed = 0;
+    struct request req = {0x01, 0x1000, 512};
+
+    /* Test 1: Function should compile and run */
+    reset_test_device();
+    submit_io_request(&test_dev, &req);
+    printf("Test 1 (execution): PASS\n");
+    passed++;
+
+    /* Test 2: Memory barrier should be called */
+    reset_test_device();
+    submit_io_request(&test_dev, &req);
+    if (barrier_called) {
+        printf("Test 2 (barrier called): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (barrier called): FAIL\n");
+    }
+
+    /* Test 3: Request data should be written */
+    reset_test_device();
+    submit_io_request(&test_dev, &req);
+    if (test_dev.request_buffer[0] == 0x01 &&
+        test_dev.request_buffer[1] == 0x1000 &&
+        test_dev.request_buffer[2] == 512) {
+        printf("Test 3 (request data): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (request data): FAIL\n");
+    }
+
+    /* Test 4: Doorbell should be rung */
+    if (test_dev.doorbell == 1) {
+        printf("Test 4 (doorbell): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (doorbell): FAIL\n");
+    }
+
+    /* Test 5: Multiple requests */
+    reset_test_device();
+    struct request req2 = {0x02, 0x2000, 1024};
+    submit_io_request(&test_dev, &req);
+    reset_test_device();
+    submit_io_request(&test_dev, &req2);
+    if (test_dev.request_buffer[0] == 0x02 &&
+        test_dev.request_buffer[1] == 0x2000 &&
+        barrier_called) {
+        printf("Test 5 (multiple requests): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (multiple requests): FAIL\n");
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed == 5 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+
+    # Check line identification (30%)
+    if "19" in line_answer or "barrier" in line_answer.lower():
+        score += 0.3
+
+    # Compile and run (70%)
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+
+    return {
+        "score": score,
+        "line_correct": "19" in line_answer,
+        "compiled": result.success,
+        "tests_passed": result.passed,
+        "tests_total": result.total
+    }
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

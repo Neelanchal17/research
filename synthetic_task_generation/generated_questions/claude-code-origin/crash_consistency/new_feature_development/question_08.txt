@@ -1,0 +1,133 @@
+## Task: Revoke Record Manager
+**Language:** C
+**Difficulty:** Medium
+**Topics:** Journaling, Revoke Records, Safe Replay
+
+Implement revoke record management for safe journal replay.
+
+**Provided Code Structure:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#define MAX_REVOKES 512
+#define MAX_LOG_ENTRIES 1024
+
+typedef struct {
+    uint64_t block_id;
+    uint64_t revoke_lsn;  // LSN when revoked
+} RevokeRecord;
+
+typedef struct {
+    uint64_t lsn;
+    uint64_t block_id;
+    uint8_t data[256];  // Simplified
+    bool is_revoke;
+} LogEntry;
+
+typedef struct {
+    RevokeRecord revokes[MAX_REVOKES];
+    int revoke_count;
+    LogEntry log[MAX_LOG_ENTRIES];
+    int log_count;
+    uint64_t next_lsn;
+} RevokeManager;
+
+void rm_init(RevokeManager *rm);
+uint64_t rm_log_write(RevokeManager *rm, uint64_t block_id, const uint8_t *data);
+uint64_t rm_add_revoke(RevokeManager *rm, uint64_t block_id);  // Returns revoke LSN
+bool rm_is_revoked(RevokeManager *rm, uint64_t block_id, uint64_t write_lsn);
+int rm_replay_safe(RevokeManager *rm, void (*callback)(uint64_t, const uint8_t*));  // Returns entries replayed
+void rm_clear_revokes(RevokeManager *rm);  // After successful replay
+```
+
+**Your Task:**
+
+```c
+__STUDENT_CODE__
+```
+
+**Test Harness:**
+
+```c
+static int replay_count = 0;
+
+void replay_cb(uint64_t block_id, const uint8_t *data) {
+    replay_count++;
+}
+
+int main() {
+    int passed = 0, total = 5;
+
+    printf("Test 1: Initialize revoke manager... ");
+    {
+        RevokeManager rm;
+        rm_init(&rm);
+        if (rm.revoke_count == 0 && rm.log_count == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 2: Log writes... ");
+    {
+        RevokeManager rm;
+        rm_init(&rm);
+        uint8_t data[] = "test";
+        uint64_t lsn1 = rm_log_write(&rm, 0, data);
+        uint64_t lsn2 = rm_log_write(&rm, 1, data);
+        if (lsn2 > lsn1 && rm.log_count == 2) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 3: Add revoke... ");
+    {
+        RevokeManager rm;
+        rm_init(&rm);
+        uint64_t lsn = rm_add_revoke(&rm, 100);
+        if (rm.revoke_count == 1 && lsn > 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 4: Revoked writes skipped in replay... ");
+    {
+        RevokeManager rm;
+        rm_init(&rm);
+        uint8_t data[] = "old";
+        rm_log_write(&rm, 50, data);  // Write to block 50
+        rm_add_revoke(&rm, 50);       // Revoke block 50
+        replay_count = 0;
+        rm_replay_safe(&rm, replay_cb);
+        // Revoked write should be skipped
+        if (replay_count == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 5: Non-revoked writes replayed... ");
+    {
+        RevokeManager rm;
+        rm_init(&rm);
+        uint8_t data[] = "keep";
+        rm_log_write(&rm, 60, data);
+        rm_log_write(&rm, 61, data);
+        rm_add_revoke(&rm, 60);  // Only revoke 60
+        replay_count = 0;
+        rm_replay_safe(&rm, replay_cb);
+        // Block 61 should be replayed
+        if (replay_count == 1) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Scoring:** Total 5 points, Pass threshold 4/5 (80%)

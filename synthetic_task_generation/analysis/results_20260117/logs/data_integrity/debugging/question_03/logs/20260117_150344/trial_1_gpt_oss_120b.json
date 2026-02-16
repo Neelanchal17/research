@@ -1,0 +1,27 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-17T15:04:05.030547",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "data_integrity/debugging/question_03",
+  "input_tokens": 1047,
+  "output_tokens": 1646,
+  "total_tokens": 2693,
+  "prompt_length": 3690,
+  "llm_response": {
+    "answer": "B",
+    "code": "/*\n * Thread\u2011safe CRC\u201132 table initialization and checksum computation.\n *\n * The implementation follows the standard CRC\u201132 (IEEE 802.3) polynomial\n * 0xEDB88320 and matches the reference results (e.g. \"123456789\" \u2192 0xCBF43926).\n *\n * init_crc_table() can be called concurrently from many threads.  It uses a\n * simple lock\u2011free one\u2011time\u2011initialisation pattern based on C11 atomics:\n *   0 \u2013 not started\n *   1 \u2013 another thread is building the table\n *   2 \u2013 table is ready for use\n * Threads that see state 1 spin\u2011wait until the table is ready.  The spin\u2011\n * wait is cheap because table construction is extremely fast.\n */\n\n#include <stddef.h>      // for size_t\n#include <stdint.h>      // for u8, u32\n#include <stdatomic.h>   // for atomic_int\n\n/* Kernel\u2011style types are provided by the harness; the typedefs below are only\n * for completeness when compiling this file stand\u2011alone.\n */\n#ifndef KERNEL_TYPES_DEFINED\n#define KERNEL_TYPES_DEFINED\ntypedef uint8_t  u8;\ntypedef uint32_t u32;\n#endif\n\n/* ------------------------------------------------------------------------ */\n/* CRC\u201132 lookup table \u2013 populated by init_crc_table(). */\nstatic u32 crc_table[256];\n\n/* One\u2011time\u2011initialisation state variable.\n *   0 \u2013 not started\n *   1 \u2013 another thread is filling the table\n *   2 \u2013 table is fully initialised\n */\nstatic atomic_int crc_init_state = ATOMIC_VAR_INIT(0);\n\nvoid init_crc_table(void)\n{\n    int expected = 0;\n    /* Try to become the thread that builds the table. */\n    if (atomic_compare_exchange_strong(&crc_init_state, &expected, 1)) {\n        /* We are the initialiser (state changed from 0 to 1). */\n        for (int i = 0; i < 256; i++) {\n            u32 crc = (u32)i;\n            for (int j = 0; j < 8; j++) {\n                if (crc & 1U)\n                    crc = (crc >> 1) ^ 0xEDB88320U;\n                else\n                    crc >>= 1;\n            }\n            crc_table[i] = crc;\n        }\n        /* Mark the table as ready for use. */\n        atomic_store(&crc_init_state, 2);\n        return;\n    }\n\n    /* If we reach here another thread is (or has) performed the init.\n     * Wait until the state becomes 2 (ready).  The spin\u2011wait is safe because\n     * the initialization finishes in a few microseconds.\n     */\n    while (atomic_load(&crc_init_state) != 2) {\n        /* pause / yield hint \u2013 optional, keeps the CPU happy. */\n#if defined(__x86_64__) || defined(_M_X64)\n        __asm__ __volatile__(\"pause\" ::: \"memory\");\n#endif\n    }\n}\n\nu32 compute_crc(const u8 *data, size_t len)\n{\n    /* The contract guarantees that data is non\u2011NULL unless len is 0.\n     * For len == 0 we return the CRC of an empty message (0).\n     */\n    if (len == 0)\n        return 0U;\n\n    /* Ensure the lookup table is ready \u2013 init_crc_table() is safe to call\n     * repeatedly, even if the table has already been built.\n     */\n    init_crc_table();\n\n    u32 crc = 0xFFFFFFFFU;\n    for (size_t i = 0; i < len; i++) {\n        u8 index = (u8)((crc ^ data[i]) & 0xFFU);\n        crc = (crc >> 8) ^ crc_table[index];\n    }\n    return crc ^ 0xFFFFFFFFU;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "mcq_correct": true,
+    "code_compiled": true,
+    "tests_passed": 4,
+    "tests_total": 4,
+    "output": "Test 1 (known CRC): PASS\nTest 2 (empty CRC): PASS\nTest 3 (single byte): PASS\nTest 4 (different CRCs): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

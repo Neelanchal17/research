@@ -1,0 +1,171 @@
+# Basic Implementation Question 4: Memory Protection Integration for Page Cache
+
+## Background
+Modern storage systems require comprehensive data integrity protection. The Linux kernel's page cache (mm/filemap.c) holds file data in memory between disk and applications. Memory bit flips from cosmic rays or faulty RAM can corrupt data while in cache. Integrating memory protection with disk checksums provides end-to-end data integrity.
+
+## Linux Source Files Reference
+- mm/filemap.c - Page cache implementation
+- include/linux/pagemap.h - Page cache structures
+- drivers/md/dm-integrity.c - Disk integrity reference
+
+## Feature Request
+Extend data integrity protection to cover data while in memory (between disk and application).
+
+## Requirements
+- Detect corruption during memory residence
+- Protect against memory bit flips
+- Integrate with existing checksum infrastructure
+- Minimal memory overhead
+
+## Expected Design
+```c
+/* Kernel-compatible memory protection design */
+#include <linux/pagemap.h>
+#include <linux/mm.h>
+
+struct protected_page {
+    struct page *page;
+    u32 disk_checksum;       /* Checksum from/to disk */
+    u32 memory_checksum;     /* Current in-memory checksum */
+    unsigned long verified_jiffies;
+    bool dirty;
+    spinlock_t lock;
+};
+
+struct protected_page_cache {
+    struct radix_tree_root pages;  /* pgoff_t -> protected_page */
+    rwlock_t tree_lock;
+    unsigned long verify_interval_jiffies;
+    struct workqueue_struct *verify_wq;
+    atomic_t corruption_count;
+};
+
+/*
+ * protected_page_alloc - Allocate protected page wrapper
+ * @page: underlying page
+ * @disk_checksum: checksum from disk
+ */
+static struct protected_page *protected_page_alloc(struct page *page,
+                                                    u32 disk_checksum)
+{
+    struct protected_page *pp;
+
+    pp = kmalloc(sizeof(*pp), GFP_KERNEL);
+    if (!pp)
+        return NULL;
+
+    pp->page = page;
+    get_page(page);
+    pp->disk_checksum = disk_checksum;
+    spin_lock_init(&pp->lock);
+    pp->verified_jiffies = jiffies;
+    pp->dirty = false;
+
+    /* Compute initial memory checksum */
+    pp->memory_checksum = compute_page_checksum(page);
+
+    return pp;
+}
+
+/*
+ * compute_page_checksum - Compute checksum of page contents
+ * @page: page to checksum
+ */
+static u32 compute_page_checksum(struct page *page)
+{
+    void *addr;
+    u32 cs;
+
+    addr = kmap_atomic(page);
+    cs = crc32(0, addr, PAGE_SIZE);
+    kunmap_atomic(addr);
+
+    return cs;
+}
+
+/*
+ * protected_page_verify - Verify page hasn't been corrupted in memory
+ * @pp: protected page
+ *
+ * Return: 0 if page integrity is valid (current checksum matches stored
+ *         memory checksum, or page is marked dirty). Returns -EBADMSG if
+ *         memory corruption is detected (checksum mismatch on non-dirty page).
+ */
+static int protected_page_verify(struct protected_page *pp)
+{
+    u32 current_cs;
+    int ret = 0;
+
+    spin_lock(&pp->lock);
+
+    current_cs = compute_page_checksum(pp->page);
+    if (current_cs != pp->memory_checksum && !pp->dirty) {
+        /* Memory corruption detected! */
+        pr_err("Memory corruption detected on page\n");
+        ret = -EBADMSG;
+    }
+    pp->verified_jiffies = jiffies;
+
+    spin_unlock(&pp->lock);
+    return ret;
+}
+
+/*
+ * protected_page_modify - Update page and refresh memory checksum
+ * @pp: protected page
+ * @offset: offset within page
+ * @data: new data
+ * @len: data length
+ */
+static void protected_page_modify(struct protected_page *pp,
+                                   size_t offset, const void *data, size_t len)
+{
+    void *addr;
+
+    spin_lock(&pp->lock);
+
+    addr = kmap_atomic(pp->page);
+    memcpy(addr + offset, data, len);
+    kunmap_atomic(addr);
+
+    pp->memory_checksum = compute_page_checksum(pp->page);
+    pp->dirty = true;
+    pp->verified_jiffies = jiffies;
+
+    spin_unlock(&pp->lock);
+}
+
+/*
+ * protected_page_prepare_write - Verify and compute new disk checksum
+ * @pp: protected page
+ * @new_disk_cs: output for new disk checksum
+ *
+ * Return: 0 on success (memory integrity verified, new disk checksum computed
+ *         and stored in new_disk_cs). Returns -EBADMSG if memory corruption
+ *         is detected during pre-write verification.
+ */
+static int protected_page_prepare_write(struct protected_page *pp,
+                                         u32 *new_disk_cs);
+```
+
+## Linux Source Files to Modify
+- mm/filemap.c (integrate protected_page with page cache)
+- drivers/md/dm-integrity.c (pass disk checksums to page cache)
+
+## Evaluation Criteria
+- Memory protection design (30%)
+- Integration with disk checksums (25%)
+- Performance overhead consideration (25%)
+- Error handling (20%)
+
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

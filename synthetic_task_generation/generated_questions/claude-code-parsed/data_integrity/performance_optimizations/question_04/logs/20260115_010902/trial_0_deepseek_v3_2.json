@@ -1,0 +1,34 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T01:20:59.397818",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "data_integrity/performance_optimizations/question_04",
+  "input_tokens": 846,
+  "output_tokens": 4110,
+  "total_tokens": 4956,
+  "prompt_length": 3264,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define SB_FLAG_INLINE 0x20\n#define SECTOR_SIZE 512\n\n/* Pre-declared structs (from test harness) */\ntypeof(struct dm_integrity_c);\ntypeof(struct bio);\ntypeof(struct dm_integrity_io);\n\nstatic int configure_inline_mode(struct dm_integrity_c *ic)\n{\n    uint32_t flags = le32_to_cpu(ic->sb->flags);\n    if (flags & SB_FLAG_INLINE) {\n        ic->inline_mode = true;\n        ic->metadata_run = 0;\n        ic->tag_offset = ic->sectors_per_block * SECTOR_SIZE;\n        ic->provided_data_sectors = ic->initial_sectors - 1;\n    }\n    return 0;\n}\n\nstatic int verify_tag_inline(struct dm_integrity_c *ic, struct bio *bio, sector_t sector)\n{\n    unsigned char *data = bio_data(bio);\n    unsigned char *tag = data + ic->tag_offset;\n    unsigned char calculated_tag[ic->tag_size];\n    \n    if (ic->hash_fn(ic, data, ic->tag_offset, calculated_tag) != 0) {\n        return -EIO;\n    }\n    \n    if (memcmp(tag, calculated_tag, ic->tag_size) != 0) {\n        return -EILSEQ;\n    }\n    return 0;\n}\n\nstatic int integrity_read_inline(struct dm_integrity_c *ic, struct bio *bio)\n{\n    sector_t sector = bio->bi_iter.bi_sector;\n    unsigned int tag_size = ic->tag_size;\n    \n    bio->bi_iter.bi_size = ic->sectors_per_block * SECTOR_SIZE + tag_size;\n    \n    int ret = dm_io_bio(ic, bio);\n    if (ret != 0) {\n        return ret;\n    }\n    \n    return verify_tag_inline(ic, bio, sector);\n}\n\nstatic int integrity_write_inline(struct dm_integrity_c *ic, struct dm_integrity_io *dio)\n{\n    struct bio *bio = dio->bio;\n    sector_t sector = bio->bi_iter.bi_sector;\n    unsigned char *data = bio_data(bio);\n    unsigned char *tag = data + ic->tag_offset;\n    \n    if (ic->hash_fn(ic, data, ic->tag_offset, tag) != 0) {\n        return -EIO;\n    }\n    \n    bio->bi_iter.bi_size = ic->sectors_per_block * SECTOR_SIZE + ic->tag_size;\n    return dm_io_bio(ic, bio);\n}\n\nstatic void process_io_inline(struct dm_integrity_c *ic, struct dm_integrity_io *dio)\n{\n    struct bio *bio = dio->bio;\n    int ret;\n    \n    if (bio_data_dir(bio) == READ) {\n        ret = integrity_read_inline(ic, bio);\n    } else {\n        ret = integrity_write_inline(ic, dio);\n    }\n    \n    if (ret != 0) {\n        bio->bi_status = errno_to_blk_status(ret);\n    }\n    dm_complete_io(dio, ret);\n}\n\n/* I/O reduction calculation helpers */\nunsigned int calculate_io_reduction_reads(unsigned int total_reads)\n{\n    return total_reads / 2;\n}\n\nunsigned int calculate_space_overhead(unsigned int data_blocks, unsigned int block_size)\n{\n    unsigned int total_data = data_blocks * block_size;\n    unsigned int total_with_tags = data_blocks * (block_size + 8);\n    return ((total_with_tags - total_data) * 100) / total_data;\n}"
+  },
+  "score": 0.7000000000000001,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7000000000000001,
+    "layout_covered": true,
+    "io_reduction_covered": false,
+    "tradeoff_covered": false,
+    "layout_keywords_found": [
+      "inline",
+      "sector"
+    ],
+    "io_keywords_found": [
+      "reduction"
+    ],
+    "tradeoff_keywords_found": [
+      "space"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

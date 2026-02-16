@@ -1,0 +1,26 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T03:47:24.703896",
+  "model": "qwen3-coder-480b",
+  "question_path": "distributed_fs/performance_optimizations/question_12",
+  "input_tokens": 1006,
+  "output_tokens": 852,
+  "llm_response": {
+    "code": "import time\nfrom typing import Dict, Optional\nfrom dataclasses import dataclass\n\n@dataclass\nclass CacheEntry:\n    data: bytes\n    expires_at: float\n    timeout: float\n    access_count: int = 1\n\nclass AdaptiveTimeoutCache:\n    def __init__(self, server_latency_ms: float = 10.0,\n                 min_timeout_sec: float = 5.0,\n                 max_timeout_sec: float = 120.0,\n                 initial_timeout_sec: float = 30.0):\n        self.server_latency_ms = server_latency_ms\n        self.min_timeout_sec = min_timeout_sec\n        self.max_timeout_sec = max_timeout_sec\n        self.initial_timeout_sec = initial_timeout_sec\n        self.cache_hits = 0\n        self.cache_misses = 0\n        self._server_data: Dict[str, bytes] = {}\n        self._cache: Dict[str, CacheEntry] = {}\n        \n    def set_server_data(self, path: str, data: bytes):\n        \"\"\"Set data on server\"\"\"\n        self._server_data[path] = data\n        \n    def _fetch_from_server(self, path: str) -> Optional[bytes]:\n        \"\"\"Fetch data from server\"\"\"\n        time.sleep(self.server_latency_ms / 1000.0)\n        return self._server_data.get(path)\n        \n    def _adjust_timeout(self, path: str, entry: CacheEntry) -> float:\n        \"\"\"Adjust timeout based on access frequency\"\"\"\n        # Simple adaptive algorithm:\n        # - Increase timeout for frequently accessed files (>= 3 accesses)\n        # - Decrease timeout for rarely accessed files (1 access)\n        if entry.access_count >= 3:\n            new_timeout = min(entry.timeout * 1.5, self.max_timeout_sec)\n        elif entry.access_count == 1:\n            new_timeout = max(entry.timeout * 0.8, self.min_timeout_sec)\n        else:\n            new_timeout = entry.timeout\n            \n        return new_timeout\n        \n    def get(self, path: str) -> Optional[bytes]:\n        \"\"\"Get data with adaptive timeout\"\"\"\n        now = time.time()\n        \n        if path in self._cache:\n            entry = self._cache[path]\n            if now < entry.expires_at:\n                # Cache hit - increment access count\n                self.cache_hits += 1\n                entry.access_count += 1\n                entry.timeout = self._adjust_timeout(path, entry)\n                return entry.data\n            else:\n                # Entry expired - remove it\n                del self._cache[path]\n        \n        # Cache miss - fetch from server\n        self.cache_misses += 1\n        data = self._fetch_from_server(path)\n        \n        if data is not None:\n            # Create new cache entry with initial timeout\n            timeout = self.initial_timeout_sec\n            self._cache[path] = CacheEntry(\n                data=data,\n                expires_at=now + timeout,\n                timeout=timeout,\n                access_count=1\n            )\n            \n        return data\n        \n    def get_timeout(self, path: str) -> float:\n        \"\"\"Get current timeout for a file\"\"\"\n        if path in self._cache:\n            return self._cache[path].timeout\n        return self.initial_timeout_sec\n        \n    def get_stats(self) -> Dict[str, float]:\n        \"\"\"Get cache statistics\"\"\"\n        total = self.cache_hits + self.cache_misses\n        return {\n            \"cache_hits\": self.cache_hits,\n            \"cache_misses\": self.cache_misses,\n            \"hit_rate\": self.cache_hits / max(1, total)\n        }"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "tests_passed": 5,
+    "total_tests": 5,
+    "test1_basic": "PASS",
+    "test2_timeout_increase": "PASS: 30.0s -> 120.0s",
+    "test3_max_bound": "PASS: Timeout=60.0s <= 60s",
+    "test4_differentiation": "PASS: hot=120.0s > cold=30.0s",
+    "test5_hit_rate": "PASS: 99.4% hit rate",
+    "score": 1.0
+  },
+  "error": null,
+  "prompt_length": 3979,
+  "total_tokens": 1858
+}

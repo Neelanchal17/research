@@ -1,0 +1,45 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-18T12:53:30.599105",
+  "model": "gpt_oss_120b",
+  "run_timestamp": "20260118_124322",
+  "question_path": "file_system_api/new_feature_development/question_07",
+  "input_tokens": 1479,
+  "output_tokens": 2735,
+  "total_tokens": 4214,
+  "llm_response": {
+    "code": "/*\n * Simple File Versioning Implementation (Linux VFS compatible style)\n *\n * The implementation follows the API described in the problem statement.\n * It operates entirely in user\u2011space using the provided kernel\u2011style type\n * definitions and data structures.\n */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <time.h>\n#include <errno.h>\n\n/* Kernel\u2011style types and limits are defined by the test harness */\n\n/* Helper: locate a versioned file entry for a given inode.\n * Returns a pointer to the entry or NULL if not present.\n */\nstatic versioned_file_t *find_file(version_system_t *vs, u32 inode)\n{\n    int i;\n    for (i = 0; i < MAX_FILES; ++i) {\n        if (vs->files[i].in_use && (u32)vs->files[i].inode == inode)\n            return &vs->files[i];\n    }\n    return NULL;\n}\n\n/* Helper: allocate a new versioned file entry for a given inode.\n * Returns NULL if the system cannot hold more files.\n */\nstatic versioned_file_t *alloc_file(version_system_t *vs, u32 inode)\n{\n    int i;\n    for (i = 0; i < MAX_FILES; ++i) {\n        if (!vs->files[i].in_use) {\n            vs->files[i].inode = (int)inode;\n            vs->files[i].version_count = 0;\n            vs->files[i].current_version = 0;\n            vs->files[i].in_use = true;\n            vs->file_count++;\n            return &vs->files[i];\n        }\n    }\n    return NULL; /* No free slot */\n}\n\nvoid version_init(version_system_t *vs, int max_versions)\n{\n    int i;\n\n    if (!vs)\n        return;\n\n    /* Clamp the requested max_versions to the allowed range */\n    if (max_versions < 1)\n        max_versions = 1;\n    if (max_versions > MAX_VERSIONS)\n        max_versions = MAX_VERSIONS;\n\n    vs->max_versions = max_versions;\n    vs->file_count = 0;\n\n    for (i = 0; i < MAX_FILES; ++i) {\n        vs->files[i].in_use = false;\n        vs->files[i].inode = 0;\n        vs->files[i].version_count = 0;\n        vs->files[i].current_version = 0;\n    }\n}\n\ns32 version_create(version_system_t *vs, u32 inode, const char *data, size_t size)\n{\n    versioned_file_t *vf;\n    file_version_t *fv;\n    int new_version_num;\n    size_t copy_len;\n\n    if (!vs || !data)\n        return -1;\n\n    vf = find_file(vs, inode);\n    if (!vf) {\n        /* Need a new file entry */\n        vf = alloc_file(vs, inode);\n        if (!vf)\n            return -1; /* No space for another file */\n    }\n\n    if (vf->version_count >= vs->max_versions)\n        return -1; /* Version limit reached for this file */\n\n    /* Determine the version number \u2013 monotonically increasing */\n    if (vf->version_count == 0)\n        new_version_num = 1;\n    else {\n        file_version_t *last = &vf->versions[vf->version_count - 1];\n        new_version_num = last->version_num + 1;\n    }\n\n    fv = &vf->versions[vf->version_count];\n    fv->version_num = new_version_num;\n    fv->timestamp = time(NULL);\n\n    copy_len = size;\n    if (copy_len > MAX_DATA_SIZE)\n        copy_len = MAX_DATA_SIZE;\n    fv->size = copy_len;\n    memcpy(fv->data, data, copy_len);\n\n    vf->version_count++;\n    vf->current_version = new_version_num;\n\n    return new_version_num;\n}\n\nssize_t version_get(version_system_t *vs, u32 inode, s32 version, char *buf, size_t size)\n{\n    versioned_file_t *vf;\n    int i;\n\n    if (!vs || !buf)\n        return -1;\n\n    vf = find_file(vs, inode);\n    if (!vf)\n        return -1;\n\n    for (i = 0; i < vf->version_count; ++i) {\n        if (vf->versions[i].version_num == version) {\n            size_t to_copy = vf->versions[i].size;\n            if (size < to_copy)\n                to_copy = size;\n            memcpy(buf, vf->versions[i].data, to_copy);\n            return (ssize_t)vf->versions[i].size; /* Return actual stored size */\n        }\n    }\n    return -1; /* Not found */\n}\n\nint version_revert(version_system_t *vs, u32 inode, s32 version)\n{\n    versioned_file_t *vf;\n    int i;\n\n    if (!vs)\n        return -1;\n\n    vf = find_file(vs, inode);\n    if (!vf)\n        return -1;\n\n    for (i = 0; i < vf->version_count; ++i) {\n        if (vf->versions[i].version_num == version) {\n            vf->current_version = version;\n            return 0; /* Success */\n        }\n    }\n    return -1; /* Version not found */\n}\n\ns32 version_prune(version_system_t *vs, u32 inode, s32 before_version)\n{\n    versioned_file_t *vf;\n    int i, j;\n    s32 deleted = 0;\n\n    if (!vs)\n        return 0;\n\n    vf = find_file(vs, inode);\n    if (!vf)\n        return 0;\n\n    /* Compact the array, keeping only versions >= before_version */\n    j = 0;\n    for (i = 0; i < vf->version_count; ++i) {\n        if (vf->versions[i].version_num < before_version) {\n            deleted++;\n            continue; /* Drop this entry */\n        }\n        if (j != i)\n            vf->versions[j] = vf->versions[i];\n        j++;\n    }\n    vf->version_count = j;\n\n    /* Adjust current_version if it was among the deleted ones */\n    if (vf->current_version < before_version) {\n        if (vf->version_count > 0)\n            vf->current_version = vf->versions[vf->version_count - 1].version_num; /* newest remaining */\n        else\n            vf->current_version = 0; /* No versions left */\n    }\n\n    return deleted;\n}\n\ns32 version_current(version_system_t *vs, u32 inode)\n{\n    versioned_file_t *vf;\n\n    if (!vs)\n        return -1;\n\n    vf = find_file(vs, inode);\n    if (!vf)\n        return -1;\n\n    if (vf->current_version == 0)\n        return -1; /* No versions exist */\n    return vf->current_version;\n}\n\ns32 version_count(version_system_t *vs, u32 inode)\n{\n    versioned_file_t *vf;\n\n    if (!vs)\n        return 0;\n\n    vf = find_file(vs, inode);\n    if (!vf)\n        return 0;\n\n    return vf->version_count;\n}\n"
+  },
+  "score": 0.9416666666666667,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.9416666666666667,
+    "compiled": true,
+    "tests_passed": 11,
+    "tests_total": 12,
+    "passed_tests": [
+      "create version",
+      "multiple versions",
+      "get version",
+      "current version",
+      "revert",
+      "prune",
+      "independent files",
+      "stress 500 ops",
+      "prune correctness",
+      "version continuity",
+      "non-existent version"
+    ],
+    "failed_tests": [
+      "revert semantics"
+    ],
+    "correctness_score": 0.9166666666666666,
+    "performance_score": 1.0,
+    "student_time": 0.007498,
+    "reference_time": 3.554981,
+    "performance_ratio": 0.0021091533259952723,
+    "output": "Test 1 (create version): PASS\nTest 2 (multiple versions): PASS\nTest 3 (get version): PASS\nTest 4 (current version): PASS\nTest 5 (revert): PASS\nTest 6 (prune): PASS\nTest 7 (independent files): PASS\nTest 8 (stress 500 ops): PASS\nTest 9 (revert semantics): FAIL\nTest 10 (prune correctness): PASS\nTest 11 (version continuity): PASS\nTest 12 (non-existent version): PASS\nScore: 11/12\nPERF_TIME: 0.007498\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

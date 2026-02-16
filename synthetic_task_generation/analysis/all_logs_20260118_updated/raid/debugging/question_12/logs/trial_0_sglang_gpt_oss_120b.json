@@ -1,0 +1,20 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-12T13:46:51.669061",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "raid/debugging/question_12",
+  "input_tokens": 1242,
+  "output_tokens": 620,
+  "llm_response": {
+    "answer": "The bug is on line 31, where the data block is written before the parity block, creating a write\u2011hole window.",
+    "code": "// Fixed RAID\u20115 write that logs the update before applying it, eliminating the write\u2011hole.\n// A tiny in\u2011memory journal is used for simplicity \u2013 in the real kernel this is the\n// r5l_write_stripe()/r5c_handle_data_flush() machinery.\n\n#include <string.h>\n#include <stdint.h>\n#include <stdbool.h>\n\n/* Simple journal entry \u2013 records the stripe, target disk and a copy of the new\n * data so that we can replay or roll\u2011back after a crash.  The parity is not\n * stored because it can be recomputed from the old data and the new data.\n */\ntypedef struct {\n    int stripe;\n    int disk;\n    uint8_t new_data[BLOCK_SIZE];\n    bool valid;\n} journal_t;\n\n// One\u2011global journal for this toy example \u2013 the real kernel would keep a\n// per\u2011array circular buffer.\nstatic journal_t journal = { .valid = false };\n\nvoid raid5_write(struct raid5_array *array, int stripe, int disk, uint8_t *new_data)\n{\n    // ------------ 1. Log the intent ------------\n    journal.stripe = stripe;\n    journal.disk   = disk;\n    memcpy(journal.new_data, new_data, BLOCK_SIZE);\n    journal.valid  = true;\n\n    // ------------ 2. Perform the actual update ------------\n    // Read old data and parity\n    uint8_t old_data[BLOCK_SIZE];\n    uint8_t old_parity[BLOCK_SIZE];\n    memcpy(old_data,   array->disks[disk][stripe],   BLOCK_SIZE);\n    memcpy(old_parity, array->disks[array->parity_disk][stripe], BLOCK_SIZE);\n\n    // Compute new parity: P_new = P_old XOR D_old XOR D_new\n    uint8_t new_parity[BLOCK_SIZE];\n    for (int i = 0; i < BLOCK_SIZE; i++) {\n        new_parity[i] = old_parity[i] ^ old_data[i] ^ new_data[i];\n    }\n\n    // Write data first, then parity \u2013 now we are protected because the\n    // journal can be consulted on recovery.\n    memcpy(array->disks[disk][stripe], new_data,   BLOCK_SIZE);\n    memcpy(array->disks[array->parity_disk][stripe], new_parity, BLOCK_SIZE);\n\n    // ------------ 3. Clear the journal (commit) ------------\n    journal.valid = false;\n}\n\n// Dummy function to silence \"unused parameter\" warnings in the test harness.\nvoid used(int dummy) { (void)dummy; }\n"
+  },
+  "score": 0.5,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5
+  },
+  "error": null,
+  "prompt_length": 4336,
+  "total_tokens": 1862
+}

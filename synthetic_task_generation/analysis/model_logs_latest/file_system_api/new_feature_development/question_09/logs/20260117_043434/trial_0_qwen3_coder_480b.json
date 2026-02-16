@@ -1,0 +1,46 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-17T05:41:20.365848",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260117_043434",
+  "question_path": "file_system_api/new_feature_development/question_09",
+  "input_tokens": 1403,
+  "output_tokens": 1827,
+  "total_tokens": 3230,
+  "prompt_length": 5558,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define MIN(a,b) (((a)<(b))?(a):(b))\n\nvoid atomic_init(atomic_fs_t *fs, const char *backup_suffix) {\n    if (!fs || !backup_suffix) return;\n    \n    fs->file_count = 0;\n    strncpy(fs->backup_suffix, backup_suffix, sizeof(fs->backup_suffix) - 1);\n    fs->backup_suffix[sizeof(fs->backup_suffix) - 1] = '\\0';\n}\n\nstatic file_entry_t* find_file(atomic_fs_t *fs, const char *path) {\n    for (int i = 0; i < fs->file_count; i++) {\n        if (fs->files[i].exists && strcmp(fs->files[i].path, path) == 0) {\n            return &fs->files[i];\n        }\n    }\n    return NULL;\n}\n\nstatic file_entry_t* find_backup(atomic_fs_t *fs, const char *path) {\n    for (int i = 0; i < fs->file_count; i++) {\n        if (fs->files[i].has_backup && strcmp(fs->files[i].backup_path, path) == 0) {\n            return &fs->files[i];\n        }\n    }\n    return NULL;\n}\n\nstatic file_entry_t* get_free_entry(atomic_fs_t *fs) {\n    if (fs->file_count >= MAX_FILES) return NULL;\n    return &fs->files[fs->file_count++];\n}\n\nint atomic_write(atomic_fs_t *fs, const char *path, const char *data, size_t size) {\n    if (!fs || !path || !data) return -EINVAL;\n    if (strlen(path) >= MAX_PATH - 1) return -EINVAL;\n    if (size > 4096) return -EINVAL;\n    \n    file_entry_t *entry = find_file(fs, path);\n    if (!entry) {\n        entry = get_free_entry(fs);\n        if (!entry) return -ENOSPC;\n        strncpy(entry->path, path, MAX_PATH - 1);\n        entry->path[MAX_PATH - 1] = '\\0';\n        snprintf(entry->backup_path, MAX_PATH - 1, \"%s%s\", path, fs->backup_suffix);\n        entry->backup_path[MAX_PATH - 1] = '\\0';\n        entry->exists = true;\n        entry->has_backup = false;\n    }\n    \n    memcpy(entry->data, data, size);\n    entry->size = size;\n    \n    return 0;\n}\n\nint atomic_rename(atomic_fs_t *fs, const char *old_path, const char *new_path) {\n    if (!fs || !old_path || !new_path) return -EINVAL;\n    \n    file_entry_t *old_entry = find_file(fs, old_path);\n    if (!old_entry) return -ENOENT;\n    \n    file_entry_t *new_entry = find_file(fs, new_path);\n    \n    // If target exists, create backup\n    if (new_entry) {\n        // Check if we have space for the backup\n        if (new_entry->has_backup) {\n            // Backup already exists, overwrite it\n            file_entry_t *backup_entry = find_backup(fs, new_entry->backup_path);\n            if (backup_entry) {\n                memcpy(backup_entry->data, new_entry->data, new_entry->size);\n                backup_entry->size = new_entry->size;\n            }\n        } else {\n            // Create new backup entry\n            file_entry_t *backup_entry = get_free_entry(fs);\n            if (!backup_entry) return -ENOSPC;\n            \n            memcpy(backup_entry->data, new_entry->data, new_entry->size);\n            backup_entry->size = new_entry->size;\n            strncpy(backup_entry->path, new_entry->path, MAX_PATH - 1);\n            backup_entry->path[MAX_PATH - 1] = '\\0';\n            strncpy(backup_entry->backup_path, new_entry->backup_path, MAX_PATH - 1);\n            backup_entry->backup_path[MAX_PATH - 1] = '\\0';\n            backup_entry->exists = false; // It's a backup\n            backup_entry->has_backup = false; // Backups don't have backups\n            new_entry->has_backup = true;\n        }\n    } else {\n        // Target doesn't exist, create a placeholder\n        new_entry = get_free_entry(fs);\n        if (!new_entry) return -ENOSPC;\n        \n        strncpy(new_entry->path, new_path, MAX_PATH - 1);\n        new_entry->path[MAX_PATH - 1] = '\\0';\n        snprintf(new_entry->backup_path, MAX_PATH - 1, \"%s%s\", new_path, fs->backup_suffix);\n        new_entry->backup_path[MAX_PATH - 1] = '\\0';\n        new_entry->size = 0;\n        new_entry->exists = false;\n        new_entry->has_backup = false;\n    }\n    \n    // Perform the atomic rename\n    strncpy(new_entry->path, old_entry->path, MAX_PATH - 1);\n    new_entry->path[MAX_PATH - 1] = '\\0';\n    memcpy(new_entry->data, old_entry->data, old_entry->size);\n    new_entry->size = old_entry->size;\n    new_entry->exists = true;\n    \n    // Update the old entry to be the new file\n    strncpy(old_entry->path, new_path, MAX_PATH - 1);\n    old_entry->path[MAX_PATH - 1] = '\\0';\n    \n    return 0;\n}\n\nint atomic_restore(atomic_fs_t *fs, const char *path) {\n    if (!fs || !path) return -EINVAL;\n    \n    file_entry_t *entry = find_file(fs, path);\n    if (!entry) return -ENOENT;\n    \n    if (!entry->has_backup) return -ENOENT;\n    \n    file_entry_t *backup_entry = find_backup(fs, entry->backup_path);\n    if (!backup_entry) return -ENOENT;\n    \n    // Restore from backup\n    memcpy(entry->data, backup_entry->data, backup_entry->size);\n    entry->size = backup_entry->size;\n    entry->exists = true;\n    \n    return 0;\n}\n\nbool atomic_has_backup(atomic_fs_t *fs, const char *path) {\n    if (!fs || !path) return false;\n    \n    file_entry_t *entry = find_file(fs, path);\n    return entry && entry->has_backup;\n}\n\nint atomic_delete_backup(atomic_fs_t *fs, const char *path) {\n    if (!fs || !path) return -EINVAL;\n    \n    file_entry_t *entry = find_file(fs, path);\n    if (!entry) return -ENOENT;\n    \n    if (!entry->has_backup) return -ENOENT;\n    \n    file_entry_t *backup_entry = find_backup(fs, entry->backup_path);\n    if (!backup_entry) return -ENOENT;\n    \n    // Mark backup as non-existent\n    backup_entry->exists = false;\n    entry->has_backup = false;\n    \n    return 0;\n}\n\nssize_t atomic_read(atomic_fs_t *fs, const char *path, char *buf, size_t size) {\n    if (!fs || !path || !buf) return -EINVAL;\n    \n    file_entry_t *entry = find_file(fs, path);\n    if (!entry || !entry->exists) return -ENOENT;\n    \n    size_t bytes_to_copy = MIN(size, entry->size);\n    memcpy(buf, entry->data, bytes_to_copy);\n    \n    return (ssize_t)bytes_to_copy;\n}"
+  },
+  "score": 0.6499999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6499999999999999,
+    "compiled": true,
+    "tests_passed": 6,
+    "tests_total": 12,
+    "passed_tests": [
+      "create file",
+      "new content",
+      "rename no backup",
+      "no backup",
+      "read non-existent",
+      "rename non-existent src"
+    ],
+    "failed_tests": [
+      "rename with backup",
+      "restore",
+      "delete backup",
+      "stress 500 ops",
+      "backup restore",
+      "write after rename"
+    ],
+    "correctness_score": 0.5,
+    "performance_score": 1.0,
+    "student_time": 0.003215,
+    "reference_time": 0.179303,
+    "performance_ratio": 0.01793054215489981,
+    "output": "Test 1 (create file): PASS\nTest 2 (rename with backup): FAIL\nTest 3 (new content): PASS\nTest 4 (restore): FAIL\nTest 5 (rename no backup): PASS\nTest 6 (delete backup): FAIL\nTest 7 (no backup): PASS\nTest 8 (stress 500 ops): FAIL\nTest 9 (backup restore): FAIL\nTest 10 (write after rename): FAIL\nTest 11 (read non-existent): PASS\nTest 12 (rename non-existent src): PASS\nScore: 6/12\nPERF_TIME: 0.003215\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

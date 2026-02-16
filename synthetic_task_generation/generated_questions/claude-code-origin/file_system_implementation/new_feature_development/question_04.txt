@@ -1,0 +1,172 @@
+# New Feature Development Question 4: Extended Attributes Support
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Medium
+**Topics:** File System Implementation, Extended Attributes, Metadata
+**Language:** C
+
+**Task:**
+Add support for extended attributes (xattr) that allow storing arbitrary key-value
+pairs with files.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_XATTRS 16
+#define MAX_NAME_LEN 64
+#define MAX_VALUE_LEN 256
+
+struct xattr {
+    char name[MAX_NAME_LEN];
+    char value[MAX_VALUE_LEN];
+    int value_len;
+    bool valid;
+};
+
+struct xattr_table {
+    struct xattr attrs[MAX_XATTRS];
+    int count;
+};
+
+void xattr_init(struct xattr_table *xt);
+int xattr_set(struct xattr_table *xt, const char *name, const void *value, int len);
+int xattr_get(struct xattr_table *xt, const char *name, void *value, int max_len);
+int xattr_remove(struct xattr_table *xt, const char *name);
+int xattr_list(struct xattr_table *xt, char *list, int list_size);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_XATTRS 16
+#define MAX_NAME_LEN 64
+#define MAX_VALUE_LEN 256
+
+struct xattr {
+    char name[MAX_NAME_LEN];
+    char value[MAX_VALUE_LEN];
+    int value_len;
+    bool valid;
+};
+
+struct xattr_table {
+    struct xattr attrs[MAX_XATTRS];
+    int count;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct xattr_table xt;
+    char buf[256];
+    int passed = 0;
+
+    xattr_init(&xt);
+    xattr_set(&xt, "user.author", "John", 4);
+    int len = xattr_get(&xt, "user.author", buf, sizeof(buf));
+    if (len == 4 && memcmp(buf, "John", 4) == 0) {
+        printf("Test 1 (set/get): PASS\n"); passed++;
+    } else { printf("Test 1 (set/get): FAIL\n"); }
+
+    xattr_set(&xt, "user.version", "1.0", 3);
+    xattr_set(&xt, "user.date", "2024", 4);
+    if (xt.count == 3) {
+        printf("Test 2 (multiple): PASS\n"); passed++;
+    } else { printf("Test 2 (multiple): FAIL\n"); }
+
+    xattr_remove(&xt, "user.version");
+    len = xattr_get(&xt, "user.version", buf, sizeof(buf));
+    if (len < 0 && xt.count == 2) {
+        printf("Test 3 (remove): PASS\n"); passed++;
+    } else { printf("Test 3 (remove): FAIL\n"); }
+
+    len = xattr_list(&xt, buf, sizeof(buf));
+    if (len > 0 && strstr(buf, "user.author") != NULL) {
+        printf("Test 4 (list): PASS\n"); passed++;
+    } else { printf("Test 4 (list): FAIL\n"); }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void xattr_init(struct xattr_table *xt) {
+    memset(xt, 0, sizeof(struct xattr_table));
+    xt->count = 0;
+}
+
+int xattr_set(struct xattr_table *xt, const char *name, const void *value, int len) {
+    if (len > MAX_VALUE_LEN || strlen(name) >= MAX_NAME_LEN) return -1;
+
+    /* Check if exists */
+    for (int i = 0; i < MAX_XATTRS; i++) {
+        if (xt->attrs[i].valid && strcmp(xt->attrs[i].name, name) == 0) {
+            memcpy(xt->attrs[i].value, value, len);
+            xt->attrs[i].value_len = len;
+            return 0;
+        }
+    }
+
+    /* Find empty slot */
+    for (int i = 0; i < MAX_XATTRS; i++) {
+        if (!xt->attrs[i].valid) {
+            strncpy(xt->attrs[i].name, name, MAX_NAME_LEN - 1);
+            memcpy(xt->attrs[i].value, value, len);
+            xt->attrs[i].value_len = len;
+            xt->attrs[i].valid = true;
+            xt->count++;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+int xattr_get(struct xattr_table *xt, const char *name, void *value, int max_len) {
+    for (int i = 0; i < MAX_XATTRS; i++) {
+        if (xt->attrs[i].valid && strcmp(xt->attrs[i].name, name) == 0) {
+            int len = xt->attrs[i].value_len;
+            if (len > max_len) len = max_len;
+            memcpy(value, xt->attrs[i].value, len);
+            return xt->attrs[i].value_len;
+        }
+    }
+    return -1;
+}
+
+int xattr_remove(struct xattr_table *xt, const char *name) {
+    for (int i = 0; i < MAX_XATTRS; i++) {
+        if (xt->attrs[i].valid && strcmp(xt->attrs[i].name, name) == 0) {
+            xt->attrs[i].valid = false;
+            xt->count--;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+int xattr_list(struct xattr_table *xt, char *list, int list_size) {
+    int offset = 0;
+    for (int i = 0; i < MAX_XATTRS && offset < list_size - 1; i++) {
+        if (xt->attrs[i].valid) {
+            int len = strlen(xt->attrs[i].name);
+            if (offset + len + 1 < list_size) {
+                strcpy(list + offset, xt->attrs[i].name);
+                offset += len + 1;
+            }
+        }
+    }
+    return offset;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 4 points

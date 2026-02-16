@@ -1,0 +1,43 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T14:54:30.284380",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "fast_file_system/new_feature_development/question_11",
+  "input_tokens": 864,
+  "output_tokens": 7898,
+  "total_tokens": 8762,
+  "prompt_length": 3419,
+  "llm_response": {
+    "design": "#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n#include <errno.h>\n#include <time.h>\n\n#define EXT4_TEMP_HOT    3\n#define EXT4_TEMP_WARM   2\n#define EXT4_TEMP_COLD   1\n#define EXT4_TEMP_FROZEN 0\n#define EXT4_TEMP_DECAY_INTERVAL 3600\n#define EXT4_HOT_THRESHOLD 100\n#define EXT4_WARM_THRESHOLD 10\n#define EXT4_COLD_THRESHOLD 1\n#define EXT4_DECAY_FACTOR 2\n#define HZ 100\n\nstatic inline u64 get_jiffies(void) {\n    return (u64)(time(NULL) * HZ);\n}\n\nvoid ext4_record_access(struct ext4_tiered_alloc *ta, u32 inode,\n                        u32 block, u8 is_write) {\n    if (!ta) return;\n    \n    u64 now = get_jiffies();\n    \n    /* Update file temperature */\n    if (inode < ta->tracker.file_count) {\n        struct ext4_temp_info *fi = &ta->tracker.file_temps[inode];\n        \n        /* Apply time-based decay */\n        u64 time_diff = now - fi->last_access;\n        if (time_diff > EXT4_TEMP_DECAY_INTERVAL * HZ) {\n            u32 decay_cycles = time_diff / (EXT4_TEMP_DECAY_INTERVAL * HZ);\n            for (u32 i = 0; i < decay_cycles; i++) {\n                if (fi->access_count > 0) {\n                    fi->access_count = fi->access_count / EXT4_DECAY_FACTOR;\n                    if (fi->access_count == 0) break;\n                }\n            }\n        }\n        \n        fi->last_access = now;\n        fi->access_count++;\n        \n        /* Recalculate temperature */\n        fi->temperature = ext4_calculate_temperature(fi);\n    }\n    \n    /* Update block temperature */\n    if (block < ta->tracker.block_count) {\n        struct ext4_temp_info *bi = &ta->tracker.block_temps[block];\n        \n        u64 time_diff = now - bi->last_access;\n        if (time_diff > EXT4_TEMP_DECAY_INTERVAL * HZ) {\n            u32 decay_cycles = time_diff / (EXT4_TEMP_DECAY_INTERVAL * HZ);\n            for (u32 i = 0; i < decay_cycles; i++) {\n                if (bi->access_count > 0) {\n                    bi->access_count = bi->access_count / EXT4_DECAY_FACTOR;\n                    if (bi->access_count == 0) break;\n                }\n            }\n        }\n        \n        bi->last_access = now;\n        bi->access_count++;\n        bi->temperature = ext4_calculate_temperature(bi);\n    }\n}\n\nu8 ext4_calculate_temperature(struct ext4_temp_info *ti) {\n    if (!ti) return EXT4_TEMP_FROZEN;\n    \n    u64 now = get_jiffies();\n    u64 time_diff = now - ti->last_access;\n    u32 time_score = 0;\n    \n    /* Calculate time-based score (recent access gets higher score) */\n    if (time_diff == 0) {\n        time_score = 100; /* Just accessed */\n    } else if (time_diff < 60 * HZ) { /* < 1 minute */\n        time_score = 80;\n    } else if (time_diff < 3600 * HZ) { /* < 1 hour */\n        time_score = 40;\n    } else if (time_diff < 86400 * HZ) { /* < 1 day */\n        time_score = 10;\n    }\n    \n    /* Calculate access frequency score */\n    u32 freq_score = ti->access_count;\n    if (freq_score > 1000) freq_score = 1000; /* Cap at 1000 */\n    \n    /* Combined score */\n    u32 total_score = (time_score * 3 + freq_score) / 4;\n    \n    if (total_score >= EXT4_HOT_THRESHOLD) {\n        return EXT4_TEMP_HOT;\n    } else if (total_score >= EXT4_WARM_THRESHOLD) {\n        return EXT4_TEMP_WARM;\n    } else if (total_score >= EXT4_COLD_THRESHOLD) {\n        return EXT4_TEMP_COLD;\n    } else {\n        return EXT4_TEMP_FROZEN;\n    }\n}\n\nint ext4_allocate_tiered(struct ext4_tiered_alloc *ta, u32 inode,\n                         u32 num_blocks) {\n    if (!ta) return -EINVAL;\n    if (inode >= ta->tracker.file_count) return -EINVAL;\n    \n    struct ext4_temp_info *file_info = &ta->tracker.file_temps[inode];\n    u8 temp = file_info->temperature;\n    \n    /* Select block group based on temperature */\n    u32 *target_groups = NULL;\n    u32 target_count = 0;\n    \n    switch (temp) {\n        case EXT4_TEMP_HOT:\n            target_groups = ta->hot_groups;\n            target_count = ta->hot_group_count;\n            break;\n        case EXT4_TEMP_WARM:\n            target_groups = ta->warm_groups;\n            target_count = ta->warm_group_count;\n            break;\n        case EXT4_TEMP_COLD:\n        case EXT4_TEMP_FROZEN:\n            target_groups = ta->cold_groups;\n            target_count = ta->cold_group_count;\n            break;\n        default:\n            return -EINVAL;\n    }\n    \n    if (target_count == 0) {\n        /* Fallback to warm groups if available */\n        if (ta->warm_group_count > 0) {\n            target_groups = ta->warm_groups;\n            target_count = ta->warm_group_count;\n        } else if (ta->hot_group_count > 0) {\n            target_groups = ta->hot_groups;\n            target_count = ta->hot_group_count;\n        } else if (ta->cold_group_count > 0) {\n            target_groups = ta->cold_groups;\n            target_count = ta->cold_group_count;\n        } else {\n            return -ENOSPC;\n        }\n    }\n    \n    /* Round-robin allocation across groups */\n    static u32 hot_counter = 0, warm_counter = 0, cold_counter = 0;\n    u32 start_idx = 0;\n    \n    switch (temp) {\n        case EXT4_TEMP_HOT:\n            start_idx = hot_counter % target_count;\n            hot_counter = (hot_counter + 1) % target_count;\n            break;\n        case EXT4_TEMP_WARM:\n            start_idx = warm_counter % target_count;\n            warm_counter = (warm_counter + 1) % target_count;\n            break;\n        default:\n            start_idx = cold_counter % target_count;\n            cold_counter = (cold_counter + 1) % target_count;\n            break;\n    }\n    \n    /* For simplicity, we return success assuming allocation happened */\n    /* In real implementation, this would call ext4_mb_new_blocks with selected group */\n    return 0;\n}\n\nint ext4_migrate_data(struct ext4_tiered_alloc *ta, u32 inode, u8 target_tier) {\n    if (!ta) return -EINVAL;\n    if (inode >= ta->tracker.file_count) return -EINVAL;\n    if (target_tier > EXT4_TEMP_HOT) return -EINVAL;\n    \n    struct ext4_temp_info *file_info = &ta->tracker.file_temps[inode];\n    u8 current_temp = file_info->temperature;\n    \n    /* No migration needed if already at target tier */\n    if (current_temp == target_tier) return 0;\n    \n    /* Migration strategy: */\n    /* 1. In real implementation, this would read blocks from current location */\n    /* 2. Allocate new blocks in target tier using ext4_allocate_tiered */\n    /* 3. Write data to new blocks */\n    /* 4. Update metadata to point to new blocks */\n    /* 5. Free old blocks */\n    /* 6. Update temperature tracking */\n    \n    /* For this design, we update the temperature and simulate migration */\n    file_info->temperature = target_tier;\n    \n    /* Reset access pattern after migration */\n    file_info->access_count = 1; /* Start with 1 for the migration itself */\n    file_info->last_access = get_jiffies();\n    \n    /* In reality, we would also migrate individual blocks */\n    /* This would involve iterating through all blocks of the inode */\n    /* and moving them to appropriate tier groups */\n    \n    return 0;\n}"
+  },
+  "score": 0.8888888888888888,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8888888888888888,
+    "concepts_found": [
+      "hot",
+      "cold",
+      "temperature",
+      "tier",
+      "access pattern",
+      "migration",
+      "frequency",
+      "decay"
+    ],
+    "concepts_expected": [
+      "hot",
+      "cold",
+      "temperature",
+      "tier",
+      "access pattern",
+      "migration",
+      "frequency",
+      "recency",
+      "decay"
+    ],
+    "coverage": "8/9"
+  },
+  "error": null,
+  "error_traceback": null
+}

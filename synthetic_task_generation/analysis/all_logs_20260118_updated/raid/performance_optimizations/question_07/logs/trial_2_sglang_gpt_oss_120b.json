@@ -1,0 +1,19 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-12T13:48:45.372483",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "raid/performance_optimizations/question_07",
+  "input_tokens": 810,
+  "output_tokens": 922,
+  "llm_response": {
+    "code": "// The implementation of the required functions follows:\n\n#include <stdbool.h>\n#include <stddef.h>\n#include <string.h>\n\n// Helper: compare two requests for adjacency on the same stripe & disk\nstatic bool adjacent(const struct io_request *a, const struct io_request *b)\n{\n    // Adjacent if they refer to the same stripe and disk and the\n    // end of 'a' meets the start of 'b' (or vice\u2011versa).\n    if (a->stripe != b->stripe || a->disk != b->disk)\n        return false;\n    int a_end = a->offset + a->length;\n    int b_end = b->offset + b->length;\n    return (a_end == b->offset) || (b_end == a->offset);\n}\n\n// Helper: merge two adjacent requests into the first one.\n// Returns the new length of the merged request.\nstatic void merge_requests(struct io_request *dest, const struct io_request *src)\n{\n    // Ensure we keep the smallest offset as the base.\n    if (src->offset < dest->offset) {\n        dest->length = (dest->offset + dest->length) - src->offset;\n        dest->offset = src->offset;\n    } else {\n        // src starts after dest, simply extend length.\n        dest->length = (src->offset + src->length) - dest->offset;\n    }\n    // All other fields must match \u2013 they already do according to\n    // the adjacency check.\n    dest->is_write = dest->is_write && src->is_write; // keep write flag only if both are writes\n}\n\nvoid coalesce_flush(struct coalescer *c)\n{\n    if (!c || c->pending_count == 0)\n        return;\n\n    // Each pending request becomes a single disk operation after flush.\n    c->disk_ops += c->pending_count;\n\n    // Accumulate total bytes transferred.\n    for (int i = 0; i < c->pending_count; ++i) {\n        c->total_bytes += c->pending[i].length;\n    }\n\n    // Reset pending list.\n    c->pending_count = 0;\n}\n\nvoid coalesce_init(struct coalescer *c)\n{\n    if (!c)\n        return;\n    c->pending_count = 0;\n    c->disk_ops = 0;\n    c->total_bytes = 0;\n    // Zero out the pending array for safety.\n    memset(c->pending, 0, sizeof(c->pending));\n}\n\nvoid coalesce_submit(struct coalescer *c, int n, int n2, int i, int n4, bool flag)\n{\n    if (!c)\n        return;\n\n    struct io_request new_req = {\n        .stripe = n,\n        .disk   = n2,\n        .offset = i,\n        .length = n4,\n        .is_write = flag\n    };\n\n    // Try to merge with an existing pending request.\n    for (int idx = 0; idx < c->pending_count; ++idx) {\n        if (adjacent(&c->pending[idx], &new_req) &&\n            c->pending[idx].is_write == new_req.is_write) {\n            merge_requests(&c->pending[idx], &new_req);\n            return; // merged \u2013 nothing more to do.\n        }\n    }\n\n    // No merge possible \u2013 add to pending list if space permits.\n    if (c->pending_count < MAX_PENDING) {\n        c->pending[c->pending_count++] = new_req;\n    } else {\n        // No space left \u2013 flush current pending and then store this request.\n        coalesce_flush(c);\n        c->pending[c->pending_count++] = new_req;\n    }\n}\n\nint get_avg_io_size(struct coalescer *c)\n{\n    if (!c || c->disk_ops == 0)\n        return 0;\n    return c->total_bytes / c->disk_ops;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0
+  },
+  "error": null,
+  "prompt_length": 2883,
+  "total_tokens": 1732
+}

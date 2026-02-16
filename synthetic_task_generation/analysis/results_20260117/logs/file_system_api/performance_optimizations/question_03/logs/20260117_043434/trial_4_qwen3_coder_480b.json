@@ -1,0 +1,37 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T05:44:52.897641",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260117_043434",
+  "question_path": "file_system_api/performance_optimizations/question_03",
+  "input_tokens": 1225,
+  "output_tokens": 959,
+  "total_tokens": 2184,
+  "prompt_length": 4951,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <unistd.h>\n#include <fcntl.h>\n\n#define LARGE_BUFFER (1 * 1024 * 1024)\n\n// Assuming these are available from system headers or defined elsewhere\n#ifndef COPY_FILE_RANGE_H\nextern ssize_t copy_file_range(int fd_in, loff_t *off_in, int fd_out, loff_t *off_out, size_t len, unsigned int flags);\n#endif\n\nvoid copy_stats_init(struct copy_stats *stats) {\n    if (stats == NULL) return;\n    stats->bytes_copied = 0;\n    stats->read_calls = 0;\n    stats->write_calls = 0;\n    stats->copy_file_range_calls = 0;\n}\n\nssize_t copy_large_buffer(int src_fd, int dst_fd, size_t file_size, struct copy_stats *stats) {\n    if (stats == NULL) return -1;\n    \n    char *buffer = malloc(LARGE_BUFFER);\n    if (!buffer) {\n        return -1;\n    }\n    \n    size_t total_copied = 0;\n    \n    while (total_copied < file_size) {\n        size_t to_read = file_size - total_copied;\n        if (to_read > LARGE_BUFFER) {\n            to_read = LARGE_BUFFER;\n        }\n        \n        ssize_t n_read = read(src_fd, buffer, to_read);\n        if (n_read < 0) {\n            free(buffer);\n            return -1;\n        }\n        \n        if (n_read == 0) break; // EOF\n        \n        stats->read_calls++;\n        \n        ssize_t n_written = write(dst_fd, buffer, n_read);\n        if (n_written < 0) {\n            free(buffer);\n            return -1;\n        }\n        \n        stats->write_calls++;\n        \n        total_copied += n_written;\n        stats->bytes_copied += n_written;\n        \n        if (n_written != n_read) {\n            // Partial write - could be an error condition depending on requirements\n            // For now we'll continue as this might be valid behavior\n            break;\n        }\n    }\n    \n    free(buffer);\n    return total_copied;\n}\n\nssize_t copy_cfr(int src_fd, int dst_fd, size_t file_size, struct copy_stats *stats) {\n    if (stats == NULL) return -1;\n    \n    size_t total_copied = 0;\n    \n    while (total_copied < file_size) {\n        size_t to_copy = file_size - total_copied;\n        if (to_copy > LARGE_BUFFER) {\n            to_copy = LARGE_BUFFER;\n        }\n        \n        loff_t src_off = total_copied;\n        loff_t dst_off = total_copied;\n        \n        ssize_t result = copy_file_range(src_fd, &src_off, dst_fd, &dst_off, to_copy, 0);\n        \n        if (result < 0) {\n            // Fallback to large buffer copy if copy_file_range is not supported\n            return copy_large_buffer(src_fd, dst_fd, file_size, stats);\n        }\n        \n        stats->copy_file_range_calls++;\n        stats->bytes_copied += result;\n        total_copied += result;\n        \n        if (result == 0) break; // No more data\n    }\n    \n    return total_copied;\n}\n\ndouble get_syscalls_per_mb(struct copy_stats *stats) {\n    if (stats == NULL || stats->bytes_copied == 0) return 0.0;\n    \n    double mb_copied = (double)stats->bytes_copied / (1024 * 1024);\n    int total_syscalls = stats->read_calls + stats->write_calls + stats->copy_file_range_calls;\n    \n    return total_syscalls / mb_copied;\n}"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "compiled": true,
+    "tests_passed": 4,
+    "tests_total": 4,
+    "passed_tests": [
+      "large buffer efficiency",
+      "all bytes",
+      "copy_file_range used",
+      "low op count"
+    ],
+    "failed_tests": [],
+    "correctness_score": 1.0,
+    "performance_score": 0.0,
+    "student_time": 0.000988,
+    "reference_time": 0.000296,
+    "performance_ratio": 3.3378378378378377,
+    "output": "Test 1 (large buffer efficiency): PASS (2.0 syscalls/MB)\nTest 2 (all bytes): PASS\nTest 3 (copy_file_range used): PASS\nTest 4 (low op count): PASS (total=10)\nScore: 4/4\nPERF_TIME: 0.000988\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

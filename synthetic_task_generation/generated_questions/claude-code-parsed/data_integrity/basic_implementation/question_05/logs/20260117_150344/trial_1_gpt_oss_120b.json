@@ -1,0 +1,41 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-17T15:08:49.283372",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "data_integrity/basic_implementation/question_05",
+  "input_tokens": 1498,
+  "output_tokens": 1885,
+  "total_tokens": 3383,
+  "prompt_length": 6122,
+  "llm_response": {
+    "code": "/*\n * Integrity Dashboard Implementation\n *\n * This file provides the core implementation for the integrity dashboard\n * used by the Btrfs and DM-Integrity sysfs interfaces.  All kernel specific\n * structs (kobject, atomic64_t, etc.) are assumed to be declared elsewhere in\n * the test harness \u2013 we only implement the logic required by the dashboard.\n *\n * The implementation follows the design outlined in the problem statement\n * and adheres to the constraints:\n *   \u2022 No re\u2011definition of pre\u2011declared structs.\n *   \u2022 No inclusion of kernel headers \u2013 only standard C library headers are\n *     used.\n *   \u2022 All functions are fully implemented; no placeholders remain.\n */\n\n#include <string.h>   /* memset */\n#include <stddef.h>   /* NULL */\n#include <stdlib.h>   /* for abs */\n\n/* Helper macros \u2013 these mirror the kernel helpers used in the original code */\n#ifndef max\n#define max(a, b) (( (a) > (b) ) ? (a) : (b))\n#endif\n\n#ifndef min\n#define min(a, b) (( (a) < (b) ) ? (a) : (b))\n#endif\n\n/* Forward declarations of kernel\u2011like functions that are provided by the\n * surrounding environment (the test harness).  The bodies are not needed\n * here \u2013 we only need to be able to call them.\n */\nextern int kobject_init_and_add(struct kobject *kobj,\n                                 const struct kobj_type *type,\n                                 struct kobject *parent,\n                                 const char *name);\nextern void kobject_put(struct kobject *kobj);\nextern int sysfs_create_group(struct kobject *kobj,\n                              const struct attribute_group *grp);\nextern int time_before(unsigned long a, unsigned long b);\nextern unsigned long jiffies;\nextern unsigned long HZ;\n\n/* The structures are declared in the test harness; we only reference them. */\nstruct integrity_stats {\n    atomic64_t total_blocks_verified;\n    atomic64_t corruptions_detected;\n    atomic64_t corruptions_repaired;\n    atomic64_t lses_detected;\n    unsigned long last_scrub_jiffies;\n    int scrub_progress_percent;\n    int health_score;  /* 0-100 */\n};\n\nstruct integrity_dashboard {\n    struct kobject kobj;\n    struct integrity_stats stats;\n    struct list_head devices;\n    spinlock_t lock;\n};\n\n/* ---------------------------------------------------------------------\n * dashboard_calculate_health\n * ------------------------------------------------------------------ */\n/**\n * dashboard_calculate_health - Compute a health score for the dashboard.\n * @dash: Pointer to the integrity_dashboard structure.\n *\n * The algorithm is a simple weighted sum of four factors:\n *   1. Recent corruptions (max 30 points)\n *   2. Scrub recency / completion (max 25 points)\n *   3. Latent sector errors (LSE) rate (max 25 points)\n *   4. Base healthy score (20 points)\n *\n * The result is clamped to the range [0, 100] and stored in\n * dash->stats.health_score.\n */\nstatic void dashboard_calculate_health(struct integrity_dashboard *dash)\n{\n    int score = 0;\n    s64 corruptions = atomic64_read(&dash->stats.corruptions_detected);\n    s64 lses = atomic64_read(&dash->stats.lses_detected);\n\n    /* 1. Recent corruptions \u2013 each 10 corruptions cost 1 point, up to 30 */\n    score += max(0, 30 - (int)(corruptions / 10));\n\n    /* 2. Scrub currency \u2013 full score if scrub finished or was performed\n     *    within the last week.\n     */\n    if (dash->stats.scrub_progress_percent == 100 ||\n        time_before(jiffies,\n                    dash->stats.last_scrub_jiffies + 7 * 24 * HZ * 3600)) {\n        score += 25;\n    }\n\n    /* 3. LSE rate \u2013 each LSE adds a penalty of 5 points, capped at 25 */\n    score += max(0, 25 - (int)(lses * 5));\n\n    /* 4. Base healthy score */\n    score += 20;\n\n    dash->stats.health_score = min(score, 100);\n}\n\n/* ---------------------------------------------------------------------\n * dashboard_init\n * ------------------------------------------------------------------ */\n/**\n * dashboard_init - Initialise the integrity dashboard and expose it via\n *                  sysfs.\n * @dash:   Pointer to the integrity_dashboard structure to initialise.\n * @parent: Parent kobject under which the dashboard will be created.\n *\n * Returns 0 on success or a negative error code on failure.  The function\n * performs the following steps:\n *   1. Zero the statistics structure.\n *   2. Initialise the list head and spinlock.\n *   3. Create the kobject.\n *   4. Create the sysfs attribute group.\n *   5. On any error, clean up allocated resources.\n */\nstatic int dashboard_init(struct integrity_dashboard *dash,\n                          struct kobject *parent)\n{\n    int ret;\n\n    /* 1. Clear statistics */\n    memset(&dash->stats, 0, sizeof(dash->stats));\n\n    /* 2. Initialise list and lock */\n    INIT_LIST_HEAD(&dash->devices);\n    spin_lock_init(&dash->lock);\n\n    /* 3. Create the kobject that will appear as\n     *    /sys/.../integrity_dashboard\n     */\n    ret = kobject_init_and_add(&dash->kobj, &ktype_default,\n                               parent, \"integrity_dashboard\");\n    if (ret)\n        return ret;\n\n    /* 4. Create the sysfs files defined in dashboard_attr_group */\n    ret = sysfs_create_group(&dash->kobj, &dashboard_attr_group);\n    if (ret) {\n        /* If attribute creation fails, drop the kobject we just added */\n        kobject_put(&dash->kobj);\n        return ret;\n    }\n\n    return 0;    /* Success */\n}\n\n/* ---------------------------------------------------------------------\n * End of file\n * ------------------------------------------------------------------ */"
+  },
+  "score": 0.5,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5,
+    "metrics_covered": true,
+    "insight_covered": false,
+    "health_covered": true,
+    "alert_covered": false,
+    "metrics_keywords_found": [
+      "statistic",
+      "corruption",
+      "rate",
+      "total",
+      "scrub"
+    ],
+    "insight_keywords_found": [],
+    "health_keywords_found": [
+      "health",
+      "score",
+      "factor",
+      "calculate",
+      "weight"
+    ],
+    "alert_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

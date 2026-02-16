@@ -1,0 +1,145 @@
+# New Feature Development Question 9: File Hole Support - Sparse Files (Linux Kernel Compatible)
+
+## Background
+Ext4 supports sparse files via `SEEK_HOLE` and `SEEK_DATA` in `lseek()`. Unwritten extents (`EXT4_EXT_UNINIT`) represent holes that read as zeros. The `fallocate()` system call with `FALLOC_FL_PUNCH_HOLE` deallocates blocks within a file. Extents (`struct ext4_extent`) track which logical blocks have physical storage. The `ext4_map_blocks()` function returns `EXT4_MAP_UNWRITTEN` for holes.
+
+**Linux Source Files Reference:**
+- `fs/ext4/extents.c` - Extent handling, hole punching
+- `fs/ext4/inode.c` - `ext4_map_blocks()` for block mapping
+- `fs/ext4/file.c` - `ext4_llseek()` for SEEK_HOLE/SEEK_DATA
+
+## Task
+
+Add sparse file support with holes that read as zeros but don't consume disk space.
+
+## Required Implementation
+
+You must implement the following functions in C using kernel-compatible types:
+
+```c
+#include <linux/types.h>
+
+#define EXT4_BLOCK_SIZE 512
+#define EXT4_MAX_EXTENTS 16
+
+/* Extent flags */
+#define EXT4_EXT_UNINIT 0x8000
+
+struct ext4_extent {
+    __le32 ee_block;      /* First logical block */
+    __le16 ee_len;        /* Number of blocks */
+    __le16 ee_start_hi;   /* High bits of physical (unused here) */
+    __le32 ee_start_lo;   /* Low bits of physical block */
+};
+
+struct ext4_sparse_file {
+    struct ext4_extent extents[EXT4_MAX_EXTENTS];
+    u32 extent_count;
+    __le64 i_size;
+    __le32 i_blocks;      /* Allocated blocks count */
+};
+
+/**
+ * Initialize the sparse file structure to an empty state.
+ * @param sf Pointer to the sparse_file structure to initialize
+ */
+void sparse_init(struct sparse_file *sf);
+
+/**
+ * Write an extent mapping for a sparse file.
+ * @param sf Pointer to the sparse_file structure
+ * @param offset Byte offset in the file (divided by BLOCK_SIZE to get logical block)
+ * @param length Number of blocks in this extent
+ * @param phys_block Physical block number where data is stored
+ * @return 0 on success, -1 if extent table is full
+ */
+int sparse_write(struct sparse_file *sf, uint32_t offset, uint32_t length, uint32_t phys_block);
+
+/**
+ * Check if a logical block is a hole (unallocated).
+ * @param sf Pointer to the sparse_file structure
+ * @param block Logical block number to check
+ * @return true if block is a hole (not allocated), false if data exists
+ */
+bool sparse_is_hole(struct sparse_file *sf, uint32_t block);
+
+/**
+ * Punch a hole in the file, deallocating a range of blocks.
+ * @param sf Pointer to the sparse_file structure
+ * @param start_block Starting logical block number
+ * @param count Number of blocks to deallocate
+ * @return 0 on success, -1 on error
+ */
+int sparse_punch_hole(struct sparse_file *sf, uint32_t start_block, uint32_t count);
+
+/**
+ * Get the count of allocated blocks in the sparse file.
+ * @param sf Pointer to the sparse_file structure
+ * @return Number of allocated blocks (excluding holes)
+ */
+uint32_t sparse_get_allocated(struct sparse_file *sf);
+
+/**
+ * Look up the physical block for a given logical block.
+ * @param sf Pointer to the sparse_file structure
+ * @param logical_block Logical block number to look up
+ * @return Physical block number if mapped, -1 if hole (not allocated)
+ */
+int sparse_lookup(struct sparse_file *sf, uint32_t logical_block);
+```
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define BLOCK_SIZE 64
+#define MAX_BLOCKS 32
+
+struct extent {
+    uint32_t logical_start;
+    uint32_t physical_block;
+    uint32_t length;
+    bool valid;
+};
+
+struct sparse_file {
+    struct extent extents[16];
+    int extent_count;
+    uint32_t file_size;
+    uint32_t blocks_allocated;
+};
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, file operations work correctly
+2. **Space Efficiency (30%)**: Fragmentation, utilization
+3. **Performance (30%)**: Read/write/seek times
+
+Different allocation and indexing algorithms may achieve different efficiency scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

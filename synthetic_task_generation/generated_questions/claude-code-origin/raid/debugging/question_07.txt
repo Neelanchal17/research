@@ -1,0 +1,192 @@
+# Debugging Question 7: RAID Rebuild Data Corruption Bug
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** RAID, Rebuild, XOR Reconstruction, Data Corruption
+**Language:** C
+
+**Context:**
+The following RAID-5 rebuild function has a bug that causes data corruption
+when reconstructing blocks from a failed disk. The XOR reconstruction is
+incorrect for certain block patterns.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <string.h>
+  3
+  4  #define BLOCK_SIZE 64
+  5  #define NUM_DISKS 5
+  6
+  7  struct raid5_array {
+  8      uint8_t disks[NUM_DISKS][1000][BLOCK_SIZE];
+  9      int failed_disk;
+ 10  };
+ 11
+ 12  /* Reconstruct a block from failed disk using XOR */
+ 13  void reconstruct_block(struct raid5_array *array, int stripe,
+ 14                         uint8_t *output) {
+ 15      /* Initialize output to first surviving disk */
+ 16      int first = (array->failed_disk == 0) ? 1 : 0;
+ 17      memcpy(output, array->disks[first][stripe], BLOCK_SIZE);
+ 18
+ 19      /* XOR with remaining surviving disks */
+ 20      /* Bug: Loop starts from first+1 but should include all surviving disks */
+ 21      for (int d = first + 1; d < NUM_DISKS; d++) {
+ 22          if (d == array->failed_disk) continue;
+ 23          /* Bug: Should XOR into output, not copy */
+ 24          for (int i = 0; i < BLOCK_SIZE; i++) {
+ 25              output[i] = array->disks[d][stripe][i];  /* Wrong! */
+ 26          }
+ 27      }
+ 28  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 25 (assignment instead of XOR operation)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 24          for (int i = 0; i < BLOCK_SIZE; i++) {
+ 25              output[i] ^= array->disks[d][stripe][i];  /* XOR, not assign */
+ 26          }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define BLOCK_SIZE 8
+#define NUM_DISKS 5
+
+struct raid5_array {
+    uint8_t disks[NUM_DISKS][100][BLOCK_SIZE];
+    int failed_disk;
+};
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+void setup_stripe(struct raid5_array *array, int stripe) {
+    /* Set up data on disks 0-3, parity on disk 4 */
+    uint8_t d0[] = {0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0};
+    uint8_t d1[] = {0xAB, 0xCD, 0xEF, 0x01, 0x23, 0x45, 0x67, 0x89};
+    uint8_t d2[] = {0xFF, 0x00, 0xAA, 0x55, 0xCC, 0x33, 0x99, 0x66};
+    uint8_t d3[] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
+
+    memcpy(array->disks[0][stripe], d0, BLOCK_SIZE);
+    memcpy(array->disks[1][stripe], d1, BLOCK_SIZE);
+    memcpy(array->disks[2][stripe], d2, BLOCK_SIZE);
+    memcpy(array->disks[3][stripe], d3, BLOCK_SIZE);
+
+    /* Compute parity = D0 XOR D1 XOR D2 XOR D3 */
+    for (int i = 0; i < BLOCK_SIZE; i++) {
+        array->disks[4][stripe][i] = d0[i] ^ d1[i] ^ d2[i] ^ d3[i];
+    }
+}
+
+int main() {
+    struct raid5_array array;
+    uint8_t reconstructed[BLOCK_SIZE];
+    int passed = 0;
+
+    /* Test 1: Reconstruct disk 0 */
+    memset(&array, 0, sizeof(array));
+    setup_stripe(&array, 0);
+    uint8_t original_d0[BLOCK_SIZE];
+    memcpy(original_d0, array.disks[0][0], BLOCK_SIZE);
+    array.failed_disk = 0;
+
+    reconstruct_block(&array, 0, reconstructed);
+    if (memcmp(reconstructed, original_d0, BLOCK_SIZE) == 0) {
+        printf("Test 1 (reconstruct disk 0): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (reconstruct disk 0): FAIL\n");
+    }
+
+    /* Test 2: Reconstruct disk 2 */
+    memset(&array, 0, sizeof(array));
+    setup_stripe(&array, 0);
+    uint8_t original_d2[BLOCK_SIZE];
+    memcpy(original_d2, array.disks[2][0], BLOCK_SIZE);
+    array.failed_disk = 2;
+
+    reconstruct_block(&array, 0, reconstructed);
+    if (memcmp(reconstructed, original_d2, BLOCK_SIZE) == 0) {
+        printf("Test 2 (reconstruct disk 2): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (reconstruct disk 2): FAIL\n");
+    }
+
+    /* Test 3: Reconstruct parity disk (disk 4) */
+    memset(&array, 0, sizeof(array));
+    setup_stripe(&array, 0);
+    uint8_t original_parity[BLOCK_SIZE];
+    memcpy(original_parity, array.disks[4][0], BLOCK_SIZE);
+    array.failed_disk = 4;
+
+    reconstruct_block(&array, 0, reconstructed);
+    if (memcmp(reconstructed, original_parity, BLOCK_SIZE) == 0) {
+        printf("Test 3 (reconstruct parity): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (reconstruct parity): FAIL\n");
+    }
+
+    /* Test 4: Verify XOR property (all blocks XOR to 0) */
+    memset(&array, 0, sizeof(array));
+    setup_stripe(&array, 0);
+    uint8_t xor_all[BLOCK_SIZE] = {0};
+    for (int d = 0; d < NUM_DISKS; d++) {
+        for (int i = 0; i < BLOCK_SIZE; i++) {
+            xor_all[i] ^= array.disks[d][0][i];
+        }
+    }
+    int all_zero = 1;
+    for (int i = 0; i < BLOCK_SIZE; i++) {
+        if (xor_all[i] != 0) all_zero = 0;
+    }
+    if (all_zero) {
+        printf("Test 4 (XOR property): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (XOR property): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+
+    if "25" in line_answer:
+        score += 0.3
+
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+
+    return {
+        "score": score,
+        "line_correct": "25" in line_answer,
+        "compiled": result.success,
+        "tests_passed": result.passed,
+        "tests_total": result.total
+    }
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

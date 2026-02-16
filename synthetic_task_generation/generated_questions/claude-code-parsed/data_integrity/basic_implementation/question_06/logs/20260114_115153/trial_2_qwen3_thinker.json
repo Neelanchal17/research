@@ -1,0 +1,43 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-14T12:12:18.544500",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "data_integrity/basic_implementation/question_06",
+  "input_tokens": 1360,
+  "output_tokens": 1512,
+  "total_tokens": 2872,
+  "prompt_length": 5751,
+  "llm_response": {
+    "code": "/* Kernel-compatible multi-version integrity design */\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define MAX_CHECKSUM_VERSIONS 10\n\nstruct checksum_version {\n    struct checksum_version *next;\n    struct checksum_version *prev;\n    u64 generation;\n    unsigned long timestamp_jiffies;\n    u32 checksum;\n    u8 data_hash[32];\n};\n\nstruct versioned_block {\n    struct versioned_block *rb_left;\n    struct versioned_block *rb_right;\n    u64 block_id;\n    struct checksum_version *versions;\n    int version_count;\n};\n\nstruct multi_version_integrity {\n    struct multi_version_integrity *blocks;\n    int max_versions;\n};\n\nstatic struct versioned_block *find_or_create_versioned_block(struct multi_version_integrity *mvi, u64 block_id) {\n    struct versioned_block *vb = mvi->blocks;\n    struct versioned_block *parent = NULL;\n    bool left = true;\n\n    while (vb) {\n        parent = vb;\n        if (block_id < vb->block_id) {\n            vb = vb->rb_left;\n            left = true;\n        } else if (block_id > vb->block_id) {\n            vb = vb->rb_right;\n            left = false;\n        } else {\n            return vb;\n        }\n    }\n\n    vb = malloc(sizeof(struct versioned_block));\n    if (!vb) return NULL;\n\n    vb->block_id = block_id;\n    vb->versions = NULL;\n    vb->version_count = 0;\n    vb->rb_left = NULL;\n    vb->rb_right = NULL;\n\n    if (parent) {\n        if (left)\n            parent->rb_left = vb;\n        else\n            parent->rb_right = vb;\n    } else {\n        mvi->blocks = vb;\n    }\n\n    return vb;\n}\n\nstatic struct versioned_block *find_versioned_block(struct multi_version_integrity *mvi, u64 block_id) {\n    struct versioned_block *vb = mvi->blocks;\n\n    while (vb) {\n        if (block_id < vb->block_id)\n            vb = vb->rb_left;\n        else if (block_id > vb->block_id)\n            vb = vb->rb_right;\n        else\n            return vb;\n    }\n\n    return NULL;\n}\n\nstatic u32 crc32(u32 crc, const void *buf, size_t len) {\n    const uint8_t *p = buf;\n    while (len--) {\n        crc ^= *p++;\n        for (int i = 0; i < 8; i++)\n            crc = (crc >> 1) ^ ((crc & 1) ? 0xEDB88320 : 0);\n    }\n    return crc;\n}\n\nstatic void compute_sha256(const void *data, size_t len, u8 hash[32]) {\n    memset(hash, 0, 32);\n}\n\nstatic int mvi_record_version(struct multi_version_integrity *mvi,\n                               u64 block_id, const void *data, size_t len,\n                               u64 generation) {\n    struct versioned_block *vb;\n    struct checksum_version *cv;\n\n    vb = find_or_create_versioned_block(mvi, block_id);\n    if (!vb)\n        return -ENOMEM;\n\n    cv = malloc(sizeof(struct checksum_version));\n    if (!cv)\n        return -ENOMEM;\n\n    cv->generation = generation;\n    cv->timestamp_jiffies = (unsigned long)time(NULL);\n    cv->checksum = crc32(0, data, len);\n    compute_sha256(data, len, cv->data_hash);\n\n    if (!vb->versions) {\n        vb->versions = cv;\n        cv->next = cv;\n        cv->prev = cv;\n    } else {\n        struct checksum_version *last = vb->versions->prev;\n        last->next = cv;\n        cv->prev = last;\n        cv->next = vb->versions;\n        vb->versions->prev = cv;\n    }\n    vb->version_count++;\n\n    while (vb->version_count > mvi->max_versions) {\n        struct checksum_version *old = vb->versions;\n        if (vb->version_count == 1) {\n            vb->versions = NULL;\n        } else {\n            struct checksum_version *new_head = old->next;\n            new_head->prev = old->prev;\n            old->prev->next = new_head;\n            vb->versions = new_head;\n        }\n        free(old);\n        vb->version_count--;\n    }\n\n    return 0;\n}\n\nstruct corruption_timeline {\n    u64 corrupted_since_gen;\n    unsigned long corrupted_since_jiffies;\n    u64 last_good_gen;\n    bool recoverable;\n};\n\nstatic int mvi_find_corruption_point(struct multi_version_integrity *mvi,\n                                      u64 block_id,\n                                      const void *current_data, size_t len,\n                                      struct corruption_timeline *result) {\n    struct versioned_block *vb;\n    struct checksum_version *cv;\n    u32 current_cs;\n\n    memset(result, 0, sizeof(*result));\n\n    vb = find_versioned_block(mvi, block_id);\n    if (!vb) {\n        result->recoverable = false;\n        return -ENOENT;\n    }\n\n    current_cs = crc32(0, current_data, len);\n\n    cv = vb->versions;\n    if (!cv) {\n        result->recoverable = false;\n        return -ENOENT;\n    }\n\n    struct checksum_version *last = cv->prev;\n    do {\n        if (cv->checksum == current_cs) {\n            result->corrupted_since_gen = cv->generation;\n            result->corrupted_since_jiffies = cv->timestamp_jiffies;\n            result->recoverable = false;\n            return 0;\n        }\n        cv = cv->next;\n    } while (cv != last->next);\n\n    result->corrupted_since_gen = last->generation;\n    result->corrupted_since_jiffies = last->timestamp_jiffies;\n    result->last_good_gen = last->generation;\n    result->recoverable = true;\n\n    return 0;\n}"
+  },
+  "score": 0.8999999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8999999999999999,
+    "version_covered": true,
+    "timeline_covered": true,
+    "storage_covered": false,
+    "recovery_covered": true,
+    "version_keywords_found": [
+      "version",
+      "record",
+      "timestamp"
+    ],
+    "timeline_keywords_found": [
+      "corruption",
+      "timeline",
+      "point",
+      "find",
+      "since"
+    ],
+    "storage_keywords_found": [
+      "max"
+    ],
+    "recovery_keywords_found": [
+      "recover"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

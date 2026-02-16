@@ -1,0 +1,137 @@
+## Task: Recovery Replay Order Bug
+**Language:** C
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** Journal Recovery
+
+**Buggy Code:**
+
+```c
+#include <stdio.h>
+
+#define MAX_TXNS 64
+
+typedef struct {
+    int txn_id;
+    void *data;
+} Transaction;
+
+Transaction* find_committed_transactions(void *journal, Transaction *txns);
+void replay_transaction(Transaction *txn);
+
+void recover_journal(void *journal, int *head, int *tail) {
+    Transaction txns[MAX_TXNS];
+    int num_txns = (int)(size_t)find_committed_transactions(journal, txns);
+
+    // BUG: Replay in reverse order!
+    for (int i = num_txns - 1; i >= 0; i--) {
+        replay_transaction(&txns[i]);
+    }
+
+    *head = *tail = 0;
+}
+```
+
+**Part 1 - LINE_IDENTIFICATION:**
+
+What is wrong with replaying transactions in reverse order?
+A) It will cause the journal to overflow
+B) Later transactions may depend on earlier ones; replaying in reverse breaks causality
+C) The journal head pointer will be incorrect
+D) Checksums will fail validation
+
+**Expected Answer:** B
+
+**Part 2 - FIX_IMPLEMENTATION:**
+
+```c
+__STUDENT_CODE__
+```
+
+**Provided Code Structure:**
+
+```c
+#include <stdio.h>
+#include <stdbool.h>
+
+#define MAX_TXNS 32
+#define MAX_WRITES 64
+
+typedef struct {
+    int block_id;
+    int value;
+} WriteOp;
+
+typedef struct {
+    int txn_id;
+    WriteOp writes[MAX_WRITES];
+    int write_count;
+    bool committed;
+} Transaction;
+
+typedef struct {
+    Transaction txns[MAX_TXNS];
+    int txn_count;
+    int blocks[256];
+} RecoveryState;
+
+void recovery_init(RecoveryState *rs);
+void recovery_add_txn(RecoveryState *rs, int txn_id, bool committed);
+void recovery_add_write(RecoveryState *rs, int txn_id, int block_id, int value);
+void recovery_replay(RecoveryState *rs);
+int recovery_get_block(RecoveryState *rs, int block_id);
+```
+
+**Test Harness:**
+
+```c
+int main() {
+    int passed = 0, total = 3;
+
+    printf("Test 1: Forward replay order... ");
+    {
+        RecoveryState rs;
+        recovery_init(&rs);
+        recovery_add_txn(&rs, 1, true);
+        recovery_add_write(&rs, 1, 0, 10);
+        recovery_add_txn(&rs, 2, true);
+        recovery_add_write(&rs, 2, 0, 20);
+        recovery_replay(&rs);
+        if (recovery_get_block(&rs, 0) == 20) { printf("PASS\n"); passed++; }
+        else printf("FAIL (expected 20, got %d)\n", recovery_get_block(&rs, 0));
+    }
+
+    printf("Test 2: Only committed replayed... ");
+    {
+        RecoveryState rs;
+        recovery_init(&rs);
+        recovery_add_txn(&rs, 1, true);
+        recovery_add_write(&rs, 1, 0, 10);
+        recovery_add_txn(&rs, 2, false);
+        recovery_add_write(&rs, 2, 0, 99);
+        recovery_replay(&rs);
+        if (recovery_get_block(&rs, 0) == 10) { printf("PASS\n"); passed++; }
+        else printf("FAIL\n");
+    }
+
+    printf("Test 3: Multiple blocks... ");
+    {
+        RecoveryState rs;
+        recovery_init(&rs);
+        recovery_add_txn(&rs, 1, true);
+        recovery_add_write(&rs, 1, 0, 1);
+        recovery_add_write(&rs, 1, 1, 2);
+        recovery_replay(&rs);
+        if (recovery_get_block(&rs, 0) == 1 && recovery_get_block(&rs, 1) == 2) { printf("PASS\n"); passed++; }
+        else printf("FAIL\n");
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Answer Derivation:**
+Transactions must be replayed in commit order because later transactions may modify blocks that earlier ones also modified.
+
+**Scoring:** Total 3 points, Pass threshold 2/3 (67%)

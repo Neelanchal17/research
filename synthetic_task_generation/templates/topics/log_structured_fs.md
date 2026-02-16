@@ -1,0 +1,3 @@
+# Log-Structured File System
+
+Log-structured file systems write all modifications sequentially to a log, optimizing for write performance and flash storage characteristics. This topic covers f2fs (Flash-Friendly File System) components including the Node Address Table (NAT) that maps node IDs to current block addresses, segment management for batching writes, and garbage collection to reclaim space from obsolete data. Students implement these core data structures and learn how log-structured designs eliminate random writes while introducing challenges like maintaining up-to-date address mappings.

@@ -1,0 +1,78 @@
+# New Feature Development Question 11: Hot/Cold Data Separation
+**Type:** DESIGN_OPTIMIZATION
+**Difficulty:** Hard
+**Topics:** Fast File System, Feature Development, Hot/Cold Data Separation
+
+**Problem Statement:**
+Design a hot/cold data separation system for FFS that automatically identifies frequently accessed (hot) and rarely accessed (cold) data, placing them in appropriate storage tiers.
+
+**Requirements:**
+1. Automatic classification of data as hot or cold based on access patterns
+2. Support for multiple temperature levels (hot, warm, cold)
+3. Transparent data migration between tiers
+4. Per-block and per-file temperature tracking
+5. Configurable policies for temperature thresholds and migration
+
+**Expected Design:**
+```python
+class DataTemperature:
+    HOT = 3
+    WARM = 2
+    COLD = 1
+    FROZEN = 0
+
+class TemperatureTracker:
+    def __init__(self):
+        self.block_temps = {}
+        self.file_temps = {}
+        self.decay_interval = 3600
+
+    def record_access(self, inode, block_id, is_write=False):
+        now = time.time()
+        if block_id not in self.block_temps:
+            self.block_temps[block_id] = (DataTemperature.WARM, now, 0)
+        temp, last, count = self.block_temps[block_id]
+        new_count = count + (2 if is_write else 1)
+        new_temp = self._calculate_temperature(new_count, now - last)
+        self.block_temps[block_id] = (new_temp, now, new_count)
+
+    def _calculate_temperature(self, access_count, time_since_last):
+        recency = 1.0 / (1 + time_since_last / 3600)
+        frequency = min(1.0, access_count / 100)
+        score = (recency * 0.6 + frequency * 0.4)
+        if score > 0.7:
+            return DataTemperature.HOT
+        elif score > 0.4:
+            return DataTemperature.WARM
+        elif score > 0.1:
+            return DataTemperature.COLD
+        return DataTemperature.FROZEN
+
+class HotColdSeparation:
+    def __init__(self, filesystem):
+        self.fs = filesystem
+        self.tracker = TemperatureTracker()
+        self.tiers = {
+            DataTemperature.HOT: self._get_hot_block_groups(),
+            DataTemperature.WARM: self._get_warm_block_groups(),
+            DataTemperature.COLD: self._get_cold_block_groups()
+        }
+        self.migration_queue = PriorityQueue()
+
+    def allocate_blocks(self, inode, num_blocks):
+        temp = self.tracker.file_temps.get(inode, (DataTemperature.WARM,))[0]
+        tier_bgs = self.tiers[temp]
+        return self._allocate_in_tier(tier_bgs, num_blocks)
+```
+
+**Evaluation Script:**
+```python
+def evaluate(response: str) -> dict:
+    concepts = ["hot", "cold", "temperature", "tier", "access pattern", "migration", "frequency", "recency", "decay"]
+    response_lower = response.lower()
+    score = sum(1 for c in concepts if c in response_lower) / len(concepts)
+    return {"score": score}
+```
+
+**Answer Derivation:**
+Hot/cold separation tracks access patterns to classify data temperature. Migration moves data between tiers. Periodic decay ensures cold data is eventually migrated.

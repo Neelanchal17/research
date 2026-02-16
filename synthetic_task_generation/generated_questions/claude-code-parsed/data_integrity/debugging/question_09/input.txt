@@ -1,0 +1,114 @@
+# Debugging Question 9: Scrubbing Coverage Issue
+
+## Background
+Data integrity mechanisms are essential for detecting and preventing silent data corruption in storage systems. The Linux kernel's btrfs scrub maintains a scrub context that tracks progress across the filesystem. A scrubbing process must ensure complete coverage of all blocks, including those that are allocated after the scrub begins.
+
+## Linux Source Files Reference
+- fs/btrfs/scrub.c - Btrfs scrub implementation
+- fs/btrfs/extent_io.c - Extent I/O operations
+- include/linux/list.h - Linked list primitives
+
+## Context
+A disk scrubber reports 100% coverage after completing its cycle, but certain blocks at specific positions are never actually verified. Corrupted data in these positions goes undetected indefinitely.
+
+
+## Buggy Code
+
+```c
+ 1  #include <stdint.h>
+ 2  #include <stdbool.h>
+ 3  typedef uint32_t u32;
+ 4  struct disk_scrubber {
+ 5      u32 total_blocks;
+ 6      u32 current_position;
+ 7      u32 *pending_verify;
+ 8      u32 pending_count;
+ 9  };
+10  void scrub_batch(DiskScrubber *s, u32 batch_size) {
+11      u32 end = s->current_position + batch_size;
+12      if (end > s->total_blocks) end = s->total_blocks;
+13      u32 i;
+14      for (i = s->current_position; i < end; i++) {
+15          verify_block(i);
+16      }
+17      s->current_position = end;
+18      if (s->current_position >= s->total_blocks) {
+19          s->current_position = 0;
+20      }
+21  }
+22  u32 allocate_block(DiskScrubber *s) {
+23      return get_free_block();
+24  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Off-by-one error in block count at line 12
+B) Newly allocated blocks missed at lines 10-24 - blocks allocated behind scrub position are not tracked for verification
+C) Checksum algorithm limitation at lines 14-16
+D) Memory leak causing early termination at line 23
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define PAGE_SIZE 4096
+
+struct copy_on_write {
+    u8 *original;
+    u8 *snapshot;
+    bool modified;
+    u32 checksum;
+};
+
+/* Helper function provided by test harness */
+u32 page_checksum(const u8 *data, size_t len);
+```
+
+**Required functions to implement:**
+- `void cow_init(struct copy_on_write *cow, u8 *data, size_t len)` - Initialize a Copy-On-Write structure for tracking data modifications.
+  @param cow: Pointer to copy_on_write structure to initialize. Must not be NULL.
+  @param data: Pointer to the original data buffer to track. Stored in cow->original.
+  @param len: Length of the data buffer in bytes. Used for checksum computation.
+  Sets cow->original to data, cow->modified to false, and computes initial checksum. (no return value)
+- `void cow_snapshot(struct copy_on_write *cow)` - Create a snapshot by copying original data to the pre-allocated snapshot buffer.
+  @param cow: Pointer to copy_on_write structure. cow->snapshot must point to pre-allocated buffer. (no return value)
+- `void cow_write(struct copy_on_write *cow, size_t offset, const u8 *data, size_t len)` - Write data to the original buffer at specified offset and update tracking state.
+  @param cow: Pointer to copy_on_write structure. Must not be NULL.
+  @param offset: Byte offset within cow->original where write begins.
+  @param data: Pointer to source data to write. Must not be NULL.
+  @param len: Number of bytes to write.
+  Sets cow->modified to true and updates checksum. (no return value)
+- `bool cow_verify(struct copy_on_write *cow)` - Verify COW data integrity by comparing stored checksum with recomputed checksum.
+  @param cow: Pointer to copy_on_write structure. Must not be NULL.
+  Return: true if stored checksum matches computed checksum (data integrity verified). false if checksums differ (data corruption detected).
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

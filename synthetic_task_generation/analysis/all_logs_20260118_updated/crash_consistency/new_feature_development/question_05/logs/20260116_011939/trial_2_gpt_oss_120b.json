@@ -1,0 +1,23 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-16T01:32:00.231987",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_011939",
+  "question_path": "crash_consistency/new_feature_development/question_05",
+  "input_tokens": 968,
+  "output_tokens": 1623,
+  "total_tokens": 2591,
+  "prompt_length": 3551,
+  "llm_response": {
+    "code": "// Required headers\n#include <stdint.h>\n#include <stdbool.h>\n#include <string.h>\n\n// Initialize the WAL structure\nvoid wal_init(WriteAheadLog *wal)\n{\n    if (!wal)\n        return;\n    wal->entry_count = 0;\n    wal->next_lsn = 1;            // start LSNs at 1\n    wal->truncate_lsn = 0;\n    wal->flush_lsn = 0;\n    wal->truncated_count = 0;\n}\n\n// Append a new entry to the WAL and return its LSN\nuint64_t wal_append(WriteAheadLog *wal, int n, const uint8_t *data)\n{\n    if (!wal || !data || n < 0)\n        return 0; // error\n\n    if (wal->entry_count >= MAX_ENTRIES)\n        return 0; // no space left\n\n    // Clamp n to BLOCK_SIZE\n    if (n > BLOCK_SIZE)\n        n = BLOCK_SIZE;\n\n    WALEntry *ent = &wal->entries[wal->entry_count];\n    ent->lsn = wal->next_lsn;\n    ent->block_id = wal->entry_count; // simple identifier\n    memcpy(ent->data, data, n);\n    if (n < BLOCK_SIZE)\n        memset(ent->data + n, 0, BLOCK_SIZE - n);\n    ent->persistent = false;\n\n    wal->entry_count++;\n    wal->next_lsn++;\n    return ent->lsn;\n}\n\n// Flush (simulate persisting) all entries up to the given LSN\nbool wal_flush(WriteAheadLog *wal, uint64_t lsn)\n{\n    if (!wal)\n        return false;\n\n    bool any = false;\n    for (int i = 0; i < wal->entry_count; ++i) {\n        WALEntry *ent = &wal->entries[i];\n        if (ent->lsn <= lsn && !ent->persistent) {\n            ent->persistent = true;\n            any = true;\n        }\n    }\n    if (any && lsn > wal->flush_lsn)\n        wal->flush_lsn = lsn;\n    return any;\n}\n\n// Mark entries up to lsn1 as safe for truncation (checkpoint completed)\nvoid wal_mark_safe(WriteAheadLog *wal, uint64_t lsn1)\n{\n    if (!wal)\n        return;\n    // The truncate point cannot move backwards\n    if (lsn1 > wal->truncate_lsn)\n        wal->truncate_lsn = lsn1;\n}\n\n// Truncate entries that are both persistent and safe (<= truncate_lsn)\nint wal_truncate(WriteAheadLog *wal)\n{\n    if (!wal)\n        return -1;\n\n    int keep = 0; // number of entries we keep\n    for (int i = 0; i < wal->entry_count; ++i) {\n        WALEntry *ent = &wal->entries[i];\n        if (ent->lsn <= wal->truncate_lsn && ent->persistent) {\n            // entry can be discarded\n            wal->truncated_count++;\n            continue;\n        }\n        // keep this entry, move it forward if needed\n        if (keep != i) {\n            wal->entries[keep] = *ent;\n        }\n        keep++;\n    }\n    int truncated_now = wal->entry_count - keep;\n    wal->entry_count = keep;\n    // advance truncate_lsn to the smallest LSN still present\n    if (wal->entry_count == 0) {\n        wal->truncate_lsn = wal->flush_lsn; // nothing left, keep it at last flushed\n    } else {\n        // find min LSN among remaining entries\n        uint64_t min_lsn = wal->entries[0].lsn;\n        for (int i = 1; i < wal->entry_count; ++i) {\n            if (wal->entries[i].lsn < min_lsn)\n                min_lsn = wal->entries[i].lsn;\n        }\n        wal->truncate_lsn = min_lsn - 1; // safe point is just before the earliest live entry\n    }\n    return truncated_now;\n}\n\n// Replay entries from a given start LSN (non\u2011persistent entries are ignored)\nvoid wal_get_stats(WriteAheadLog *wal, uint64_t *current_lsn, uint64_t *flush_lsn, int *active)\n{\n    if (!wal)\n        return;\n    if (current_lsn)\n        *current_lsn = (wal->next_lsn == 0) ? 0 : wal->next_lsn - 1;\n    if (flush_lsn)\n        *flush_lsn = wal->flush_lsn;\n    if (active)\n        *active = wal->entry_count;\n}\n"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0,
+    "compiled": false,
+    "error": "/usr/bin/ld: /tmp/ccRMqLuo.o: in function `main':\nsolution.c:(.text+0x8ca): undefined reference to `wal_replay'\ncollect2: error: ld returned 1 exit status\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

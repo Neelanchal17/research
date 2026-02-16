@@ -1,0 +1,29 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-20T12:33:41.432068",
+  "model": "gpt-5.2",
+  "run_timestamp": "20260120_123127",
+  "question_path": "file_system_implementation/performance_optimizations/question_09",
+  "input_tokens": 973,
+  "output_tokens": 1303,
+  "total_tokens": 2276,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdbool.h>\n#include <string.h>\n\n/* Implementations only; structs/macros are provided by the harness. */\n\nvoid ra_init(struct readahead_state *ras, uint32_t file_id, uint32_t max_ra)\n{\n    if (!ras)\n        return;\n\n    memset(ras, 0, sizeof(*ras));\n    ras->file_id = file_id;\n    ras->ra_max = max_ra;\n    if (ras->ra_max == 0)\n        ras->ra_max = 1;\n    if (ras->ra_max > MAX_READAHEAD)\n        ras->ra_max = MAX_READAHEAD;\n\n    ras->active = false;\n    ras->last_block = 0;\n    ras->ra_start = 0;\n    ras->ra_size = 0;\n    ras->sequential_count = 0;\n}\n\nvoid ra_reset(struct readahead_state *ras)\n{\n    if (!ras)\n        return;\n\n    ras->active = false;\n    ras->ra_start = 0;\n    ras->ra_size = 0;\n    ras->sequential_count = 0;\n    /* Keep file_id, ra_max, and last_block as-is. */\n}\n\nbool ra_should_prefetch(struct readahead_state *ras, uint32_t block)\n{\n    if (!ras)\n        return false;\n\n    /* First access: record and do not prefetch. */\n    if (ras->sequential_count == 0 && !ras->active)\n        return false;\n\n    /* Sequential if next block follows the last accessed block. */\n    if (block == ras->last_block + 1)\n        return true;\n\n    /* If the access lands inside an existing window, treat as still sequential-ish. */\n    if (ras->active) {\n        uint32_t ra_end = ras->ra_start + ras->ra_size;\n        if (block >= ras->ra_start && block < ra_end)\n            return true;\n    }\n\n    return false;\n}\n\nstatic uint32_t ra_initial_window(uint32_t ra_max)\n{\n    /* Linux typically starts small (2-4 pages). Use 2 blocks as baseline. */\n    uint32_t w = 2;\n    if (w > ra_max)\n        w = ra_max;\n    if (w == 0)\n        w = 1;\n    return w;\n}\n\nint ra_submit(struct readahead_state *ras, struct ra_cache *cache, uint32_t block)\n{\n    uint32_t i;\n    int added = 0;\n\n    if (!ras || !cache)\n        return 0;\n\n    cache->count = 0;\n\n    /* First ever access: initialize tracking, no prefetch yet. */\n    if (ras->sequential_count == 0 && !ras->active) {\n        ras->last_block = block;\n        ras->sequential_count = 1;\n        return 0;\n    }\n\n    /* Detect sequentiality; random access resets adaptive window. */\n    if (!ra_should_prefetch(ras, block)) {\n        ra_reset(ras);\n        ras->last_block = block;\n        ras->sequential_count = 1;\n        return 0;\n    }\n\n    /* Confirmed sequential. */\n    ras->sequential_count++;\n\n    /* Decide whether to (re)issue readahead.\n     * Trigger when:\n     *  - no active window yet, and we have at least 2 sequential hits, OR\n     *  - we're at/near the end of the active window.\n     */\n    if (!ras->active) {\n        if (ras->sequential_count < 2) {\n            ras->last_block = block;\n            return 0;\n        }\n\n        ras->ra_size = ra_initial_window(ras->ra_max);\n        ras->ra_start = block + 1;\n        ras->active = true;\n    } else {\n        uint32_t ra_end = ras->ra_start + ras->ra_size;\n\n        /* Re-trigger when the caller is about to exhaust the window.\n         * Use a small \"async\" threshold: last 1/4 of the window (min 1).\n         */\n        uint32_t threshold = ras->ra_size / 4;\n        if (threshold < 1)\n            threshold = 1;\n\n        if (block + threshold >= ra_end) {\n            /* Grow window (doubling) up to ra_max. */\n            uint32_t new_size = ras->ra_size ? ras->ra_size * 2 : ra_initial_window(ras->ra_max);\n            if (new_size > ras->ra_max)\n                new_size = ras->ra_max;\n            if (new_size == 0)\n                new_size = 1;\n\n            ras->ra_size = new_size;\n            ras->ra_start = block + 1;\n        } else {\n            /* Not time to prefetch yet. */\n            ras->last_block = block;\n            return 0;\n        }\n    }\n\n    /* Populate cache with the blocks to prefetch: [ra_start, ra_start+ra_size). */\n    for (i = 0; i < ras->ra_size && cache->count < (int)ras->ra_max && cache->count < MAX_READAHEAD; i++) {\n        cache->blocks[cache->count++] = ras->ra_start + i;\n        added++;\n    }\n\n    ras->last_block = block;\n    return added;\n}\n"
+  },
+  "score": 0.5249999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5249999999999999,
+    "correctness_score": 0.75,
+    "performance_score": 0.0,
+    "student_time": 0.004899,
+    "ref_time": 1e-06,
+    "time_ratio": 4899.0,
+    "compiled": true,
+    "passed": 3,
+    "total": 4,
+    "output": "Test 1 (init): FAIL\nTest 2 (readahead triggered): PASS\nTest 3 (random reset): PASS\nTest 4 (window growth): PASS\nScore: 3/4\nPERF_TIME: 0.004899\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

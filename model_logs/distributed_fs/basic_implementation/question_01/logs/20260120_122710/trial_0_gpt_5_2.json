@@ -1,0 +1,24 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-20T12:30:00.671610",
+  "model": "gpt-5.2",
+  "run_timestamp": "20260120_122710",
+  "question_path": "distributed_fs/basic_implementation/question_01",
+  "input_tokens": 1094,
+  "output_tokens": 1281,
+  "total_tokens": 2375,
+  "llm_response": {
+    "code": "void nfs_server_init(nfs_server_t *server, uint32_t volume_id)\n{\n    if (!server)\n        return;\n\n    server->volume_id = volume_id;\n    server->next_inode = 1;\n    server->file_count = 0;\n\n    for (int i = 0; i < MAX_FILES; i++) {\n        server->files[i].filename[0] = '\\0';\n        server->files[i].inode = 0;\n        server->files[i].generation = 0;\n        server->files[i].in_use = false;\n    }\n}\n\nstatic int nfs_find_free_slot(nfs_server_t *server)\n{\n    for (int i = 0; i < MAX_FILES; i++) {\n        if (!server->files[i].in_use)\n            return i;\n    }\n    return -1;\n}\n\nstatic int nfs_find_by_name(nfs_server_t *server, const char *filename)\n{\n    for (int i = 0; i < MAX_FILES; i++) {\n        if (server->files[i].in_use && strncmp(server->files[i].filename, filename, MAX_FILENAME) == 0)\n            return i;\n    }\n    return -1;\n}\n\nstatic int nfs_find_by_inode(nfs_server_t *server, uint32_t inode)\n{\n    for (int i = 0; i < MAX_FILES; i++) {\n        if (server->files[i].inode == inode)\n            return i;\n    }\n    return -1;\n}\n\nint nfs_create_file(nfs_server_t *server, const char *filename, nfs_fh_t *fh_out)\n{\n    if (!server || !filename || !fh_out)\n        return -1;\n\n    size_t len = strnlen(filename, MAX_FILENAME);\n    if (len == 0 || len >= MAX_FILENAME)\n        return -1;\n\n    if (server->file_count >= MAX_FILES)\n        return -1;\n\n    /* If file already exists, fail (simplified semantics). */\n    if (nfs_find_by_name(server, filename) >= 0)\n        return -1;\n\n    int idx = nfs_find_free_slot(server);\n    if (idx < 0)\n        return -1;\n\n    file_entry_t *e = &server->files[idx];\n\n    /* Allocate a new inode number (monotonic increasing). */\n    uint32_t ino = server->next_inode++;\n\n    memset(e->filename, 0, sizeof(e->filename));\n    memcpy(e->filename, filename, len);\n    e->filename[len] = '\\0';\n\n    e->inode = ino;\n    e->generation = 1;\n    e->in_use = true;\n\n    server->file_count++;\n\n    fh_out->volume_id = server->volume_id;\n    fh_out->inode_num = e->inode;\n    fh_out->generation = e->generation;\n\n    return 0;\n}\n\nint nfs_lookup(nfs_server_t *server, const char *filename, nfs_fh_t *fh_out)\n{\n    if (!server || !filename || !fh_out)\n        return -1;\n\n    int idx = nfs_find_by_name(server, filename);\n    if (idx < 0)\n        return -1;\n\n    file_entry_t *e = &server->files[idx];\n\n    fh_out->volume_id = server->volume_id;\n    fh_out->inode_num = e->inode;\n    fh_out->generation = e->generation;\n\n    return 0;\n}\n\nint nfs_delete_file(nfs_server_t *server, nfs_fh_t *fh)\n{\n    if (!server || !fh)\n        return -1;\n\n    /* Validate volume first. */\n    if (fh->volume_id != server->volume_id)\n        return -1;\n\n    int idx = nfs_find_by_inode(server, fh->inode_num);\n    if (idx < 0)\n        return -1;\n\n    file_entry_t *e = &server->files[idx];\n\n    /* Must match an existing, in-use file and correct generation. */\n    if (!e->in_use)\n        return -1;\n    if (e->generation != fh->generation)\n        return -1;\n\n    e->in_use = false;\n\n    /* Increment generation to detect stale handles. */\n    e->generation++;\n    if (e->generation == 0)\n        e->generation = 1; /* avoid 0 if it wraps */\n\n    /* Clear name for cleanliness (not required). */\n    e->filename[0] = '\\0';\n\n    if (server->file_count > 0)\n        server->file_count--;\n\n    return 0;\n}\n\nbool nfs_validate_fh(nfs_server_t *server, nfs_fh_t *fh)\n{\n    if (!server || !fh)\n        return false;\n\n    if (fh->volume_id != server->volume_id)\n        return false;\n\n    int idx = nfs_find_by_inode(server, fh->inode_num);\n    if (idx < 0)\n        return false;\n\n    file_entry_t *e = &server->files[idx];\n\n    if (!e->in_use)\n        return false;\n\n    if (e->generation != fh->generation)\n        return false;\n\n    return true;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "code_compiled": true,
+    "tests_passed": 6,
+    "tests_total": 6,
+    "output": "Test 1 (init): PASS\nTest 2 (create): PASS\nTest 3 (lookup): PASS\nTest 4 (validate): PASS\nTest 5 (delete): PASS\nTest 6 (stale): PASS\nScore: 6/6\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

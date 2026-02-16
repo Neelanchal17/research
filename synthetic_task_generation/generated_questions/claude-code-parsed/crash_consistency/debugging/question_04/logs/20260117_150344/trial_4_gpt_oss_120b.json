@@ -1,0 +1,27 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T15:43:46.888971",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "crash_consistency/debugging/question_04",
+  "input_tokens": 1153,
+  "output_tokens": 1442,
+  "total_tokens": 2595,
+  "prompt_length": 4497,
+  "llm_response": {
+    "answer": "B",
+    "code": "/*\n * Circular journal implementation\n *\n * The journal is represented as a fixed\u2011size circular buffer.  The\n * `log_start` field gives the absolute block address of the first block\n * of the journal on the underlying device.  `head` points to the slot\n * where the *next* transaction will be written, while `tail` points to\n * the oldest block that has not yet been checkpointed.  The buffer\n * never becomes completely full \u2013 we always keep one slot free so that\n * the condition \"head == tail\" can unambiguously mean \"empty\".\n */\n\n#include <stdbool.h>\n#include <stdint.h>\n\n/* The helper `write_block` is supplied by the test harness. */\nextern void write_block(int addr, void *data);\n\n/* Forward declarations (signatures are already declared in the harness). */\nint journal_space_available(struct journal *j);\nbool journal_can_write(struct journal *j, int blocks_needed);\nvoid journal_init(struct journal *j, int log_start, int log_size);\nvoid journal_checkpoint(struct journal *j, int blocks);\nvoid journal_write(struct journal *j, uint8_t *data, int block_size);\n\n/* ------------------------------------------------------------------ */\n/* Initialise a journal instance.  Both `head` and `tail` start at 0,\n * meaning the buffer is empty.  The caller supplies the absolute start\n * address and the total size (in blocks) of the circular area.\n */\nvoid journal_init(struct journal *j, int log_start, int log_size)\n{\n    if (!j)\n        return;\n\n    j->log_start = log_start;\n    j->log_size  = log_size;\n    j->head      = 0;\n    j->tail      = 0;\n}\n\n/* ------------------------------------------------------------------ */\n/* Return the number of free blocks currently available for writes.\n * The algorithm works with modular arithmetic to cope with wrap\u2011around.\n *\n *   used  = (head - tail + log_size) % log_size\n *   free  = log_size - used - 1   // keep one slot empty to distinguish\n *                                 // full from empty\n */\nint journal_space_available(struct journal *j)\n{\n    int used, free;\n\n    if (!j)\n        return 0;\n\n    used = (j->head - j->tail + j->log_size) % j->log_size;\n    free = j->log_size - used - 1;     /* one slot left as sentinel */\n    if (free < 0)\n        free = 0;                     /* should never happen, but be safe */\n    return free;\n}\n\n/* ------------------------------------------------------------------ */\n/* Determine whether `blocks_needed` blocks can be written without\n * overflowing the circular buffer.\n */\nbool journal_can_write(struct journal *j, int blocks_needed)\n{\n    if (!j || blocks_needed < 0)\n        return false;\n    return (blocks_needed <= journal_space_available(j));\n}\n\n/* ------------------------------------------------------------------ */\n/* Advance the tail (i.e. checkpoint) by `blocks` blocks.  The tail never\n * moves past the head \u2013 attempting to checkpoint more blocks than are\n * currently used simply empties the journal.\n */\nvoid journal_checkpoint(struct journal *j, int blocks)\n{\n    int used;\n\n    if (!j || blocks <= 0)\n        return;\n\n    used = (j->head - j->tail + j->log_size) % j->log_size;\n    if (blocks >= used) {\n        /* All pending data is checkpointed \u2013 reset to empty state */\n        j->tail = j->head;\n        return;\n    }\n\n    j->tail = (j->tail + blocks) % j->log_size;\n}\n\n/* ------------------------------------------------------------------ */\n/* Write a single block to the journal at the current head position.\n * The caller must have verified that there is enough space via\n * `journal_can_write`.  After the write the head is advanced and wrapped\n * modulo the journal size.\n */\nvoid journal_write(struct journal *j, uint8_t *data, int block_size)\n{\n    int addr;\n\n    if (!j || !data)\n        return;\n\n    /* Optional sanity\u2011check \u2013 the implementation works for any block\n     * size, but we keep the parameter because the original prototype\n     * includes it.\n     */\n    (void)block_size;\n\n    /* Compute the absolute block address on the device. */\n    addr = j->log_start + j->head;\n    write_block(addr, data);\n\n    /* Advance head with wrap\u2011around. */\n    j->head = (j->head + 1) % j->log_size;\n}\n"
+  },
+  "score": 0.625,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.625,
+    "mcq_correct": 0.3,
+    "code_passed": 1,
+    "code_total": 4,
+    "compiled": true,
+    "output": "Test 1: Space available calculation... FAIL\nTest 2: Tracks used space... FAIL (expected 8, got 7)\nTest 3: Cannot write when full... FAIL\nTest 4: struct checkpoint frees space... PASS\n\nScore: 1/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

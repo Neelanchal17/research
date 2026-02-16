@@ -1,0 +1,167 @@
+# AFS-Style Callback Manager Implementation
+
+## Background
+The Andrew File System (AFS) introduced a callback mechanism for cache consistency. When a client caches a file, the server registers a callback promise. If any client modifies the file, the server breaks callbacks to all other clients who have cached copies, notifying them that their cached data is stale. This approach significantly reduces server load compared to NFS's polling-based consistency model.
+
+## Required Implementation
+
+Implement the following functions for an AFS-style callback manager:
+
+```c
+/**
+ * Initialize the callback manager with default timeout for callback expiration.
+ * @param mgr Pointer to the callback manager structure to initialize; must not be NULL
+ * @param default_timeout Default timeout in seconds before callbacks expire; must be > 0
+ */
+void callback_manager_init(callback_manager_t *mgr, double default_timeout);
+
+/**
+ * Register a callback for a client on a specific file, granting cache consistency notification.
+ * @param mgr Pointer to the initialized callback manager
+ * @param client_id Unique identifier for the client (max length MAX_CLIENT_ID-1); must not be NULL
+ * @param inode_num Inode number of the file to register callback for
+ * @param cb_out Output parameter that receives the created callback info; must not be NULL
+ * @return 0 on success with cb_out populated, -1 on failure (max callbacks reached)
+ */
+int register_callback(callback_manager_t *mgr, const char *client_id,
+                      uint32_t inode_num, callback_t *cb_out);
+
+/**
+ * Break (invalidate) all callbacks for a file when it is modified, except the modifier's callback.
+ * @param mgr Pointer to the initialized callback manager
+ * @param inode_num Inode number of the modified file
+ * @param modifier_client_id Client ID of the modifier whose callback should remain valid; may be NULL
+ * @param broken_clients Output array to receive client IDs whose callbacks were broken; each entry is MAX_CLIENT_ID bytes
+ * @return Number of callbacks that were broken (state changed to CB_STATE_BROKEN)
+ */
+int break_callbacks(callback_manager_t *mgr, uint32_t inode_num,
+                    const char *modifier_client_id, char broken_clients[][MAX_CLIENT_ID]);
+
+/**
+ * Renew an existing callback by extending its expiration time.
+ * @param mgr Pointer to the initialized callback manager
+ * @param client_id Client ID whose callback should be renewed
+ * @param inode_num Inode number of the file
+ * @return 0 on success, -1 if callback not found or invalid (e.g., already broken/expired)
+ */
+int renew_callback(callback_manager_t *mgr, const char *client_id, uint32_t inode_num);
+
+/**
+ * Remove all callbacks that have exceeded their expiration time.
+ * @param mgr Pointer to the initialized callback manager
+ * @return Count of callbacks removed
+ */
+int cleanup_expired(callback_manager_t *mgr);
+
+/**
+ * Get the current state of a specific callback.
+ * @param mgr Pointer to the initialized callback manager
+ * @param client_id Client ID to query
+ * @param inode_num Inode number of the file
+ * @return Callback state (CB_STATE_VALID=0, CB_STATE_BROKEN=1, CB_STATE_EXPIRED=2), or -1 if no callback exists
+ */
+int get_callback_state(callback_manager_t *mgr, const char *client_id, uint32_t inode_num);
+
+/**
+ * Get all clients with valid callbacks for a specific file.
+ * @param mgr Pointer to the initialized callback manager
+ * @param inode_num Inode number of the file to query
+ * @param client_ids Output array to receive client IDs; each entry is MAX_CLIENT_ID bytes
+ * @return Count of clients with valid callbacks
+ */
+int get_clients_with_callback(callback_manager_t *mgr, uint32_t inode_num,
+                               char client_ids[][MAX_CLIENT_ID]);
+
+/**
+ * Remove all callbacks belonging to a specific client (e.g., on client disconnect).
+ * @param mgr Pointer to the initialized callback manager
+ * @param client_id Client ID whose callbacks should be removed
+ * @return Count of callbacks removed
+ */
+int remove_client_callbacks(callback_manager_t *mgr, const char *client_id);
+```
+
+## Requirements
+1. `callback_manager_init`: Initialize with default timeout, set callback_count to 0
+2. `register_callback`: Create new callback with VALID state, set expiration time
+3. `break_callbacks`: Change state to BROKEN for all callbacks on file except modifier's
+4. `renew_callback`: Update expires_at time for valid callback
+5. `cleanup_expired`: Remove callbacks past their expiration time
+6. `get_callback_state`: Return callback state (VALID=0, BROKEN=1, EXPIRED=2) or -1
+7. `get_clients_with_callback`: Return list of clients with VALID callbacks for file
+8. `remove_client_callbacks`: Remove all callbacks belonging to a specific client
+
+## Scoring
+
+Total 8 points, Pass threshold 4/8 (50%)
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define MAX_CALLBACKS 256
+#define MAX_CLIENT_ID 64
+
+/* Callback states */
+#define CB_STATE_VALID   0
+#define CB_STATE_BROKEN  1
+#define CB_STATE_EXPIRED 2
+
+typedef struct {
+    char client_id[MAX_CLIENT_ID];
+    uint32_t inode_num;
+    double registered_at;
+    double expires_at;
+    int state;  /* CB_STATE_VALID, CB_STATE_BROKEN, or CB_STATE_EXPIRED */
+    bool in_use;
+} callback_t;
+
+typedef struct {
+    double default_timeout;
+    int callback_count;
+    callback_t callbacks[MAX_CALLBACKS];
+} callback_manager_t;
+
+/* Helper function to get current time as double */
+static inline double get_current_time(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, consistency maintained
+2. **Performance (30%)**: Latency, throughput
+3. **Fault Tolerance (30%)**: Handles failures gracefully
+
+Different distributed system approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

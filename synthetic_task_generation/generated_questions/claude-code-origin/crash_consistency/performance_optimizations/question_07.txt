@@ -1,0 +1,170 @@
+## Task: Recovery Parallelization
+**Language:** C
+**Difficulty:** Hard
+**Topics:** Recovery, Parallel I/O, Redo Logging
+
+Implement parallel recovery to speed up crash recovery using multiple threads.
+
+**Provided Code Structure:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <pthread.h>
+
+#define MAX_LOG_ENTRIES 4096
+#define MAX_THREADS 8
+#define BLOCK_SIZE 4096
+
+typedef struct {
+    uint64_t lsn;
+    uint64_t block_id;
+    uint8_t data[BLOCK_SIZE];
+} LogEntry;
+
+typedef struct {
+    LogEntry *entries;
+    int entry_count;
+    int start_idx;
+    int end_idx;
+    int replayed;
+} RecoveryTask;
+
+typedef struct {
+    LogEntry log[MAX_LOG_ENTRIES];
+    int log_size;
+    int num_threads;
+    double recovery_time_ms;
+    int entries_replayed;
+    pthread_t threads[MAX_THREADS];
+    RecoveryTask tasks[MAX_THREADS];
+} ParallelRecovery;
+
+void pr_init(ParallelRecovery *pr, int num_threads);
+void pr_load_log(ParallelRecovery *pr, const LogEntry *entries, int count);
+double pr_run_recovery(ParallelRecovery *pr);  // Returns time in ms
+void pr_get_stats(ParallelRecovery *pr, int *entries, double *time_ms, double *speedup);
+void pr_destroy(ParallelRecovery *pr);
+```
+
+**Baseline Metrics:**
+- Single-threaded recovery: 1 thread
+- Linear recovery time
+
+**Target Metrics:**
+- Parallel speedup: >= 3x with 4 threads
+- Correct replay: All entries replayed
+- Thread efficiency: >= 75% utilization
+
+**Potential Optimization Methods:**
+1. Partition log by block ID ranges
+2. Independent blocks can replay in parallel
+3. Track dependencies for conflicting blocks
+4. Load balance across threads
+
+**Your Task:**
+
+```c
+__STUDENT_CODE__
+```
+
+**Test Harness:**
+
+```c
+int main() {
+    int passed = 0, total = 5;
+
+    printf("Test 1: Initialize parallel recovery... ");
+    {
+        ParallelRecovery pr;
+        pr_init(&pr, 4);
+        if (pr.num_threads == 4 && pr.log_size == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        pr_destroy(&pr);
+    }
+
+    printf("Test 2: Load log entries... ");
+    {
+        ParallelRecovery pr;
+        pr_init(&pr, 4);
+        LogEntry entries[10];
+        for (int i = 0; i < 10; i++) {
+            entries[i].lsn = i;
+            entries[i].block_id = i;
+        }
+        pr_load_log(&pr, entries, 10);
+        if (pr.log_size == 10) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        pr_destroy(&pr);
+    }
+
+    printf("Test 3: Recovery completes... ");
+    {
+        ParallelRecovery pr;
+        pr_init(&pr, 2);
+        LogEntry entries[20];
+        for (int i = 0; i < 20; i++) {
+            entries[i].lsn = i;
+            entries[i].block_id = i;
+        }
+        pr_load_log(&pr, entries, 20);
+        double time = pr_run_recovery(&pr);
+        if (time >= 0 && pr.entries_replayed == 20) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        pr_destroy(&pr);
+    }
+
+    printf("Test 4: Multi-thread faster than single... ");
+    {
+        ParallelRecovery pr1, pr4;
+        pr_init(&pr1, 1);
+        pr_init(&pr4, 4);
+        LogEntry entries[100];
+        for (int i = 0; i < 100; i++) {
+            entries[i].lsn = i;
+            entries[i].block_id = i % 50;  // Some overlap
+        }
+        pr_load_log(&pr1, entries, 100);
+        pr_load_log(&pr4, entries, 100);
+        double time1 = pr_run_recovery(&pr1);
+        double time4 = pr_run_recovery(&pr4);
+        // 4 threads should be faster (or at least not slower)
+        if (time4 <= time1 * 1.1) {  // Allow 10% margin
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        pr_destroy(&pr1);
+        pr_destroy(&pr4);
+    }
+
+    printf("Test 5: Stats tracking... ");
+    {
+        ParallelRecovery pr;
+        pr_init(&pr, 2);
+        LogEntry entries[10];
+        for (int i = 0; i < 10; i++) {
+            entries[i].lsn = i;
+            entries[i].block_id = i;
+        }
+        pr_load_log(&pr, entries, 10);
+        pr_run_recovery(&pr);
+        int replayed;
+        double time, speedup;
+        pr_get_stats(&pr, &replayed, &time, &speedup);
+        if (replayed == 10) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        pr_destroy(&pr);
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Scoring:** Total 5 points, Pass threshold 4/5 (80%)

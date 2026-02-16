@@ -1,0 +1,46 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T05:06:42.275544",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "data_integrity/basic_implementation/question_04",
+  "input_tokens": 1315,
+  "output_tokens": 5402,
+  "total_tokens": 6717,
+  "prompt_length": 5273,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Simple CRC-32 implementation for checksums */\nstatic uint32_t crc32(uint32_t crc, const void *buf, size_t size) {\n    const uint8_t *p = buf;\n    crc = ~crc;\n    while (size--) {\n        crc ^= *p++;\n        for (int i = 0; i < 8; i++) {\n            crc = (crc >> 1) ^ ((crc & 1) ? 0xEDB88320 : 0);\n        }\n    }\n    return ~crc;\n}\n\n/* Helper function to compute page checksum */\nstatic uint32_t compute_page_checksum(struct page *page) {\n    /* Assume page->data points to page content */\n    void *addr = page->data;\n    return crc32(0, addr, PAGE_SIZE);\n}\n\n/* Allocate protected page wrapper */\nstatic struct protected_page *protected_page_alloc(struct page *page, uint32_t disk_checksum) {\n    struct protected_page *pp = malloc(sizeof(*pp));\n    if (!pp) {\n        return NULL;\n    }\n    \n    pp->page = page;\n    pp->disk_checksum = disk_checksum;\n    spin_lock_init(&pp->lock);\n    pp->verified_jiffies = jiffies;\n    pp->dirty = false;\n    \n    /* Compute initial memory checksum */\n    pp->memory_checksum = compute_page_checksum(page);\n    \n    return pp;\n}\n\n/* Verify page hasn't been corrupted in memory */\nstatic int protected_page_verify(struct protected_page *pp) {\n    uint32_t current_cs;\n    int ret = 0;\n\n    spin_lock(&pp->lock);\n    \n    current_cs = compute_page_checksum(pp->page);\n    if (current_cs != pp->memory_checksum && !pp->dirty) {\n        /* Memory corruption detected */\n        ret = -EBADMSG;\n    }\n    pp->verified_jiffies = jiffies;\n    \n    spin_unlock(&pp->lock);\n    return ret;\n}\n\n/* Update page and refresh memory checksum */\nstatic void protected_page_modify(struct protected_page *pp, size_t offset, \n                                  const void *data, size_t len) {\n    void *addr;\n    \n    spin_lock(&pp->lock);\n    \n    /* Update page content */\n    addr = pp->page->data;\n    memcpy((char*)addr + offset, data, len);\n    \n    /* Recompute memory checksum */\n    pp->memory_checksum = compute_page_checksum(pp->page);\n    pp->dirty = true;\n    pp->verified_jiffies = jiffies;\n    \n    spin_unlock(&pp->lock);\n}\n\n/* Verify and compute new disk checksum for write */\nstatic int protected_page_prepare_write(struct protected_page *pp, uint32_t *new_disk_cs) {\n    int ret;\n    \n    /* First verify memory integrity */\n    ret = protected_page_verify(pp);\n    if (ret < 0) {\n        return ret;\n    }\n    \n    spin_lock(&pp->lock);\n    \n    /* Compute new disk checksum from current page content */\n    *new_disk_cs = compute_page_checksum(pp->page);\n    \n    /* Update disk checksum in the structure */\n    pp->disk_checksum = *new_disk_cs;\n    pp->dirty = false;  /* Data will be written to disk */\n    pp->verified_jiffies = jiffies;\n    \n    spin_unlock(&pp->lock);\n    return 0;\n}\n\n/* Clean up protected page */\nstatic void protected_page_free(struct protected_page *pp) {\n    if (pp) {\n        if (pp->page) {\n            /* Release reference to underlying page */\n            free(pp->page);\n        }\n        free(pp);\n    }\n}\n\n/* Periodic verification of pages in cache */\nstatic void protected_page_verify_work(struct work_struct *work) {\n    struct protected_page_cache *cache = container_of(work, struct protected_page_cache, verify_work);\n    struct protected_page *pp;\n    unsigned long index = 0;\n    int ret;\n    \n    read_lock(&cache->tree_lock);\n    \n    /* Iterate through all pages in radix tree */\n    pp = radix_tree_lookup(&cache->pages, index);\n    while (pp) {\n        ret = protected_page_verify(pp);\n        if (ret == -EBADMSG) {\n            atomic_inc(&cache->corruption_count);\n            /* Handle corruption - could trigger recovery or alert */\n            pr_err(\"Memory corruption detected in page cache\\n\");\n        }\n        index++;\n        pp = radix_tree_lookup(&cache->pages, index);\n    }\n    \n    read_unlock(&cache->tree_lock);\n    \n    /* Reschedule if needed */\n    if (cache->verify_wq) {\n        queue_delayed_work(cache->verify_wq, &cache->verify_work, \n                          cache->verify_interval_jiffies);\n    }\n}\n\n/* Insert page into protected cache */\nstatic int protected_cache_insert(struct protected_page_cache *cache, \n                                  pgoff_t index, struct protected_page *pp) {\n    int ret;\n    \n    write_lock(&cache->tree_lock);\n    ret = radix_tree_insert(&cache->pages, index, pp);\n    write_unlock(&cache->tree_lock);\n    \n    return ret;\n}\n\n/* Lookup page in protected cache */\nstatic struct protected_page *protected_cache_lookup(struct protected_page_cache *cache, \n                                                     pgoff_t index) {\n    struct protected_page *pp;\n    \n    read_lock(&cache->tree_lock);\n    pp = radix_tree_lookup(&cache->pages, index);\n    read_unlock(&cache->tree_lock);\n    \n    return pp;\n}\n\n/* Initialize protected page cache */\nstatic void protected_cache_init(struct protected_page_cache *cache) {\n    INIT_RADIX_TREE(&cache->pages, GFP_KERNEL);\n    rwlock_init(&cache->tree_lock);\n    atomic_set(&cache->corruption_count, 0);\n    cache->verify_interval_jiffies = HZ * 60;  /* Check every minute by default */\n    INIT_DELAYED_WORK(&cache->verify_work, protected_page_verify_work);\n    cache->verify_wq = create_singlethread_workqueue(\"protected_cache_verify\");\n    \n    if (cache->verify_wq) {\n        queue_delayed_work(cache->verify_wq, &cache->verify_work, \n                          cache->verify_interval_jiffies);\n    }\n}\n\n/* Cleanup protected page cache */\nstatic void protected_cache_destroy(struct protected_page_cache *cache) {\n    if (cache->verify_wq) {\n        cancel_delayed_work_sync(&cache->verify_work);\n        destroy_workqueue(cache->verify_wq);\n    }\n    \n    /* Free all protected pages in the cache */\n    write_lock(&cache->tree_lock);\n    radix_tree_for_each_slot(slot, &cache->pages, &iter, 0) {\n        struct protected_page *pp = *slot;\n        protected_page_free(pp);\n        radix_tree_delete(&cache->pages, iter.index);\n    }\n    write_unlock(&cache->tree_lock);\n}\n\n/* Integration with existing page cache read */\nstatic struct protected_page *read_protected_page(struct file *filp, pgoff_t index) {\n    struct protected_page_cache *cache = filp->protected_cache;\n    struct protected_page *pp;\n    struct page *page;\n    uint32_t disk_cs;\n    int ret;\n    \n    /* First check if page already in cache */\n    pp = protected_cache_lookup(cache, index);\n    if (pp) {\n        /* Verify memory integrity */\n        ret = protected_page_verify(pp);\n        if (ret == 0) {\n            return pp;\n        }\n        /* Corrupted - remove and re-read */\n        protected_page_free(pp);\n    }\n    \n    /* Read page from disk with checksum */\n    ret = read_disk_page_with_checksum(filp, index, &page, &disk_cs);\n    if (ret < 0) {\n        return NULL;\n    }\n    \n    /* Create protected page */\n    pp = protected_page_alloc(page, disk_cs);\n    if (!pp) {\n        free(page);\n        return NULL;\n    }\n    \n    /* Insert into cache */\n    ret = protected_cache_insert(cache, index, pp);\n    if (ret < 0) {\n        protected_page_free(pp);\n        return NULL;\n    }\n    \n    return pp;\n}\n\n/* Integration with existing page cache write */\nstatic int write_protected_page(struct file *filp, struct protected_page *pp, pgoff_t index) {\n    struct protected_page_cache *cache = filp->protected_cache;\n    uint32_t new_disk_cs;\n    int ret;\n    \n    /* Prepare for write (verifies memory and computes new checksum) */\n    ret = protected_page_prepare_write(pp, &new_disk_cs);\n    if (ret < 0) {\n        return ret;\n    }\n    \n    /* Write to disk with checksum */\n    ret = write_disk_page_with_checksum(filp, index, pp->page, new_disk_cs);\n    if (ret < 0) {\n        return ret;\n    }\n    \n    /* Page is now clean (written to disk) */\n    spin_lock(&pp->lock);\n    pp->dirty = false;\n    spin_unlock(&pp->lock);\n    \n    return 0;\n}"
+  },
+  "score": 0.75,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.75,
+    "memory_protection_covered": true,
+    "disk_integration_covered": true,
+    "performance_covered": false,
+    "error_handling_covered": true,
+    "memory_keywords_found": [
+      "memory",
+      "protect",
+      "checksum",
+      "verify"
+    ],
+    "disk_keywords_found": [
+      "disk",
+      "integrat",
+      "read",
+      "write",
+      "disk_checksum",
+      "prepare"
+    ],
+    "performance_keywords_found": [],
+    "error_keywords_found": [
+      "corrupt",
+      "handle",
+      "detect",
+      "recover"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

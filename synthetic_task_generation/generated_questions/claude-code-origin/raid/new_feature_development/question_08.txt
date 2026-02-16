@@ -1,0 +1,279 @@
+# New Feature Development Question 8: RAID Snapshot Support
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** RAID, Snapshot, Copy-on-Write, Point-in-Time Recovery
+**Language:** C
+
+**Task:**
+Add snapshot capability to a RAID array using copy-on-write semantics.
+Snapshots should preserve the state of the array at a point in time
+while allowing continued writes to the primary data.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define BLOCK_SIZE 64
+#define NUM_BLOCKS 100
+#define MAX_SNAPSHOTS 8
+#define MAX_COW_BLOCKS 256
+
+typedef struct {
+    int block_id;
+    uint8_t data[BLOCK_SIZE];
+} COWBlock;
+
+typedef struct {
+    int id;
+    bool active;
+    int cow_count;
+    COWBlock cow_blocks[MAX_COW_BLOCKS];
+} Snapshot;
+
+typedef struct {
+    uint8_t blocks[NUM_BLOCKS][BLOCK_SIZE];
+    Snapshot snapshots[MAX_SNAPSHOTS];
+    int snapshot_count;
+    int next_snap_id;
+} SnapshotRAID;
+
+/* Initialize snapshot-capable array */
+void snap_init(SnapshotRAID *array);
+
+/* Create new snapshot, returns snapshot ID */
+int snap_create(SnapshotRAID *array);
+
+/* Delete snapshot */
+int snap_delete(SnapshotRAID *array, int snap_id);
+
+/* Write with COW for active snapshots */
+int snap_write(SnapshotRAID *array, int block, uint8_t *data);
+
+/* Read from current array */
+int snap_read(SnapshotRAID *array, int block, uint8_t *output);
+
+/* Read from snapshot */
+int snap_read_snapshot(SnapshotRAID *array, int snap_id, int block,
+                       uint8_t *output);
+
+/* Get number of COW blocks for snapshot */
+int snap_cow_count(SnapshotRAID *array, int snap_id);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define BLOCK_SIZE 8
+#define NUM_BLOCKS 10
+#define MAX_SNAPSHOTS 4
+#define MAX_COW_BLOCKS 32
+
+typedef struct {
+    int block_id;
+    uint8_t data[BLOCK_SIZE];
+} COWBlock;
+
+typedef struct {
+    int id;
+    bool active;
+    int cow_count;
+    COWBlock cow_blocks[MAX_COW_BLOCKS];
+} Snapshot;
+
+typedef struct {
+    uint8_t blocks[NUM_BLOCKS][BLOCK_SIZE];
+    Snapshot snapshots[MAX_SNAPSHOTS];
+    int snapshot_count;
+    int next_snap_id;
+} SnapshotRAID;
+
+__STUDENT_CODE__
+
+int main() {
+    SnapshotRAID array;
+    uint8_t data[BLOCK_SIZE];
+    uint8_t output[BLOCK_SIZE];
+    int passed = 0;
+
+    /* Test 1: Create snapshot */
+    snap_init(&array);
+    int snap_id = snap_create(&array);
+
+    if (snap_id >= 0 && array.snapshot_count == 1) {
+        printf("Test 1 (create snapshot): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (create snapshot): FAIL\n");
+    }
+
+    /* Test 2: COW on write after snapshot */
+    snap_init(&array);
+    memset(array.blocks[0], 0xAA, BLOCK_SIZE);
+    snap_id = snap_create(&array);
+
+    memset(data, 0xBB, BLOCK_SIZE);
+    snap_write(&array, 0, data);
+
+    if (snap_cow_count(&array, snap_id) == 1) {
+        printf("Test 2 (COW on write): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (COW on write): FAIL\n");
+    }
+
+    /* Test 3: Read from snapshot returns old data */
+    snap_read_snapshot(&array, snap_id, 0, output);
+    uint8_t expected[BLOCK_SIZE];
+    memset(expected, 0xAA, BLOCK_SIZE);
+
+    if (memcmp(output, expected, BLOCK_SIZE) == 0) {
+        printf("Test 3 (snapshot read): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (snapshot read): FAIL\n");
+    }
+
+    /* Test 4: Current read returns new data */
+    snap_read(&array, 0, output);
+    memset(expected, 0xBB, BLOCK_SIZE);
+
+    if (memcmp(output, expected, BLOCK_SIZE) == 0) {
+        printf("Test 4 (current read): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (current read): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void snap_init(SnapshotRAID *array) {
+    memset(array, 0, sizeof(SnapshotRAID));
+    array->snapshot_count = 0;
+    array->next_snap_id = 1;
+}
+
+int snap_create(SnapshotRAID *array) {
+    if (array->snapshot_count >= MAX_SNAPSHOTS) {
+        return -1;
+    }
+
+    int idx = array->snapshot_count++;
+    array->snapshots[idx].id = array->next_snap_id++;
+    array->snapshots[idx].active = true;
+    array->snapshots[idx].cow_count = 0;
+
+    return array->snapshots[idx].id;
+}
+
+int snap_delete(SnapshotRAID *array, int snap_id) {
+    for (int i = 0; i < array->snapshot_count; i++) {
+        if (array->snapshots[i].id == snap_id) {
+            array->snapshots[i].active = false;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static int find_snapshot(SnapshotRAID *array, int snap_id) {
+    for (int i = 0; i < array->snapshot_count; i++) {
+        if (array->snapshots[i].id == snap_id &&
+            array->snapshots[i].active) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static bool has_cow_block(Snapshot *snap, int block) {
+    for (int i = 0; i < snap->cow_count; i++) {
+        if (snap->cow_blocks[i].block_id == block) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void add_cow_block(Snapshot *snap, int block, uint8_t *data) {
+    if (snap->cow_count >= MAX_COW_BLOCKS) return;
+    if (has_cow_block(snap, block)) return;
+
+    int idx = snap->cow_count++;
+    snap->cow_blocks[idx].block_id = block;
+    memcpy(snap->cow_blocks[idx].data, data, BLOCK_SIZE);
+}
+
+int snap_write(SnapshotRAID *array, int block, uint8_t *data) {
+    if (block < 0 || block >= NUM_BLOCKS) {
+        return -1;
+    }
+
+    /* Perform COW for all active snapshots */
+    for (int i = 0; i < array->snapshot_count; i++) {
+        if (array->snapshots[i].active) {
+            if (!has_cow_block(&array->snapshots[i], block)) {
+                add_cow_block(&array->snapshots[i], block,
+                              array->blocks[block]);
+            }
+        }
+    }
+
+    /* Write new data */
+    memcpy(array->blocks[block], data, BLOCK_SIZE);
+    return 0;
+}
+
+int snap_read(SnapshotRAID *array, int block, uint8_t *output) {
+    if (block < 0 || block >= NUM_BLOCKS) {
+        return -1;
+    }
+    memcpy(output, array->blocks[block], BLOCK_SIZE);
+    return 0;
+}
+
+int snap_read_snapshot(SnapshotRAID *array, int snap_id, int block,
+                       uint8_t *output) {
+    int idx = find_snapshot(array, snap_id);
+    if (idx < 0 || block < 0 || block >= NUM_BLOCKS) {
+        return -1;
+    }
+
+    Snapshot *snap = &array->snapshots[idx];
+
+    /* Check if block was modified after snapshot (in COW) */
+    for (int i = 0; i < snap->cow_count; i++) {
+        if (snap->cow_blocks[i].block_id == block) {
+            memcpy(output, snap->cow_blocks[i].data, BLOCK_SIZE);
+            return 0;
+        }
+    }
+
+    /* Block not in COW means it hasn't changed - read from current */
+    memcpy(output, array->blocks[block], BLOCK_SIZE);
+    return 0;
+}
+
+int snap_cow_count(SnapshotRAID *array, int snap_id) {
+    int idx = find_snapshot(array, snap_id);
+    if (idx < 0) {
+        return -1;
+    }
+    return array->snapshots[idx].cow_count;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 4 points
+- Pass threshold: 4/4 (100%)

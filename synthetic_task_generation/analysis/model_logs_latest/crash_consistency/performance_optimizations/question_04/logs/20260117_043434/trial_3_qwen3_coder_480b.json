@@ -1,0 +1,30 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T06:45:49.152715",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260117_043434",
+  "question_path": "crash_consistency/performance_optimizations/question_04",
+  "input_tokens": 1088,
+  "output_tokens": 980,
+  "total_tokens": 2068,
+  "prompt_length": 4414,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define MAX_PENDING 256\n#define BLOCK_SIZE 4096\n\n/* Assume BIO header overhead is 64 bytes per bio */\n#define BIO_OVERHEAD 64\n\n/* Helper function to coalesce two adjacent extents */\nstatic bool can_coalesce(const WriteExtent *a, const WriteExtent *b) {\n    return (a->start_block + a->block_count == b->start_block);\n}\n\nstatic void merge_extents(WriteExtent *a, const WriteExtent *b) {\n    a->block_count += b->block_count;\n    uint8_t *new_data = realloc(a->data, a->block_count * BLOCK_SIZE);\n    if (new_data) {\n        a->data = new_data;\n        memcpy(a->data + a->block_count * BLOCK_SIZE - b->block_count * BLOCK_SIZE, b->data, b->block_count * BLOCK_SIZE);\n        free(b->data);\n    }\n}\n\nvoid wc_add_write(WriteCoalescer *wc, uint64_t block_id, const uint8_t *data, size_t len) {\n    if (!wc || !data || len == 0 || len > BLOCK_SIZE) {\n        return;\n    }\n\n    if (wc->pending_count >= MAX_PENDING) {\n        return;\n    }\n\n    WriteExtent *extent = &wc->pending[wc->pending_count];\n    extent->start_block = block_id;\n    extent->block_count = 1;\n    extent->data = malloc(BLOCK_SIZE);\n    if (!extent->data) {\n        return;\n    }\n    memcpy(extent->data, data, len);\n    if (len < BLOCK_SIZE) {\n        memset(extent->data + len, 0, BLOCK_SIZE - len);\n    }\n    wc->pending_count++;\n    wc->total_writes++;\n}\n\nvoid wc_destroy(WriteCoalescer *wc) {\n    if (!wc) {\n        return;\n    }\n\n    for (int i = 0; i < wc->pending_count; i++) {\n        free(wc->pending[i].data);\n        wc->pending[i].data = NULL;\n    }\n    wc->pending_count = 0;\n    wc->total_writes = 0;\n    wc->coalesced_writes = 0;\n    wc->bytes_saved = 0;\n}\n\nint wc_flush(WriteCoalescer *wc, WriteExtent *out_extents, int max_extents) {\n    if (!wc || !out_extents || max_extents <= 0) {\n        return -EINVAL;\n    }\n\n    int out_count = 0;\n    int i = 0;\n\n    while (i < wc->pending_count && out_count < max_extents) {\n        WriteExtent current = wc->pending[i];\n        int merged = 0;\n        i++;\n\n        while (i < wc->pending_count && can_coalesce(&current, &wc->pending[i])) {\n            merge_extents(&current, &wc->pending[i]);\n            merged++;\n            i++;\n        }\n\n        if (merged > 0) {\n            wc->coalesced_writes += merged;\n            wc->bytes_saved += merged * BIO_OVERHEAD;\n        }\n\n        out_extents[out_count++] = current;\n    }\n\n    wc->pending_count = 0;\n    return out_count;\n}\n\nvoid wc_get_stats(WriteCoalescer *wc, int *total, int *coalesced, uint64_t *bytes_saved) {\n    if (!wc) {\n        return;\n    }\n\n    if (total) *total = wc->total_writes;\n    if (coalesced) *coalesced = wc->coalesced_writes;\n    if (bytes_saved) *bytes_saved = wc->bytes_saved;\n}\n\nvoid wc_init(WriteCoalescer *wc) {\n    if (!wc) {\n        return;\n    }\n\n    memset(wc, 0, sizeof(WriteCoalescer));\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "correctness_score": 1.0,
+    "performance_score": 0.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "student_time": 0.160313,
+    "reference_time": 0.017747,
+    "time_ratio": 9.03324505550234,
+    "output": "Test 1: Initialize write coalescer... PASS\nTest 2: Add single write... PASS\nTest 3: Coalesce adjacent writes... PASS\nTest 4: Non-adjacent writes remain separate... PASS\nTest 5: Statistics tracking... PASS\n\nScore: 5/5\nPERF_TIME: 0.160313\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

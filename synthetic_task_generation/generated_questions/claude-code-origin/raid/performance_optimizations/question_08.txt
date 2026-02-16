@@ -1,0 +1,249 @@
+# Performance Optimization Question 8: RAID Degraded Mode Read Optimization
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** RAID, Degraded Mode, Read Performance, Reconstruction
+**Language:** C
+
+**Performance Metric:** Disk reads per reconstructed block
+**Measurement Method:** Count reads needed to serve one block from failed disk
+**Baseline:** N-1 reads (read all surviving disks every time)
+**Target:** <N-1 reads with caching of reconstructed data
+
+**Potential Optimization Methods:**
+- Cache recently reconstructed blocks
+- Prefetch adjacent blocks during reconstruction
+- Prioritize cached data over reconstruction
+- Batch reconstruction for sequential reads
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define NUM_DISKS 5
+#define BLOCK_SIZE 64
+#define CACHE_SIZE 16
+
+struct cache_entry {
+    int stripe;
+    uint8_t data[BLOCK_SIZE];
+    bool valid;
+    int age;
+};
+
+struct degraded_cache {
+    struct cache_entry cache[CACHE_SIZE];
+    int failed_disk;
+    int disk_reads;
+    int cache_hits;
+    int total_reads;
+};
+
+void dcache_init(struct degraded_cache *dc, int failed_disk);
+int dcache_read(struct degraded_cache *dc, uint8_t disks[][100][BLOCK_SIZE],
+                int stripe, uint8_t *output);
+double get_reads_per_block(struct degraded_cache *dc);
+double get_cache_hit_rate(struct degraded_cache *dc);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define NUM_DISKS 5
+#define BLOCK_SIZE 64
+#define CACHE_SIZE 16
+
+struct cache_entry {
+    int stripe;
+    uint8_t data[BLOCK_SIZE];
+    bool valid;
+    int age;
+};
+
+struct degraded_cache {
+    struct cache_entry cache[CACHE_SIZE];
+    int failed_disk;
+    int disk_reads;
+    int cache_hits;
+    int total_reads;
+};
+
+__STUDENT_CODE__
+
+void setup_array(uint8_t disks[][100][BLOCK_SIZE]) {
+    for (int s = 0; s < 100; s++) {
+        for (int d = 0; d < NUM_DISKS - 1; d++) {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                disks[d][s][i] = (d * 10 + s + i) & 0xFF;
+            }
+        }
+        /* Compute parity */
+        memset(disks[NUM_DISKS-1][s], 0, BLOCK_SIZE);
+        for (int d = 0; d < NUM_DISKS - 1; d++) {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                disks[NUM_DISKS-1][s][i] ^= disks[d][s][i];
+            }
+        }
+    }
+}
+
+int main() {
+    struct degraded_cache dc;
+    uint8_t disks[NUM_DISKS][100][BLOCK_SIZE];
+    uint8_t output[BLOCK_SIZE];
+    int passed = 0;
+
+    setup_array(disks);
+
+    /* Test 1: Reads per block < N-1 with repeated access */
+    dcache_init(&dc, 2);
+
+    /* Access same stripes multiple times */
+    for (int round = 0; round < 5; round++) {
+        for (int s = 0; s < 10; s++) {
+            dcache_read(&dc, disks, s, output);
+        }
+    }
+
+    double reads_per = get_reads_per_block(&dc);
+    if (reads_per < NUM_DISKS - 1) {
+        printf("Test 1 (reads/block %.2f): PASS\n", reads_per);
+        passed++;
+    } else {
+        printf("Test 1 (reads/block %.2f): FAIL\n", reads_per);
+    }
+
+    /* Test 2: Cache hit rate > 0 with repeated access */
+    double hit_rate = get_cache_hit_rate(&dc);
+    if (hit_rate > 50.0) {
+        printf("Test 2 (cache hit rate %.1f%%): PASS\n", hit_rate);
+        passed++;
+    } else {
+        printf("Test 2 (cache hit rate %.1f%%): FAIL\n", hit_rate);
+    }
+
+    /* Test 3: Data correctness */
+    uint8_t expected[BLOCK_SIZE];
+    memset(expected, 0, BLOCK_SIZE);
+    for (int d = 0; d < NUM_DISKS; d++) {
+        if (d != 2) {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                expected[i] ^= disks[d][5][i];
+            }
+        }
+    }
+
+    dcache_init(&dc, 2);
+    dcache_read(&dc, disks, 5, output);
+
+    if (memcmp(output, expected, BLOCK_SIZE) == 0) {
+        printf("Test 3 (data correct): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (data correct): FAIL\n");
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed >= 2 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void dcache_init(struct degraded_cache *dc, int failed_disk) {
+    memset(dc, 0, sizeof(struct degraded_cache));
+    dc->failed_disk = failed_disk;
+    dc->disk_reads = 0;
+    dc->cache_hits = 0;
+    dc->total_reads = 0;
+}
+
+static int find_in_cache(struct degraded_cache *dc, int stripe) {
+    for (int i = 0; i < CACHE_SIZE; i++) {
+        if (dc->cache[i].valid && dc->cache[i].stripe == stripe) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int find_cache_slot(struct degraded_cache *dc) {
+    /* Find empty or oldest slot */
+    int oldest = 0;
+    int max_age = -1;
+
+    for (int i = 0; i < CACHE_SIZE; i++) {
+        if (!dc->cache[i].valid) {
+            return i;
+        }
+        if (dc->cache[i].age > max_age) {
+            max_age = dc->cache[i].age;
+            oldest = i;
+        }
+    }
+
+    return oldest;
+}
+
+int dcache_read(struct degraded_cache *dc, uint8_t disks[][100][BLOCK_SIZE],
+                int stripe, uint8_t *output) {
+    dc->total_reads++;
+
+    /* Age all cache entries */
+    for (int i = 0; i < CACHE_SIZE; i++) {
+        if (dc->cache[i].valid) {
+            dc->cache[i].age++;
+        }
+    }
+
+    /* Check cache first */
+    int cached = find_in_cache(dc, stripe);
+    if (cached >= 0) {
+        memcpy(output, dc->cache[cached].data, BLOCK_SIZE);
+        dc->cache[cached].age = 0;
+        dc->cache_hits++;
+        return 0;
+    }
+
+    /* Cache miss - reconstruct from other disks */
+    uint8_t reconstructed[BLOCK_SIZE] = {0};
+
+    for (int d = 0; d < NUM_DISKS; d++) {
+        if (d != dc->failed_disk) {
+            dc->disk_reads++;
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                reconstructed[i] ^= disks[d][stripe][i];
+            }
+        }
+    }
+
+    /* Store in cache */
+    int slot = find_cache_slot(dc);
+    dc->cache[slot].stripe = stripe;
+    memcpy(dc->cache[slot].data, reconstructed, BLOCK_SIZE);
+    dc->cache[slot].valid = true;
+    dc->cache[slot].age = 0;
+
+    memcpy(output, reconstructed, BLOCK_SIZE);
+    return 0;
+}
+
+double get_reads_per_block(struct degraded_cache *dc) {
+    if (dc->total_reads == 0) return 0.0;
+    return (double)dc->disk_reads / dc->total_reads;
+}
+
+double get_cache_hit_rate(struct degraded_cache *dc) {
+    if (dc->total_reads == 0) return 0.0;
+    return (double)dc->cache_hits / dc->total_reads * 100.0;
+}
+```
+
+**Scoring:**
+- Each test: 33%
+- Pass threshold: 2/3 tests (67%)

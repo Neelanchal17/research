@@ -1,0 +1,19 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-12T13:49:11.014472",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "raid/performance_optimizations/question_07",
+  "input_tokens": 1620,
+  "output_tokens": 832,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stddef.h>\n#include <string.h>\n\n/* Initialize the coalescer structure */\nvoid coalesce_init(struct coalescer *c)\n{\n    if (!c)\n        return;\n    c->pending_count = 0;\n    c->disk_ops = 0;\n    c->total_bytes = 0;\n    memset(c->pending, 0, sizeof(c->pending));\n}\n\n/* Helper to submit a combined request to the \"device\". */\nstatic void submit_combined(struct coalescer *c, const struct io_request *req)\n{\n    /* In this simulated environment we only track statistics. */\n    c->disk_ops++;\n    c->total_bytes += req->length;\n}\n\n/* Flush any pending requests \u2013 each pending entry becomes its own operation */\nvoid coalesce_flush(struct coalescer *c)\n{\n    int i;\n    if (!c)\n        return;\n    for (i = 0; i < c->pending_count; ++i) {\n        submit_combined(c, &c->pending[i]);\n    }\n    c->pending_count = 0;\n}\n\n/* Attempt to merge the new request with an existing pending one. */\nstatic bool try_merge(struct coalescer *c, const struct io_request *new_req)\n{\n    int i;\n    for (i = 0; i < c->pending_count; ++i) {\n        struct io_request *p = &c->pending[i];\n        /* Merge only if same stripe, same disk, same direction, and adjacent */\n        if (p->stripe == new_req->stripe &&\n            p->disk == new_req->disk &&\n            p->is_write == new_req->is_write) {\n            /* Adjacent forward */\n            if (p->offset + p->length == new_req->offset) {\n                p->length += new_req->length;\n                return true;\n            }\n            /* Adjacent backward\n               (new request comes before the pending one) */\n            if (new_req->offset + new_req->length == p->offset) {\n                p->offset = new_req->offset;\n                p->length += new_req->length;\n                return true;\n            }\n        }\n    }\n    return false;\n}\n\n/* Submit a new request, merging when possible, flushing if the buffer is full */\nvoid coalesce_submit(struct coalescer *c, int n, int n2, int i, int n4, bool flag)\n{\n    struct io_request req;\n    if (!c)\n        return;\n\n    req.stripe = n;\n    req.disk = n2;\n    req.offset = i;\n    req.length = n4;\n    req.is_write = flag;\n\n    if (!try_merge(c, &req)) {\n        /* No merge possible \u2013 add to pending list */\n        if (c->pending_count >= MAX_PENDING) {\n            /* Buffer full \u2013 flush before adding */\n            coalesce_flush(c);\n        }\n        /* After a possible flush there will be space */\n        c->pending[c->pending_count++] = req;\n    }\n}\n\n/* Compute average I/O size based on statistics collected so far */\nint get_avg_io_size(struct coalescer *c)\n{\n    if (!c || c->disk_ops == 0)\n        return 0;\n    return c->total_bytes / c->disk_ops;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0
+  },
+  "error": null,
+  "prompt_length": 2883,
+  "total_tokens": 2452
+}

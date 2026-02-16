@@ -1,0 +1,146 @@
+# Task: Linux md RAID Hot Spare Activation Issue
+
+## Background
+When activating a hot spare to replace a failed disk, the spare must be fully initialized with reconstructed data before it can be used for reads. The proper approach uses an intermediate state during reconstruction, only transitioning to active after all blocks have been successfully rebuilt. This state machine prevents the array from serving reads from incompletely initialized spare disks.
+
+In the Linux kernel, hot spare activation is managed in `drivers/md/md.c`. The `md_check_recovery()` function coordinates spare activation. The `recovery_offset` field in `struct md_rdev` tracks reconstruction progress, and the disk is only marked `In_sync` after recovery completes.
+
+**Language:** C (Linux Kernel Module Style)
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** RAID, Hot Spare, Race Condition, State Machine, Linux md
+
+**Linux Source Files to Reference:**
+- `drivers/md/md.c` - md_check_recovery() and spare activation
+- `drivers/md/md.h` - md_rdev state flags
+- `drivers/md/raid5.c` - RAID-5 spare handling
+
+## Context
+During hot spare activation, reads from the spare return uninitialized or corrupted data. The issue occurs during the rebuild process before all blocks are reconstructed.
+
+
+## Buggy Code
+
+```c
+ 1  #ifndef __KERNEL__
+ 2  #include <stdio.h>
+ 3  #include <stdlib.h>
+ 4  #include <string.h>
+ 5  #include <stdint.h>
+ 6  #include <stdbool.h>
+ 7
+ 8  typedef uint8_t  u8;
+ 9  typedef uint32_t u32;
+10  typedef uint64_t u64;
+11  typedef int32_t  s32;
+12
+13  #endif
+14
+15  #define BLOCK_SIZE 4096
+16  #define NUM_BLOCKS 1000
+17
+18  typedef enum {
+19      SPARE_STANDBY,
+20      SPARE_ACTIVATING,
+21      SPARE_ACTIVE,
+22      SPARE_FAILED
+23  } SpareState;
+24
+25  struct hot_spare {
+26      u8 data[NUM_BLOCKS][BLOCK_SIZE];
+27      SpareState state;
+28      s32 blocks_initialized;
+29  };
+30
+31  struct raid_array {
+32      struct hot_spare spare;
+33      s32 failed_disk;
+34  };
+35
+36  s32 init_spare_block(HotSpare *spare, s32 block, u8 *data) {
+37      memcpy(spare->data[block], data, BLOCK_SIZE);
+38      spare->blocks_initialized++;
+39      return 0;
+40  }
+41
+42  s32 activate_spare(RaidArray *array) {
+43      if (array->spare.state != SPARE_STANDBY) {
+44          return -1;
+45      }
+46      array->spare.state = SPARE_ACTIVE;
+47
+48      for (s32 b = 0; b < NUM_BLOCKS; b++) {
+49          u8 reconstructed[BLOCK_SIZE];
+50          memset(reconstructed, 0, BLOCK_SIZE);
+51          init_spare_block(&array->spare, b, reconstructed);
+52      }
+53
+54      return 0;
+55  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Block initialization order wrong at line 48
+B) State set to ACTIVE before initialization at line 46 - spare marked active before blocks are reconstructed, allowing reads of uninitialized data
+C) Reconstruction loop boundary error at line 48
+D) Memory allocation failure at line 49
+
+## Part 2 - FIX_IMPLEMENTATION
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define BLOCK_SIZE 8
+#define NUM_BLOCKS 10
+
+struct hot_spare {
+    uint8_t data[NUM_BLOCKS][BLOCK_SIZE];
+    SpareState state;
+    int blocks_initialized;
+};
+
+struct raid_array {
+    struct hot_spare spare;
+    int failed_disk;
+};
+
+/* Function prototypes */
+
+/**
+ * init_spare_block - Initialize a single block on the hot spare with reconstructed data.
+ * @param spare Pointer to the hot_spare structure
+ * @param block Block number to initialize
+ * @param data Pointer to the reconstructed data to copy (BLOCK_SIZE bytes)
+ * @return 0 on success
+ */
+int init_spare_block(struct hot_spare *spare, int block, uint8_t *data);
+
+/**
+ * activate_spare - Activate a hot spare disk and initialize it with reconstructed data.
+ * @param array Pointer to the raid_array structure
+ * @return 0 on success, -1 if spare is not in STANDBY state
+ */
+int activate_spare(struct raid_array *array);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.

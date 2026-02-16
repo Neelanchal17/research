@@ -1,0 +1,167 @@
+# Debugging Question 5: RAID Capacity Integer Overflow
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** RAID, Integer Overflow, Capacity Calculation
+**Language:** C
+
+**Context:**
+The following RAID capacity calculation function has an integer overflow bug
+that causes incorrect capacity reporting for large disk arrays.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3
+  4  #define KB (1024)
+  5  #define MB (1024 * KB)
+  6  #define GB (1024 * MB)
+  7  #define TB (1024 * GB)
+  8
+  9  typedef enum { RAID_0, RAID_1, RAID_5, RAID_6 } RaidLevel;
+ 10
+ 11  struct raid_config {
+ 12      RaidLevel level;
+ 13      int num_disks;
+ 14      int disk_size_gb;  /* Size of each disk in GB */
+ 15  };
+ 16
+ 17  /* Calculate usable capacity in bytes */
+ 18  uint64_t calculate_capacity(struct raid_config *cfg) {
+ 19      /* Bug: Using int arithmetic causes overflow for large disks */
+ 20      int total_disk_bytes = cfg->num_disks * cfg->disk_size_gb * GB;
+ 21
+ 22      switch (cfg->level) {
+ 23          case RAID_0:
+ 24              return total_disk_bytes;
+ 25          case RAID_1:
+ 26              return total_disk_bytes / 2;
+ 27          case RAID_5:
+ 28              return (cfg->num_disks - 1) * cfg->disk_size_gb * GB;
+ 29          case RAID_6:
+ 30              return (cfg->num_disks - 2) * cfg->disk_size_gb * GB;
+ 31      }
+ 32      return 0;
+ 33  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 6, 7, 20 (GB/TB macros overflow int, and calculation uses int)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+  5  #define MB (1024ULL * KB)
+  6  #define GB (1024ULL * MB)
+  7  #define TB (1024ULL * GB)
+...
+ 17  uint64_t calculate_capacity(struct raid_config *cfg) {
+ 18      /* Fixed: Use uint64_t throughout */
+ 19      uint64_t disk_bytes = (uint64_t)cfg->disk_size_gb * GB;
+ 20      uint64_t total_disk_bytes = (uint64_t)cfg->num_disks * disk_bytes;
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+#define KB (1024ULL)
+#define MB (1024ULL * KB)
+#define GB (1024ULL * MB)
+#define TB (1024ULL * GB)
+
+typedef enum { RAID_0, RAID_1, RAID_5, RAID_6 } RaidLevel;
+
+struct raid_config {
+    RaidLevel level;
+    int num_disks;
+    int disk_size_gb;
+};
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+int main() {
+    struct raid_config cfg;
+    int passed = 0;
+    uint64_t capacity;
+
+    /* Test 1: Small array (4 x 100GB RAID-0 = 400GB) */
+    cfg = (struct raid_config){RAID_0, 4, 100};
+    capacity = calculate_capacity(&cfg);
+    if (capacity == 400ULL * GB) {
+        printf("Test 1 (small RAID-0): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (small RAID-0): FAIL (got %llu)\n",
+               (unsigned long long)capacity);
+    }
+
+    /* Test 2: Large array (8 x 1TB RAID-0 = 8TB) */
+    cfg = (struct raid_config){RAID_0, 8, 1000};
+    capacity = calculate_capacity(&cfg);
+    if (capacity == 8000ULL * GB) {
+        printf("Test 2 (large RAID-0): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (large RAID-0): FAIL (got %llu)\n",
+               (unsigned long long)capacity);
+    }
+
+    /* Test 3: RAID-5 (5 x 2TB = 8TB usable) */
+    cfg = (struct raid_config){RAID_5, 5, 2000};
+    capacity = calculate_capacity(&cfg);
+    if (capacity == 8000ULL * GB) {
+        printf("Test 3 (large RAID-5): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (large RAID-5): FAIL (got %llu)\n",
+               (unsigned long long)capacity);
+    }
+
+    /* Test 4: RAID-1 (2 x 4TB = 4TB usable) */
+    cfg = (struct raid_config){RAID_1, 2, 4000};
+    capacity = calculate_capacity(&cfg);
+    if (capacity == 4000ULL * GB) {
+        printf("Test 4 (large RAID-1): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (large RAID-1): FAIL (got %llu)\n",
+               (unsigned long long)capacity);
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+
+    if "20" in line_answer or "6" in line_answer or "7" in line_answer:
+        score += 0.3
+
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+
+    return {
+        "score": score,
+        "line_correct": any(x in line_answer for x in ["6", "7", "20"]),
+        "compiled": result.success,
+        "tests_passed": result.passed,
+        "tests_total": result.total
+    }
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

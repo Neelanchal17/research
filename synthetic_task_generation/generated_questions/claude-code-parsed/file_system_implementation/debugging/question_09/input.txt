@@ -1,0 +1,93 @@
+# Indirect Block Index Calculation Issue
+
+## Background
+When translating a logical block number to a physical block address, ext4 must correctly handle the transition from direct to indirect blocks. Direct pointers in `i_block[0-11]` handle the first 12 blocks; `i_block[12]` points to an indirect block for subsequent blocks. The index into the indirect block must be adjusted appropriately.
+
+**Linux Source Files Reference:**
+- `fs/ext4/indirect.c` - `ext4_ind_get_blocks()`, indirect block handling
+- `fs/ext4/ext4.h` - `EXT4_NDIR_BLOCKS`, `EXT4_IND_BLOCK`
+- `fs/ext4/inode.c` - `ext4_get_block()`, block mapping entry point
+
+## Context
+Accessing blocks 12 and beyond returns incorrect data. The wrong physical block is returned for logical blocks in the indirect range.
+
+
+## Buggy Code
+
+```c
+ 1  #include <linux/types.h>
+ 2  #include <linux/string.h>
+ 3  #define EXT4_NDIR_BLOCKS 12
+ 4  #define EXT4_ADDR_PER_BLOCK 128
+ 5  #define BLOCK_SIZE 512
+ 6  struct inode {
+ 7      __le32 i_block[13];
+ 8  };
+ 9  static __le32 indirect_blocks[1000][EXT4_ADDR_PER_BLOCK];
+10  s32 get_physical_block(struct inode *ei, u32 logical_block) {
+11      if (logical_block < 0) return -1;
+12      if (logical_block < EXT4_NDIR_BLOCKS) {
+13          return le32_to_cpu(ei->i_block[logical_block]);
+14      }
+15      u32 indirect_index = logical_block;
+16      if (indirect_index < EXT4_ADDR_PER_BLOCK) {
+17          u32 indirect_blk = le32_to_cpu(ei->i_block[12]);
+18          return le32_to_cpu(indirect_blocks[indirect_blk][indirect_index]);
+19      }
+20      return -EFBIG;
+21  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Direct block constant wrong at line 3
+B) Index not adjusted at lines 15-19 - logical_block not reduced by direct block count before indexing indirect block
+C) Block pointer size mismatch at line 9
+D) Indirect block lookup wrong at line 17
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define DIRECT_BLOCKS 12
+#define PTRS_PER_BLOCK 16
+#define BLOCK_SIZE 64
+
+struct inode {
+    uint32_t direct[DIRECT_BLOCKS];
+    uint32_t indirect;
+};
+
+/* Function prototypes */
+
+/**
+ * Get the physical block number for a given logical block index.
+ * @param inode Pointer to the inode structure containing block mappings
+ * @param logical_block Logical block index (0-based); uses direct or indirect blocks
+ * @return Physical block number, or -1 if out of range
+ */
+int get_physical_block(struct inode *inode, uint32_t logical_block);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

@@ -1,0 +1,126 @@
+# New Feature Development Question 3: Multi-Level Locality Hints (ext4)
+
+## Background
+The ext4 filesystem supports various hints for block allocation through the allocation context structure. Applications can provide hints via fallocate() flags, and the filesystem uses parent directory information for locality. Extending this to support multi-level hints (file, directory, filesystem) enables more sophisticated placement policies.
+
+## Linux Source Files to Reference
+- `fs/ext4/mballoc.c` - ext4_mb_new_blocks(), allocation hints
+- `fs/ext4/ext4.h` - ext4_allocation_context, allocation flags
+- `fs/ext4/extents.c` - ext4_ext_map_blocks(), hint propagation
+- `fs/ext4/ialloc.c` - Inode allocation with parent hints
+
+## Problem Statement
+
+Design a multi-level locality hint system for ext4 that allows applications, directories, and the filesystem itself to provide placement hints at different granularities.
+
+## Requirements
+
+1. Support hints at file, directory, and filesystem levels
+2. Hints must be composable with clear precedence rules
+3. Support temporal locality and spatial locality hints
+4. Minimal storage overhead for hint metadata
+5. Graceful degradation when hints cannot be satisfied
+
+## Expected Design
+
+Provide a design and implementation in C using kernel types:
+
+```c
+#include <linux/types.h>
+
+#define EXT4_HINT_COLOCATE   0x01  /* Place near target inode */
+#define EXT4_HINT_SEQUENTIAL 0x02  /* Optimize for sequential access */
+#define EXT4_HINT_RANDOM     0x04  /* Optimize for random access */
+#define EXT4_HINT_ISOLATE    0x08  /* Separate from other files */
+
+struct ext4_locality_hint {
+    u8 hint_type;
+    u32 target_inode;       /* For COLOCATE hint */
+    u32 preferred_group;    /* Explicit group preference */
+};
+
+struct ext4_multi_level_hints {
+    struct ext4_locality_hint file_hints[256];    /* Per-inode hints */
+    struct ext4_locality_hint dir_hints[64];      /* Per-directory hints */
+    struct ext4_locality_hint fs_hint;            /* Filesystem default */
+    u32 file_hint_count;
+    u32 dir_hint_count;
+};
+
+/*
+ * Key functions to implement:
+ * - ext4_set_file_hint(): Set per-file locality hint
+ * - ext4_set_dir_hint(): Set per-directory hint
+ * - ext4_get_effective_hint(): Get effective hint with precedence
+ * - ext4_resolve_allocation_target(): Use hints to find allocation target
+ */
+
+/**
+ * Set a locality hint for a specific file inode.
+ * @param mlh Pointer to the multi-level hints structure. Must not be NULL.
+ * @param inode Inode number of the file.
+ * @param hint Pointer to the locality hint to set.
+ */
+void ext4_set_file_hint(struct ext4_multi_level_hints *mlh, u32 inode,
+                        struct ext4_locality_hint *hint);
+
+/**
+ * Set a locality hint for a directory.
+ * @param mlh Pointer to the multi-level hints structure. Must not be NULL.
+ * @param dir_inode Inode number of the directory.
+ * @param hint Pointer to the locality hint to set.
+ */
+void ext4_set_dir_hint(struct ext4_multi_level_hints *mlh, u32 dir_inode,
+                       struct ext4_locality_hint *hint);
+
+/**
+ * Get the effective hint for an inode using precedence rules (file > directory > filesystem).
+ * @param mlh Pointer to the multi-level hints structure. Must not be NULL.
+ * @param inode Inode number to get hint for.
+ * @param parent_dir Inode number of the parent directory.
+ * @return Pointer to effective hint. Never returns NULL (falls back to fs_hint).
+ */
+struct ext4_locality_hint *ext4_get_effective_hint(
+    struct ext4_multi_level_hints *mlh, u32 inode, u32 parent_dir);
+
+/**
+ * Resolve the target block group for allocation based on hints.
+ * @param mlh Pointer to the multi-level hints structure. Must not be NULL.
+ * @param inode Inode number for the allocation.
+ * @param parent_dir Inode number of the parent directory.
+ * @param blocks_needed Number of blocks needed for the allocation.
+ * @return Target block group number for allocation based on hint type.
+ */
+u32 ext4_resolve_allocation_target(struct ext4_multi_level_hints *mlh,
+                                   u32 inode, u32 parent_dir, u32 blocks_needed);
+```
+
+## Submission Format
+
+Provide your design and implementation in C using kernel types and conventions. Your response should demonstrate understanding of:
+- The Linux ext4 allocation hint infrastructure
+- Multi-level policy composition
+- Integration with existing allocation paths
+
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, layout is valid
+2. **Locality (30%)**: Data grouping, cylinder utilization
+3. **Performance (30%)**: Sequential and random access times
+
+Different allocation strategies may achieve different locality scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

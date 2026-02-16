@@ -1,0 +1,43 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-15T22:20:44.901467",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_215529",
+  "question_path": "data_integrity/performance_optimizations/question_03",
+  "input_tokens": 944,
+  "output_tokens": 4811,
+  "total_tokens": 5755,
+  "prompt_length": 3644,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdbool.h>\n#include <string.h>\n#include <stdlib.h>\n\n/* Simplified versions of kernel types for test environment */\ntypedef uint64_t sector_t;\ntypedef uint32_t u32;\ntypedef unsigned long jiffies_t;\n\ntypedef struct hlist_node {\n    struct hlist_node *next, **pprev;\n} hlist_node_t;\n\ntypedef struct rcu_head {\n    void (*func)(struct rcu_head *);\n    struct rcu_head *next;\n} rcu_head_t;\n\n/* Cache entry structure - pre-defined as per instructions */\nstruct checksum_cache_entry {\n    hlist_node_t node;\n    rcu_head_t rcu;\n    sector_t sector;\n    u32 checksum;\n    jiffies_t verified_jiffies;\n};\n\n/* Hash bucket structure */\nstruct hlist_head {\n    hlist_node_t *first;\n};\n\n/* Cache structure - pre-defined as per instructions */\nstruct checksum_cache {\n    struct hlist_head *table;\n    unsigned int table_bits;\n    int lock;\n    int entries;\n    int max_entries;\n    jiffies_t ttl_jiffies;\n};\n\n/* Helper functions */\nstatic unsigned int hash_64(sector_t val, unsigned int bits)\n{\n    /* Simple multiplicative hash */\n    return (val * 0x9e3779b9) >> (64 - bits);\n}\n\nstatic bool time_before(jiffies_t a, jiffies_t b)\n{\n    return a < b;\n}\n\n/* Lookup function */\nstatic struct checksum_cache_entry *cache_lookup(\n    struct checksum_cache *cache, sector_t sector, jiffies_t current_jiffies)\n{\n    unsigned int hash;\n    struct checksum_cache_entry *entry;\n    struct hlist_head *head;\n    hlist_node_t *node;\n    \n    if (!cache || !cache->table) {\n        return NULL;\n    }\n    \n    hash = hash_64(sector, cache->table_bits);\n    head = &cache->table[hash];\n    \n    /* RCU-style read: no locks, just traverse */\n    for (node = head->first; node != NULL; node = node->next) {\n        entry = (struct checksum_cache_entry *)((char *)node - offsetof(struct checksum_cache_entry, node));\n        if (entry->sector == sector) {\n            if (time_before(current_jiffies, entry->verified_jiffies + cache->ttl_jiffies)) {\n                return entry;  /* Cache hit, valid entry */\n            }\n            break;  /* Found but expired */\n        }\n    }\n    \n    return NULL;  /* Cache miss */\n}\n\n/* Invalidate function */\nstatic void cache_invalidate(struct checksum_cache *cache, sector_t sector)\n{\n    unsigned int hash;\n    struct checksum_cache_entry *entry;\n    struct hlist_head *head;\n    hlist_node_t *node, *prev = NULL;\n    \n    if (!cache || !cache->table) {\n        return;\n    }\n    \n    hash = hash_64(sector, cache->table_bits);\n    head = &cache->table[hash];\n    \n    /* Lock for write operation */\n    cache->lock = 1;\n    \n    /* Find and remove the entry */\n    for (node = head->first; node != NULL; prev = node, node = node->next) {\n        entry = (struct checksum_cache_entry *)((char *)node - offsetof(struct checksum_cache_entry, node));\n        if (entry->sector == sector) {\n            /* Remove from hash chain */\n            if (prev) {\n                prev->next = node->next;\n            } else {\n                head->first = node->next;\n            }\n            \n            /* Update back-pointer if needed */\n            if (node->next) {\n                node->next->pprev = node->pprev;\n            }\n            \n            /* Decrement entry count */\n            cache->entries--;\n            \n            /* Free the entry - in kernel we'd use call_rcu */\n            free(entry);\n            break;\n        }\n    }\n    \n    cache->lock = 0;\n}\n\n/* Add new entry to cache */\nstatic void cache_add(struct checksum_cache *cache, sector_t sector, \n                      u32 checksum, jiffies_t current_jiffies)\n{\n    unsigned int hash;\n    struct checksum_cache_entry *entry;\n    struct hlist_head *head;\n    \n    if (!cache || !cache->table || cache->entries >= cache->max_entries) {\n        return;\n    }\n    \n    /* Allocate new entry */\n    entry = malloc(sizeof(struct checksum_cache_entry));\n    if (!entry) {\n        return;\n    }\n    \n    entry->sector = sector;\n    entry->checksum = checksum;\n    entry->verified_jiffies = current_jiffies;\n    \n    hash = hash_64(sector, cache->table_bits);\n    head = &cache->table[hash];\n    \n    /* Lock for write */\n    cache->lock = 1;\n    \n    /* Add to front of hash chain */\n    entry->node.next = head->first;\n    entry->node.pprev = &head->first;\n    if (head->first) {\n        head->first->pprev = &entry->node.next;\n    }\n    head->first = &entry->node;\n    \n    cache->entries++;\n    cache->lock = 0;\n}\n\n/* Initialize cache */\nstatic void cache_init(struct checksum_cache *cache, unsigned int bits, \n                       int max_entries, jiffies_t ttl)\n{\n    size_t table_size;\n    \n    cache->table_bits = bits;\n    cache->max_entries = max_entries;\n    cache->ttl_jiffies = ttl;\n    cache->entries = 0;\n    cache->lock = 0;\n    \n    table_size = (1 << bits) * sizeof(struct hlist_head);\n    cache->table = malloc(table_size);\n    if (cache->table) {\n        memset(cache->table, 0, table_size);\n    }\n}\n\n/* Cleanup cache */\nstatic void cache_destroy(struct checksum_cache *cache)\n{\n    unsigned int i;\n    struct hlist_head *head;\n    hlist_node_t *node, *tmp;\n    struct checksum_cache_entry *entry;\n    \n    if (!cache || !cache->table) {\n        return;\n    }\n    \n    cache->lock = 1;\n    \n    for (i = 0; i < (1U << cache->table_bits); i++) {\n        head = &cache->table[i];\n        for (node = head->first; node != NULL; ) {\n            tmp = node->next;\n            entry = (struct checksum_cache_entry *)((char *)node - offsetof(struct checksum_cache_entry, node));\n            free(entry);\n            node = tmp;\n        }\n    }\n    \n    free(cache->table);\n    cache->table = NULL;\n    cache->entries = 0;\n    cache->lock = 0;\n}\n\n/* Main integrity check with caching */\nstatic bool integrity_check_with_cache(struct checksum_cache *cache, \n                                       sector_t sector, \n                                       u32 computed_checksum,\n                                       jiffies_t current_jiffies)\n{\n    struct checksum_cache_entry *entry;\n    \n    /* Look in cache first */\n    entry = cache_lookup(cache, sector, current_jiffies);\n    if (entry) {\n        /* Cache hit - verify checksum matches */\n        if (entry->checksum == computed_checksum) {\n            /* Update access time for LRU (simplified) */\n            entry->verified_jiffies = current_jiffies;\n            return true;\n        }\n        /* Checksum mismatch - invalidate stale entry */\n        cache_invalidate(cache, sector);\n        return false;\n    }\n    \n    /* Cache miss - compute and verify */\n    /* In real dm-integrity, we would compute checksum here */\n    /* For this example, we assume computed_checksum is already computed */\n    \n    /* Add to cache if verification succeeds */\n    cache_add(cache, sector, computed_checksum, current_jiffies);\n    return true;\n}"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "cache_design_covered": true,
+    "invalidation_covered": true,
+    "performance_covered": false,
+    "cache_keywords_found": [
+      "cache",
+      "lru",
+      "ttl",
+      "expir",
+      "max_entries",
+      "hit",
+      "miss",
+      "lookup",
+      "hash"
+    ],
+    "invalidation_keywords_found": [
+      "invalidat",
+      "write",
+      "update",
+      "stale",
+      "remove"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,42 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T22:04:30.947267",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "data_integrity/basic_implementation/question_05",
+  "input_tokens": 1451,
+  "output_tokens": 2334,
+  "total_tokens": 3785,
+  "prompt_length": 5902,
+  "llm_response": {
+    "code": "/*\n * Integrity Dashboard implementation (userspace\u2011compatible stub).\n *\n * The kernel types (struct kobject, struct kobj_attribute, atomic64_t, etc.)\n * are assumed to be provided by the test harness.  This file implements the\n * missing function bodies required by the integrity dashboard design.\n *\n * Note: Standard C library functions are used; no kernel headers are\n * included, complying with the problem constraints.\n */\n\n#include <stdio.h>\n#include <string.h>\n#include <stdlib.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <errno.h>\n\n/* Helper macros \u2013 replace kernel equivalents if not provided */\n#ifndef max\n# define max(a,b) (( (a) > (b) ) ? (a) : (b))\n#endif\n\n#ifndef min\n# define min(a,b) (( (a) < (b) ) ? (a) : (b))\n#endif\n\n/* Assume HZ (ticks per second) is defined by the harness; if not, use 100. */\n#ifndef HZ\n# define HZ 100U\n#endif\n\n/* time_before emulation \u2013 kernel macro uses signed arithmetic on unsigned\n * jiffies.  For userspace stub we simply compare the values as unsigned.\n */\nstatic inline bool time_before(unsigned long a, unsigned long b)\n{\n    return (long)(a - b) < 0;\n}\n\n/* Forward declarations \u2013 the structs are defined elsewhere in the harness */\nstruct integrity_stats;\nstruct integrity_dashboard;\nstruct kobject;\nstruct kobj_attribute;\nstruct attribute;\nstruct attribute_group;\nstruct ktype_default;   /* dummy placeholder for kobject type */\n\n/* Placeholder for kernel's kobject API \u2013 the harness will provide real\n * implementations.  The prototypes here keep the compiler happy when the\n * harness links its own definitions.\n */\nextern int kobject_init_and_add(struct kobject *kobj,\n                                const struct ktype_default *ktype,\n                                struct kobject *parent,\n                                const char *name);\nextern void kobject_put(struct kobject *kobj);\nextern int sysfs_create_group(struct kobject *kobj,\n                              const struct attribute_group *grp);\n\n/* ------------------------------------------------------------------- */\n/* Sysfs attribute show callbacks                                           */\nstatic ssize_t health_score_show(struct kobject *kobj,\n                                  struct kobj_attribute *attr,\n                                  char *buf)\n{\n    struct integrity_dashboard *dash =\n        container_of(kobj, struct integrity_dashboard, kobj);\n    return sprintf(buf, \"%d\\n\", dash->stats.health_score);\n}\n\nstatic ssize_t corruptions_show(struct kobject *kobj,\n                                struct kobj_attribute *attr,\n                                char *buf)\n{\n    struct integrity_dashboard *dash =\n        container_of(kobj, struct integrity_dashboard, kobj);\n    return sprintf(buf, \"%lld\\n\",\n                   (long long)atomic64_read(&dash->stats.corruptions_detected));\n}\n\nstatic ssize_t overview_show(struct kobject *kobj,\n                             struct kobj_attribute *attr,\n                             char *buf)\n{\n    struct integrity_dashboard *dash =\n        container_of(kobj, struct integrity_dashboard, kobj);\n    int len = 0;\n\n    len += sprintf(buf + len, \"health_score: %d\\n\",\n                   dash->stats.health_score);\n    len += sprintf(buf + len, \"blocks_verified: %lld\\n\",\n                   (long long)atomic64_read(&dash->stats.total_blocks_verified));\n    len += sprintf(buf + len, \"corruptions_24h: %lld\\n\",\n                   (long long)atomic64_read(&dash->stats.corruptions_detected));\n    len += sprintf(buf + len, \"scrub_progress: %d%%\\n\",\n                   dash->stats.scrub_progress_percent);\n    return len;\n}\n\n/* ------------------------------------------------------------------- */\n/* Sysfs attribute definitions \u2013 read\u2011only attributes */\nstatic struct kobj_attribute health_attr =\n    __ATTR_RO(health_score);\nstatic struct kobj_attribute corruptions_attr =\n    __ATTR_RO(corruptions);\nstatic struct kobj_attribute overview_attr =\n    __ATTR_RO(overview);\n\nstatic struct attribute *dashboard_attrs[] = {\n    &health_attr.attr,\n    &corruptions_attr.attr,\n    &overview_attr.attr,\n    NULL,\n};\n\nstatic struct attribute_group dashboard_attr_group = {\n    .attrs = dashboard_attrs,\n};\n\n/* ------------------------------------------------------------------- */\n/* Health score calculation \u2013 combines several integrity factors */\nstatic void dashboard_calculate_health(struct integrity_dashboard *dash)\n{\n    int score = 0;\n    s64 corruptions = atomic64_read(&dash->stats.corruptions_detected);\n    s64 lses = atomic64_read(&dash->stats.lses_detected);\n\n    /* Recent corruptions factor \u2013 penalise 1 point per 10 corruptions\n     * (max 30 points possible).\n     */\n    score += max(0, 30 - (int)(corruptions / 10));\n\n    /* Scrub currency factor \u2013 full points if a recent successful scrub\n     * (within one week) or the current scrub is already at 100%.\n     */\n    if (dash->stats.scrub_progress_percent == 100 ||\n        time_before(jiffies,\n                    dash->stats.last_scrub_jiffies + 7U * 24U * HZ * 3600U))\n        score += 25;\n\n    /* LSE (latent sector error) rate factor \u2013 each LSE deducts 5 points\n     * (capped at 25).\n     */\n    score += max(0, 25 - (int)(lses * 5));\n\n    /* Base healthy score \u2013 any system with no bad factors starts at 20\n     * points.\n     */\n    score += 20;\n\n    dash->stats.health_score = min(score, 100);\n}\n\n/* ------------------------------------------------------------------- */\n/* Dashboard initialisation \u2013 creates the kobject and sysfs files */\nstatic int dashboard_init(struct integrity_dashboard *dash,\n                           struct kobject *parent)\n{\n    int ret;\n\n    /* Zero the statistics structure \u2013 atomic counters are cleared safely\n     * with memset as they are not yet exposed to concurrent readers.\n     */\n    memset(&dash->stats, 0, sizeof(dash->stats));\n    INIT_LIST_HEAD(&dash->devices);\n    spin_lock_init(&dash->lock);\n\n    ret = kobject_init_and_add(&dash->kobj, &ktype_default, parent,\n                               \"integrity_dashboard\");\n    if (ret)\n        return ret;\n\n    ret = sysfs_create_group(&dash->kobj, &dashboard_attr_group);\n    if (ret) {\n        kobject_put(&dash->kobj);\n        return ret;\n    }\n\n    return 0;\n}\n\n/* ------------------------------------------------------------------- */\n/* Exported symbols \u2013 the test harness may reference these directly */\n\n/* The following symbols are deliberately left without a leading \"static\"\n * qualifier because the harness might need to link against them.\n */\n\nssize_t (*integrity_health_show)(struct kobject *,\n                                 struct kobj_attribute *,\n                                 char *) = health_score_show;\nssize_t (*integrity_corruptions_show)(struct kobject *,\n                                      struct kobj_attribute *,\n                                      char *) = corruptions_show;\nssize_t (*integrity_overview_show)(struct kobject *,\n                                   struct kobj_attribute *,\n                                   char *) = overview_show;\n\nint (*integrity_dashboard_init)(struct integrity_dashboard *,\n                                struct kobject *) = dashboard_init;\nvoid (*integrity_calculate_health)(struct integrity_dashboard *) =\n    dashboard_calculate_health;\n"
+  },
+  "score": 0.5,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5,
+    "metrics_covered": true,
+    "insight_covered": false,
+    "health_covered": true,
+    "alert_covered": false,
+    "metrics_keywords_found": [
+      "statistic",
+      "corruption",
+      "count",
+      "rate",
+      "overview",
+      "total",
+      "scrub"
+    ],
+    "insight_keywords_found": [],
+    "health_keywords_found": [
+      "health",
+      "score",
+      "factor",
+      "calculate"
+    ],
+    "alert_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

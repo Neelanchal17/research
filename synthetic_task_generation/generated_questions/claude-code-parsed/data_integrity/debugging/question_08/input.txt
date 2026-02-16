@@ -1,0 +1,96 @@
+# Debugging Question 8: Checksum Overflow Issue
+
+## Background
+Data integrity mechanisms are essential for detecting and preventing silent data corruption in storage systems. The Fletcher checksum algorithm requires careful handling of accumulator values to avoid overflow issues. When processing large data blocks, the intermediate sum values must be reduced periodically to prevent overflow from corrupting the final checksum.
+
+## Linux Source Files Reference
+- net/core/utils.c - Network checksum utilities
+- include/net/checksum.h - Checksum API
+- lib/crc32.c - CRC implementation (for comparison)
+
+## Context
+Fletcher checksum computation produces different results for the same large data block when computed on different runs. Small blocks always checksum correctly, but blocks larger than 64 KiB show inconsistent results.
+
+
+## Buggy Code
+
+```c
+ 1  #include <stdint.h>
+ 2  #include <stddef.h>
+ 3  typedef uint8_t u8;
+ 4  typedef uint16_t u16;
+ 5  u16 fletcher16(const u8 *data, size_t len) {
+ 6      u16 sum1 = 0;
+ 7      u16 sum2 = 0;
+ 8      size_t i;
+ 9      for (i = 0; i < len; i++) {
+10          sum1 += data[i];
+11          sum2 += sum1;
+12      }
+13      return (sum2 << 8) | sum1;
+14  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Buffer size limit exceeded at line 5
+B) Missing modulo reduction at lines 9-12 - sum values overflow without periodic reduction for large inputs
+C) Incorrect loop termination at line 9
+D) Type promotion error at line 10
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define MERKLE_FANOUT 4
+
+struct merkle_node {
+    u32 hash;
+    int level;
+    struct merkle_node *children[MERKLE_FANOUT];
+};
+
+/* Helper function provided by test harness */
+u32 hash_combine(u32 a, u32 b);
+```
+
+**Required functions to implement:**
+- `u32 compute_leaf_hash(const u8 *data, size_t len)` - Compute a hash for a Merkle tree leaf node from its data content.
+  @param data: Pointer to the leaf node data. Must not be NULL.
+  @param len: Length of the data in bytes.
+  Return: A non-zero 32-bit hash value based on the data content.
+- `void compute_internal_hash(struct merkle_node *node)` - Compute hash for an internal Merkle tree node by combining child hashes.
+  @param node: Pointer to merkle_node structure with children array and hash field. Must not be NULL. Non-NULL children in node->children are combined using hash_combine(). Result stored in node->hash. (no return value)
+- `bool verify_merkle_node(struct merkle_node *node)` - Verify Merkle tree node integrity by recomputing its hash and comparing to stored value.
+  @param node: Pointer to merkle_node structure to verify. Must not be NULL.
+  Return: true if recomputed hash matches stored node->hash (tree integrity verified). false if hashes differ (tampering detected).
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

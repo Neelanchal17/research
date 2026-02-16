@@ -1,0 +1,193 @@
+# Debugging Question 6: Incorrect Seek Implementation
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Easy
+**Topics:** File System API, lseek, File Offset
+**Language:** C
+
+**Context:**
+The following seek implementation has errors in handling SEEK_CUR
+and SEEK_END operations.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3  #include <sys/types.h>
+  4
+  5  #define SEEK_SET 0
+  6  #define SEEK_CUR 1
+  7  #define SEEK_END 2
+  8
+  9  typedef struct {
+ 10      size_t offset;
+ 11      size_t size;
+ 12  } file_t;
+ 13
+ 14  off_t file_seek(file_t *f, off_t offset, int whence) {
+ 15      off_t new_offset;
+ 16
+ 17      switch (whence) {
+ 18          case SEEK_SET:
+ 19              new_offset = offset;
+ 20              break;
+ 21          case SEEK_CUR:
+ 22              new_offset = offset;  /* BUG: Should be f->offset + offset */
+ 23              break;
+ 24          case SEEK_END:
+ 25              new_offset = offset;  /* BUG: Should be f->size + offset */
+ 26              break;
+ 27          default:
+ 28              return -1;
+ 29      }
+ 30
+ 31      /* BUG: No validation of negative offset result */
+ 32      f->offset = new_offset;
+ 33      return new_offset;
+ 34  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 22, 25, and 32 (SEEK_CUR and SEEK_END don't use current position/size, no negative check)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 14  off_t file_seek(file_t *f, off_t offset, int whence) {
+ 15      off_t new_offset;
+ 16
+ 17      switch (whence) {
+ 18          case SEEK_SET:
+ 19              new_offset = offset;
+ 20              break;
+ 21          case SEEK_CUR:
+ 22              new_offset = (off_t)f->offset + offset;
+ 23              break;
+ 24          case SEEK_END:
+ 25              new_offset = (off_t)f->size + offset;
+ 26              break;
+ 27          default:
+ 28              return -1;
+ 29      }
+ 30
+ 31      if (new_offset < 0) {
+ 32          return -1;  /* Invalid seek before beginning */
+ 33      }
+ 34
+ 35      f->offset = (size_t)new_offset;
+ 36      return new_offset;
+ 37  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+
+typedef struct {
+    size_t offset;
+    size_t size;
+} file_t;
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    file_t f = {0, 100};  /* offset=0, size=100 */
+
+    /* Test 1: SEEK_SET */
+    off_t pos = file_seek(&f, 50, SEEK_SET);
+    if (pos == 50 && f.offset == 50) {
+        printf("Test 1 (SEEK_SET): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (SEEK_SET): FAIL (pos=%ld)\n", (long)pos);
+    }
+
+    /* Test 2: SEEK_CUR forward */
+    f.offset = 20;
+    pos = file_seek(&f, 30, SEEK_CUR);
+    if (pos == 50 && f.offset == 50) {
+        printf("Test 2 (SEEK_CUR forward): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (SEEK_CUR forward): FAIL (pos=%ld)\n", (long)pos);
+    }
+
+    /* Test 3: SEEK_CUR backward */
+    f.offset = 50;
+    pos = file_seek(&f, -20, SEEK_CUR);
+    if (pos == 30 && f.offset == 30) {
+        printf("Test 3 (SEEK_CUR backward): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (SEEK_CUR backward): FAIL (pos=%ld)\n", (long)pos);
+    }
+
+    /* Test 4: SEEK_END */
+    pos = file_seek(&f, -10, SEEK_END);
+    if (pos == 90 && f.offset == 90) {
+        printf("Test 4 (SEEK_END): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (SEEK_END): FAIL (pos=%ld)\n", (long)pos);
+    }
+
+    /* Test 5: Invalid seek before beginning */
+    f.offset = 10;
+    pos = file_seek(&f, -20, SEEK_CUR);
+    if (pos == -1) {
+        printf("Test 5 (invalid negative): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (invalid negative): FAIL (pos=%ld)\n", (long)pos);
+    }
+
+    /* Test 6: SEEK_END to end */
+    pos = file_seek(&f, 0, SEEK_END);
+    if (pos == 100) {
+        printf("Test 6 (SEEK_END to end): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (SEEK_END to end): FAIL (pos=%ld)\n", (long)pos);
+    }
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+
+    # Check line identification (30%)
+    lines_found = 0
+    for line in ["22", "25", "32"]:
+        if line in line_answer:
+            lines_found += 1
+    score += 0.3 * (lines_found / 3)
+
+    # Compile and run (70%)
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+
+    return {"score": score}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

@@ -1,0 +1,37 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-17T06:49:59.000010",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "file_system_api/performance_optimizations/question_03",
+  "input_tokens": 1256,
+  "output_tokens": 2232,
+  "total_tokens": 3488,
+  "prompt_length": 4951,
+  "llm_response": {
+    "code": "#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n#include <errno.h>\n\nvoid copy_stats_init(struct copy_stats *stats) {\n    if (!stats) return;\n    memset(stats, 0, sizeof(struct copy_stats));\n}\n\nssize_t copy_large_buffer(int src_fd, int dst_fd, size_t file_size, struct copy_stats *stats) {\n    if (!stats) {\n        errno = EINVAL;\n        return -1;\n    }\n    \n    char *buffer = malloc(LARGE_BUFFER);\n    if (!buffer) {\n        errno = ENOMEM;\n        return -1;\n    }\n    \n    size_t total_copied = 0;\n    \n    while (total_copied < file_size) {\n        size_t remaining = file_size - total_copied;\n        size_t to_read = remaining > LARGE_BUFFER ? LARGE_BUFFER : remaining;\n        \n        ssize_t nread = read(src_fd, buffer, to_read);\n        stats->read_calls++;\n        \n        if (nread < 0) {\n            free(buffer);\n            return -1;\n        }\n        if (nread == 0) {\n            break; // EOF reached before expected file_size\n        }\n        \n        ssize_t nwritten = 0;\n        while (nwritten < nread) {\n            ssize_t n = write(dst_fd, buffer + nwritten, nread - nwritten);\n            stats->write_calls++;\n            \n            if (n < 0) {\n                free(buffer);\n                return -1;\n            }\n            nwritten += n;\n        }\n        \n        total_copied += nwritten;\n    }\n    \n    stats->bytes_copied = total_copied;\n    free(buffer);\n    return total_copied;\n}\n\nssize_t copy_cfr(int src_fd, int dst_fd, size_t file_size, struct copy_stats *stats) {\n    if (!stats) {\n        errno = EINVAL;\n        return -1;\n    }\n    \n    size_t total_copied = 0;\n    \n    while (total_copied < file_size) {\n        size_t remaining = file_size - total_copied;\n        size_t to_copy = remaining > LARGE_BUFFER ? LARGE_BUFFER : remaining;\n        \n        ssize_t ncopied = copy_file_range(src_fd, NULL, dst_fd, NULL, to_copy, 0);\n        stats->copy_file_range_calls++;\n        \n        if (ncopied < 0) {\n            // Fallback to manual copying if copy_file_range fails\n            if (errno == ENOSYS || errno == EINVAL || errno == EXDEV) {\n                lseek(src_fd, total_copied, SEEK_SET);\n                lseek(dst_fd, total_copied, SEEK_SET);\n                return copy_large_buffer(src_fd, dst_fd, file_size - total_copied, stats);\n            }\n            return -1;\n        }\n        \n        if (ncopied == 0) {\n            break; // No progress or EOF\n        }\n        \n        total_copied += ncopied;\n    }\n    \n    stats->bytes_copied = total_copied;\n    return total_copied;\n}\n\ndouble get_syscalls_per_mb(struct copy_stats *stats) {\n    if (!stats || stats->bytes_copied == 0) {\n        return 0.0;\n    }\n    \n    int total_syscalls = stats->read_calls + stats->write_calls + stats->copy_file_range_calls;\n    double megabytes_copied = stats->bytes_copied / (1024.0 * 1024.0);\n    \n    if (megabytes_copied <= 0.0) {\n        return 0.0;\n    }\n    \n    return total_syscalls / megabytes_copied;\n}"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "compiled": true,
+    "tests_passed": 4,
+    "tests_total": 4,
+    "passed_tests": [
+      "large buffer efficiency",
+      "all bytes",
+      "copy_file_range used",
+      "low op count"
+    ],
+    "failed_tests": [],
+    "correctness_score": 1.0,
+    "performance_score": 0.0,
+    "student_time": 0.000859,
+    "reference_time": 0.000275,
+    "performance_ratio": 3.123636363636363,
+    "output": "Test 1 (large buffer efficiency): PASS (2.0 syscalls/MB)\nTest 2 (all bytes): PASS\nTest 3 (copy_file_range used): PASS\nTest 4 (low op count): PASS (total=10)\nScore: 4/4\nPERF_TIME: 0.000859\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

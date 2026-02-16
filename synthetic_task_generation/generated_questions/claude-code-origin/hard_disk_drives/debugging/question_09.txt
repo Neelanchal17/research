@@ -1,0 +1,133 @@
+# Debugging Question 9: C-SCAN Wrap-Around Bug
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** Hard Disk Drive, C-SCAN Algorithm
+**Language:** C
+
+**Context:**
+This C-SCAN implementation doesn't properly account for wrap-around seek distance when calculating total seek.
+
+**Buggy Code:**
+```c
+  1  #include <stdlib.h>
+  2  #define MAX_REQ 256
+  3
+  4  typedef struct {
+  5      int pending[MAX_REQ];
+  6      int count;
+  7      int head;
+  8      int max_track;
+  9  } cscan_t;
+ 10
+ 11  int get_next(cscan_t *s, int *seek_dist) {
+ 12      if (s->count == 0) { *seek_dist = 0; return -1; }
+ 13      int best = -1, best_idx = -1;
+ 14      for (int i = 0; i < s->count; i++) {
+ 15          if (s->pending[i] >= s->head) {
+ 16              if (best == -1 || s->pending[i] < best) {
+ 17                  best = s->pending[i]; best_idx = i;
+ 18              }
+ 19          }
+ 20      }
+ 21      if (best == -1) {
+ 22          s->head = 0;  /* BUG: doesn't count wrap distance */
+ 23          for (int i = 0; i < s->count; i++) {
+ 24              if (best == -1 || s->pending[i] < best) {
+ 25                  best = s->pending[i]; best_idx = i;
+ 26              }
+ 27          }
+ 28          *seek_dist = best;  /* BUG: missing max_track distance */
+ 29      } else {
+ 30          *seek_dist = best - s->head;
+ 31      }
+ 32      s->head = best;
+ 33      for (int i = best_idx; i < s->count - 1; i++)
+ 34          s->pending[i] = s->pending[i + 1];
+ 35      s->count--;
+ 36      return best;
+ 37  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 22 and 28 (wrap-around should include distance to max_track and back to 0)
+
+**Question 2:** Provide the corrected code.
+
+**Expected Fix:**
+```c
+int get_next(cscan_t *s, int *seek_dist) {
+    if (s->count == 0) { *seek_dist = 0; return -1; }
+    int best = -1, best_idx = -1;
+    for (int i = 0; i < s->count; i++) {
+        if (s->pending[i] >= s->head) {
+            if (best == -1 || s->pending[i] < best) {
+                best = s->pending[i]; best_idx = i;
+            }
+        }
+    }
+    if (best == -1) {
+        int wrap_dist = (s->max_track - s->head) + s->max_track;
+        s->head = 0;
+        for (int i = 0; i < s->count; i++) {
+            if (best == -1 || s->pending[i] < best) {
+                best = s->pending[i]; best_idx = i;
+            }
+        }
+        *seek_dist = wrap_dist + best;
+    } else {
+        *seek_dist = best - s->head;
+    }
+    s->head = best;
+    for (int i = best_idx; i < s->count - 1; i++)
+        s->pending[i] = s->pending[i + 1];
+    s->count--;
+    return best;
+}
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#define MAX_REQ 256
+typedef struct { int pending[MAX_REQ]; int count; int head; int max_track; } cscan_t;
+void init(cscan_t *s, int max) { s->count = 0; s->head = 0; s->max_track = max; }
+void add(cscan_t *s, int t) { if (s->count < MAX_REQ) s->pending[s->count++] = t; }
+__STUDENT_CODE__
+int main() {
+    cscan_t s; init(&s, 199); int passed = 0; int seek;
+    s.head = 100; add(&s, 150); add(&s, 50);
+    int r = get_next(&s, &seek);
+    if (r == 150 && seek == 50) { printf("Test 1 PASS
+"); passed++; } else { printf("Test 1 FAIL r=%d seek=%d
+", r, seek); }
+    r = get_next(&s, &seek);
+    if (r == 50 && seek == (199-150) + 199 + 50) { printf("Test 2 PASS
+"); passed++; } else { printf("Test 2 FAIL r=%d seek=%d expected=%d
+", r, seek, (199-150)+199+50); }
+    init(&s, 199); s.head = 50; add(&s, 100);
+    r = get_next(&s, &seek);
+    if (r == 100 && seek == 50) { printf("Test 3 PASS
+"); passed++; } else { printf("Test 3 FAIL
+"); }
+    printf("Score: %d/3
+", passed);
+    return passed == 3 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+    if "22" in line_answer or "28" in line_answer: score += 0.3
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success: score += 0.2; score += 0.5 * (result.passed / result.total)
+    return {"score": score}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

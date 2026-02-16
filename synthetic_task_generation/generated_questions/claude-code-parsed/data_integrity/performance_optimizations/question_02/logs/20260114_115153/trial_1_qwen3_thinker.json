@@ -1,0 +1,39 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-14T12:06:23.427226",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "data_integrity/performance_optimizations/question_02",
+  "input_tokens": 761,
+  "output_tokens": 1415,
+  "total_tokens": 2176,
+  "prompt_length": 3098,
+  "llm_response": {
+    "code": "/* Kernel-compatible parallel scrubber design */\nstruct parallel_scrub_ctx {\n    struct btrfs_fs_info *fs_info;\n    struct workqueue_struct *scrub_wq;\n    atomic_t active_workers;\n    int max_parallel;\n    struct list_head disk_list;\n    spinlock_t lock;\n    /* Error tracking per device */\n    struct {\n        struct btrfs_device *dev;\n        u32 error_count;\n        unsigned long last_error_jiffies;\n    } device_errors[MAX_DEVICES];\n};\n\n/* Throttling based on time of day */\nstatic int get_current_parallelism(struct parallel_scrub_ctx *ctx)\n{\n    struct tm tm;\n    time64_to_tm(ktime_get_real_seconds(), 0, &tm);\n\n    /* Reduce parallelism during business hours (8-18) */\n    if (tm.tm_hour >= 8 && tm.tm_hour < 18)\n        return ctx->max_parallel / 2;\n    return ctx->max_parallel;\n}\n\n/* Priority queue for error-prone disks */\nstatic void prioritize_disks(struct parallel_scrub_ctx *ctx)\n{\n    /* Sort by error_count descending using list_sort() */\n    list_sort(NULL, &ctx->disk_list, compare_error_count);\n}\n\n/* Comparison function for sorting disks by error count */\nstatic int compare_error_count(void *priv, struct list_head *a, struct list_head *b)\n{\n    struct btrfs_device *dev_a = list_entry(a, struct btrfs_device, scrub_list);\n    struct btrfs_device *dev_b = list_entry(b, struct btrfs_device, scrub_list);\n    struct parallel_scrub_ctx *ctx = (struct parallel_scrub_ctx *)priv;\n    u32 err_a = 0, err_b = 0;\n    int i;\n\n    for (i = 0; i < MAX_DEVICES; i++) {\n        if (ctx->device_errors[i].dev == dev_a)\n            err_a = ctx->device_errors[i].error_count;\n        if (ctx->device_errors[i].dev == dev_b)\n            err_b = ctx->device_errors[i].error_count;\n    }\n\n    return (err_b > err_a) - (err_a > err_b);\n}\n\n/* Main scrub scheduling function */\nstatic void schedule_parallel_scrub(struct parallel_scrub_ctx *ctx)\n{\n    int current_parallel = get_current_parallelism(ctx);\n    struct btrfs_device *dev;\n    struct scrub_work *work;\n\n    prioritize_disks(ctx);\n\n    list_for_each_entry(dev, &ctx->disk_list, scrub_list) {\n        spin_lock(&ctx->lock);\n        if (atomic_read(&ctx->active_workers) >= current_parallel) {\n            spin_unlock(&ctx->lock);\n            break;\n        }\n        atomic_inc(&ctx->active_workers);\n        spin_unlock(&ctx->lock);\n\n        work = kmalloc(sizeof(*work), GFP_KERNEL);\n        if (!work) {\n            atomic_dec(&ctx->active_workers);\n            continue;\n        }\n\n        INIT_WORK(&work->work, scrub_one_device);\n        work->ctx = ctx;\n        work->dev = dev;\n\n        queue_work(ctx->scrub_wq, &work->work);\n    }\n}\n\n/* Worker function for scrubbing one device */\nstatic void scrub_one_device(struct work_struct *work)\n{\n    struct scrub_work *scrub_work = container_of(work, struct scrub_work, work);\n    struct parallel_scrub_ctx *ctx = scrub_work->ctx;\n    struct btrfs_device *dev = scrub_work->dev;\n    int ret;\n\n    ret = btrfs_scrub_dev(ctx->fs_info, dev, 0, dev->total_bytes, 0);\n    if (ret < 0 && ret != -ECANCELED) {\n        spin_lock(&ctx->lock);\n        for (int i = 0; i < MAX_DEVICES; i++) {\n            if (ctx->device_errors[i].dev == dev) {\n                ctx->device_errors[i].error_count++;\n                ctx->device_errors[i].last_error_jiffies = jiffies;\n                break;\n            }\n        }\n        spin_unlock(&ctx->lock);\n    }\n\n    kfree(scrub_work);\n    atomic_dec(&ctx->active_workers);\n    schedule_parallel_scrub(ctx);\n}\n\n/* Initialize parallel scrub context */\nstruct parallel_scrub_ctx *init_parallel_scrub(struct btrfs_fs_info *fs_info, int max_parallel)\n{\n    struct parallel_scrub_ctx *ctx;\n    int i;\n\n    ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);\n    if (!ctx)\n        return NULL;\n\n    ctx->fs_info = fs_info;\n    ctx->max_parallel = max_parallel;\n    atomic_set(&ctx->active_workers, 0);\n    spin_lock_init(&ctx->lock);\n    INIT_LIST_HEAD(&ctx->disk_list);\n\n    for (i = 0; i < MAX_DEVICES; i++) {\n        ctx->device_errors[i].dev = NULL;\n        ctx->device_errors[i].error_count = 0;\n    }\n\n    ctx->scrub_wq = alloc_workqueue(\"btrfs-scrub\", WQ_UNBOUND | WQ_FREEZABLE, max_parallel);\n    if (!ctx->scrub_wq) {\n        kfree(ctx);\n        return NULL;\n    }\n\n    return ctx;\n}\n\n/* Start parallel scrubbing */\nint start_parallel_scrub(struct parallel_scrub_ctx *ctx)\n{\n    struct btrfs_device *dev;\n\n    list_for_each_entry(dev, &ctx->fs_info->fs_devices->devices, dev_list) {\n        if (!dev->in_fs_metadata || dev->is_missing)\n            continue;\n        list_add_tail(&dev->scrub_list, &ctx->disk_list);\n    }\n\n    schedule_parallel_scrub(ctx);\n    return 0;\n}\n\n/* Cleanup parallel scrub context */\nvoid cleanup_parallel_scrub(struct parallel_scrub_ctx *ctx)\n{\n    if (ctx->scrub_wq)\n        destroy_workqueue(ctx->scrub_wq);\n    kfree(ctx);\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "parallelization_covered": true,
+    "throttling_covered": true,
+    "calculation_covered": true,
+    "parallelization_keywords_found": [
+      "parallel",
+      "max_parallel",
+      "worker"
+    ],
+    "throttling_keywords_found": [
+      "throttl",
+      "reduce",
+      "business hours",
+      "schedule"
+    ],
+    "calculation_keywords_found": [
+      "priorit",
+      "error"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

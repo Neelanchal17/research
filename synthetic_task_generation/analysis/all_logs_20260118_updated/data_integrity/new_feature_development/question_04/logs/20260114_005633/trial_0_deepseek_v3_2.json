@@ -1,0 +1,51 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-14T01:06:21.626496",
+  "model": "sglang-deepseek-v3.2",
+  "run_timestamp": "20260114_005633",
+  "question_path": "data_integrity/new_feature_development/question_04",
+  "input_tokens": 1440,
+  "output_tokens": 1911,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Assume these are already defined as per the problem */\nenum corruption_pattern {\n    PATTERN_UNKNOWN,\n    PATTERN_SINGLE_BIT_FLIP,\n    PATTERN_MULTI_BIT_FLIP,\n    PATTERN_ZEROED_BLOCK,\n    PATTERN_MISDIRECTED_WRITE,\n    PATTERN_TORN_WRITE,\n    PATTERN_RANDOM,\n};\n\nenum likely_cause {\n    CAUSE_UNKNOWN,\n    CAUSE_COSMIC_RAY,\n    CAUSE_MEMORY_ERROR,\n    CAUSE_LOST_WRITE,\n    CAUSE_CONTROLLER_BUG,\n    CAUSE_POWER_FAILURE,\n    CAUSE_FIRMWARE_BUG,\n};\n\nstruct corruption_event {\n    struct list_head list;\n    sector_t sector;\n    unsigned long timestamp_jiffies;\n    enum corruption_pattern pattern;\n    enum likely_cause cause;\n    u32 bit_diff_count;\n    u8 expected_sample[64];\n    u8 actual_sample[64];\n};\n\nstruct corruption_forensics {\n    struct list_head events;\n    spinlock_t lock;\n    atomic_t event_count;\n    atomic_t by_pattern[8];\n    char device_name[32];\n    u64 device_wwid;\n};\n\n/* Helper to compute Hamming weight (popcount) for 8-bit value */\nstatic int hweight8(u8 x) {\n    int count = 0;\n    while (x) {\n        count += x & 1;\n        x >>= 1;\n    }\n    return count;\n}\n\n/* Helper to check if buffer is all zeros */\nstatic bool is_all_zeros(const u8 *buf, size_t len) {\n    for (size_t i = 0; i < len; i++) {\n        if (buf[i] != 0) {\n            return false;\n        }\n    }\n    return true;\n}\n\n/* Helper to detect misdirected write by checking if data appears valid but belongs elsewhere */\nstatic bool is_valid_but_wrong_sector(const u8 *expected, const u8 *actual, size_t len) {\n    /* Simulate checking for valid data patterns: e.g., non-zero, structured data.\n       Here we assume if actual is not zeros and not a simple bit flip (more than 3 bits difference),\n       and expected is not zeros, it might be misdirected.\n       This is simplified; real implementation might check metadata like checksums. */\n    int diff = 0;\n    for (size_t i = 0; i < len; i++) {\n        diff += hweight8(expected[i] ^ actual[i]);\n        if (diff > 3) {\n            break;\n        }\n    }\n    return (diff > 3) && !is_all_zeros(actual, len) && !is_all_zeros(expected, len);\n}\n\n/* Helper to detect torn write: partial update (e.g., half old, half new) */\nstatic bool has_partial_write_signature(const u8 *expected, const u8 *actual, size_t len) {\n    /* Detect if first half matches expected and second half is old/garbage.\n       This is a simplified heuristic. */\n    size_t half = len / 2;\n    bool first_half_match = true;\n    bool second_half_diff = false;\n    for (size_t i = 0; i < half; i++) {\n        if (expected[i] != actual[i]) {\n            first_half_match = false;\n            break;\n        }\n    }\n    for (size_t i = half; i < len; i++) {\n        if (expected[i] != actual[i]) {\n            second_half_diff = true;\n            break;\n        }\n    }\n    return first_half_match && second_half_diff;\n}\n\n/* Initialize forensics context */\nstatic void forensics_init(struct corruption_forensics *cf, const char *device_name) {\n    if (!cf || !device_name) {\n        return;\n    }\n    INIT_LIST_HEAD(&cf->events);\n    spin_lock_init(&cf->lock);\n    atomic_set(&cf->event_count, 0);\n    memset(cf->by_pattern, 0, sizeof(cf->by_pattern));\n    strncpy(cf->device_name, device_name, sizeof(cf->device_name) - 1);\n    cf->device_name[sizeof(cf->device_name) - 1] = '\\0';\n    cf->device_wwid = 0; /* Could be set separately */\n}\n\n/* Analyze corruption and categorize */\nstatic struct corruption_event *forensics_analyze(\n    struct corruption_forensics *cf,\n    sector_t sector,\n    const u8 *expected, const u8 *actual, size_t len) {\n    if (!cf || !expected || !actual || len == 0) {\n        return NULL;\n    }\n\n    struct corruption_event *event = malloc(sizeof(struct corruption_event));\n    if (!event) {\n        return NULL;\n    }\n\n    event->sector = sector;\n    event->timestamp_jiffies = 0; /* Simulated; use system time in kernel */\n    event->bit_diff_count = 0;\n    int bit_diff = 0;\n    for (size_t i = 0; i < len; i++) {\n        bit_diff += hweight8(expected[i] ^ actual[i]);\n    }\n    event->bit_diff_count = bit_diff;\n\n    /* Identify pattern and likely cause */\n    if (bit_diff == 1) {\n        event->pattern = PATTERN_SINGLE_BIT_FLIP;\n        event->cause = CAUSE_COSMIC_RAY;\n    } else if (bit_diff >= 2 && bit_diff <= 8) {\n        event->pattern = PATTERN_MULTI_BIT_FLIP;\n        event->cause = CAUSE_MEMORY_ERROR;\n    } else if (is_all_zeros(actual, len)) {\n        event->pattern = PATTERN_ZEROED_BLOCK;\n        event->cause = CAUSE_LOST_WRITE;\n    } else if (is_valid_but_wrong_sector(expected, actual, len)) {\n        event->pattern = PATTERN_MISDIRECTED_WRITE;\n        event->cause = CAUSE_CONTROLLER_BUG;\n    } else if (has_partial_write_signature(expected, actual, len)) {\n        event->pattern = PATTERN_TORN_WRITE;\n        event->cause = CAUSE_POWER_FAILURE;\n    } else if (bit_diff > 8) {\n        event->pattern = PATTERN_RANDOM;\n        event->cause = CAUSE_FIRMWARE_BUG;\n    } else {\n        event->pattern = PATTERN_UNKNOWN;\n        event->cause = CAUSE_UNKNOWN;\n    }\n\n    size_t sample_len = (len > 64) ? 64 : len;\n    memcpy(event->expected_sample, expected, sample_len);\n    memcpy(event->actual_sample, actual, sample_len);\n    if (sample_len < 64) {\n        memset(event->expected_sample + sample_len, 0, 64 - sample_len);\n        memset(event->actual_sample + sample_len, 0, 64 - sample_len);\n    }\n\n    /* Add to list (simplified without real spinlock) */\n    spin_lock(&cf->lock);\n    list_add_tail(&event->list, &cf->events);\n    atomic_inc(&cf->event_count);\n    if (event->pattern >= 0 && event->pattern < 8) {\n        atomic_inc(&cf->by_pattern[event->pattern]);\n    }\n    spin_unlock(&cf->lock);\n\n    printf(\"dm-integrity: corruption at sector %llu, pattern=%d, cause=%d\\n\",\n           (unsigned long long)sector, event->pattern, event->cause);\n    return event;\n}\n"
+  },
+  "score": 0.8,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8,
+    "pattern_covered": true,
+    "root_cause_covered": true,
+    "correlation_covered": true,
+    "reporting_covered": false,
+    "pattern_keywords_found": [
+      "pattern",
+      "bit flip",
+      "zero",
+      "misdirect",
+      "torn",
+      "partial",
+      "difference",
+      "analyze",
+      "identify"
+    ],
+    "root_cause_keywords_found": [
+      "cause",
+      "cosmic",
+      "memory",
+      "controller",
+      "power",
+      "bug",
+      "failure",
+      "error"
+    ],
+    "correlation_keywords_found": [
+      "event",
+      "time",
+      "sector"
+    ],
+    "reporting_keywords_found": []
+  },
+  "error": null,
+  "prompt_length": 5450,
+  "total_tokens": 3351
+}

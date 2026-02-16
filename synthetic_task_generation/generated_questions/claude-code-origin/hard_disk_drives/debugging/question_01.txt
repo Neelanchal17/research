@@ -1,0 +1,147 @@
+# Debugging Question 1: SSTF Starvation Bug
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** Hard Disk Drive, I/O Scheduling, SSTF
+**Language:** C
+
+**Context:**
+The following SSTF (Shortest Seek Time First) scheduler implementation always picks the closest request to the current head position. However, under continuous load with requests arriving near the current head, requests at the far end of the disk may wait indefinitely (starvation).
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdlib.h>
+  3  #include <limits.h>
+  4
+  5  #define MAX_REQUESTS 256
+  6
+  7  typedef struct {
+  8      int pending[MAX_REQUESTS];
+  9      int count;
+ 10      int head_position;
+ 11      int age[MAX_REQUESTS];
+ 12  } sstf_scheduler_t;
+ 13
+ 14  void scheduler_init(sstf_scheduler_t *s) {
+ 15      s->count = 0;
+ 16      s->head_position = 0;
+ 17  }
+ 18
+ 19  void add_request(sstf_scheduler_t *s, int track) {
+ 20      if (s->count < MAX_REQUESTS) {
+ 21          s->pending[s->count] = track;
+ 22          s->age[s->count] = 0;
+ 23          s->count++;
+ 24      }
+ 25  }
+ 26
+ 27  int get_next_request(sstf_scheduler_t *s) {
+ 28      if (s->count == 0) return -1;
+ 29
+ 30      int closest_idx = 0;
+ 31      int min_distance = abs(s->pending[0] - s->head_position);
+ 32
+ 33      for (int i = 1; i < s->count; i++) {
+ 34          int distance = abs(s->pending[i] - s->head_position);
+ 35          if (distance < min_distance) {
+ 36              min_distance = distance;
+ 37              closest_idx = i;
+ 38          }
+ 39      }
+ 40
+ 41      int result = s->pending[closest_idx];
+ 42      s->head_position = result;
+ 43
+ 44      for (int i = closest_idx; i < s->count - 1; i++) {
+ 45          s->pending[i] = s->pending[i + 1];
+ 46          s->age[i] = s->age[i + 1];
+ 47      }
+ 48      s->count--;
+ 49
+ 50      return result;
+ 51  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 35 (only considers distance, should also consider aging to prevent starvation)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+int get_next_request(sstf_scheduler_t *s) {
+    if (s->count == 0) return -1;
+    int best_idx = 0;
+    int best_score = INT_MAX;
+    int age_threshold = 50;
+    for (int i = 0; i < s->count; i++) { s->age[i]++; }
+    for (int i = 0; i < s->count; i++) {
+        int distance = abs(s->pending[i] - s->head_position);
+        int score = (s->age[i] > age_threshold) ? -s->age[i] : distance;
+        if (score < best_score) { best_score = score; best_idx = i; }
+    }
+    int result = s->pending[best_idx];
+    s->head_position = result;
+    for (int i = best_idx; i < s->count - 1; i++) {
+        s->pending[i] = s->pending[i + 1];
+        s->age[i] = s->age[i + 1];
+    }
+    s->count--;
+    return result;
+}
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <limits.h>
+#define MAX_REQUESTS 256
+typedef struct { int pending[MAX_REQUESTS]; int count; int head_position; int age[MAX_REQUESTS]; } sstf_scheduler_t;
+void scheduler_init(sstf_scheduler_t *s) { s->count = 0; s->head_position = 0; for (int i = 0; i < MAX_REQUESTS; i++) s->age[i] = 0; }
+void add_request(sstf_scheduler_t *s, int track) { if (s->count < MAX_REQUESTS) { s->pending[s->count] = track; s->age[s->count] = 0; s->count++; } }
+__STUDENT_CODE__
+int main() {
+    sstf_scheduler_t scheduler; int passed = 0;
+    scheduler_init(&scheduler); scheduler.head_position = 50;
+    add_request(&scheduler, 40); add_request(&scheduler, 60); add_request(&scheduler, 30);
+    int first = get_next_request(&scheduler);
+    if (first == 40 || first == 60) { printf("Test 1 PASS
+"); passed++; } else { printf("Test 1 FAIL
+"); }
+    scheduler_init(&scheduler); scheduler.head_position = 0; add_request(&scheduler, 900);
+    for (int i = 0; i < 60; i++) add_request(&scheduler, (i % 20) + 1);
+    int served_900 = 0, ops = 0;
+    while (scheduler.count > 0 && ops < 100) { int track = get_next_request(&scheduler); ops++; if (track == 900) { served_900 = 1; break; } }
+    if (served_900 && ops < 70) { printf("Test 2 PASS
+"); passed++; } else { printf("Test 2 FAIL
+"); }
+    scheduler_init(&scheduler); int result = get_next_request(&scheduler);
+    if (result == -1) { printf("Test 3 PASS
+"); passed++; } else { printf("Test 3 FAIL
+"); }
+    scheduler_init(&scheduler); scheduler.head_position = 0; add_request(&scheduler, 100); get_next_request(&scheduler);
+    if (scheduler.head_position == 100) { printf("Test 4 PASS
+"); passed++; } else { printf("Test 4 FAIL
+"); }
+    printf("Score: %d/4
+", passed); return passed == 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+    if "35" in line_answer: score += 0.3
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success: score += 0.2; score += 0.5 * (result.passed / result.total)
+    return {"score": score}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

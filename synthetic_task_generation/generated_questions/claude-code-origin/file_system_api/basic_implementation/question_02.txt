@@ -1,0 +1,166 @@
+# Basic Implementation Question 2: Read/Write with File Offset
+**Type:** UNIT_TEST
+**Difficulty:** Easy
+**Topics:** File System API, read/write, File Offset
+**Language:** C
+
+**Task:**
+Implement read and write operations that maintain file offset position.
+
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define BLOCK_SIZE 4096
+#define MAX_FILE_SIZE (BLOCK_SIZE * 16)
+
+typedef struct {
+    uint8_t data[MAX_FILE_SIZE];
+    size_t size;           /* Current file size */
+    size_t offset;         /* Current read/write position */
+    int flags;             /* O_RDONLY=0, O_WRONLY=1, O_RDWR=2 */
+} file_handle_t;
+
+/* Initialize file handle with empty file */
+void file_init(file_handle_t *fh, int flags);
+
+/* Read up to count bytes from file into buf.
+ * Returns number of bytes read, 0 at EOF, -1 on error.
+ * Updates offset after read.
+ */
+ssize_t file_read(file_handle_t *fh, void *buf, size_t count);
+
+/* Write count bytes from buf to file.
+ * Returns number of bytes written, -1 on error.
+ * Extends file if writing past current size.
+ * Updates offset after write.
+ */
+ssize_t file_write(file_handle_t *fh, const void *buf, size_t count);
+
+/* Seek to position in file.
+ * whence: 0=SEEK_SET, 1=SEEK_CUR, 2=SEEK_END
+ * Returns new offset, -1 on error.
+ */
+off_t file_seek(file_handle_t *fh, off_t offset, int whence);
+
+/* Get current file offset */
+off_t file_tell(file_handle_t *fh);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+#define BLOCK_SIZE 4096
+#define MAX_FILE_SIZE (BLOCK_SIZE * 16)
+
+typedef struct {
+    uint8_t data[MAX_FILE_SIZE];
+    size_t size;
+    size_t offset;
+    int flags;
+} file_handle_t;
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    file_handle_t fh;
+    char buf[256];
+
+    /* Test 1: Write to empty file */
+    file_init(&fh, 2);  /* O_RDWR */
+    ssize_t written = file_write(&fh, "Hello, World!", 13);
+    if (written == 13 && fh.size == 13 && file_tell(&fh) == 13) {
+        printf("Test 1 (basic write): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (basic write): FAIL\n");
+    }
+
+    /* Test 2: Seek and read */
+    file_seek(&fh, 0, 0);  /* SEEK_SET */
+    ssize_t rd = file_read(&fh, buf, 13);
+    buf[13] = '\0';
+    if (rd == 13 && strcmp(buf, "Hello, World!") == 0) {
+        printf("Test 2 (seek and read): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (seek and read): FAIL\n");
+    }
+
+    /* Test 3: Partial read */
+    file_seek(&fh, 7, 0);
+    rd = file_read(&fh, buf, 100);
+    buf[rd] = '\0';
+    if (rd == 6 && strcmp(buf, "World!") == 0) {
+        printf("Test 3 (partial read): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (partial read): FAIL (rd=%zd, buf=%s)\n", rd, buf);
+    }
+
+    /* Test 4: SEEK_CUR */
+    file_seek(&fh, 0, 0);
+    file_seek(&fh, 5, 1);  /* SEEK_CUR */
+    if (file_tell(&fh) == 5) {
+        printf("Test 4 (SEEK_CUR): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (SEEK_CUR): FAIL\n");
+    }
+
+    /* Test 5: SEEK_END */
+    off_t pos = file_seek(&fh, -3, 2);  /* SEEK_END */
+    if (pos == 10) {
+        printf("Test 5 (SEEK_END): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (SEEK_END): FAIL (pos=%ld)\n", (long)pos);
+    }
+
+    /* Test 6: Overwrite in middle */
+    file_seek(&fh, 7, 0);
+    file_write(&fh, "C!", 2);
+    file_seek(&fh, 0, 0);
+    file_read(&fh, buf, 20);
+    buf[13] = '\0';
+    if (strcmp(buf, "Hello, C!rld!") == 0) {
+        printf("Test 6 (overwrite middle): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (overwrite middle): FAIL (buf=%s)\n", buf);
+    }
+
+    /* Test 7: Read-only file write fails */
+    file_init(&fh, 0);  /* O_RDONLY */
+    written = file_write(&fh, "test", 4);
+    if (written == -1) {
+        printf("Test 7 (read-only write): PASS\n");
+        passed++;
+    } else {
+        printf("Test 7 (read-only write): FAIL\n");
+    }
+
+    printf("Score: %d/7\n", passed);
+    return passed == 7 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 7, "passed": result.passed, "total": 7}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 7 points
+- Pass threshold: 7/7 (100%)

@@ -1,0 +1,30 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-17T06:41:55.509565",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260117_043434",
+  "question_path": "crash_consistency/new_feature_development/question_07",
+  "input_tokens": 1303,
+  "output_tokens": 1414,
+  "total_tokens": 2717,
+  "prompt_length": 5486,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n// Assuming these are defined by the test harness\n#ifndef BLOCK_SIZE\n#define BLOCK_SIZE 4096\n#endif\n\n#ifndef MAX_GROUP_SIZE\n#define MAX_GROUP_SIZE 16\n#endif\n\n#ifndef MAX_GROUPS\n#define MAX_GROUPS 64\n#endif\n\n#ifndef EINVAL\n#define EINVAL 22\n#endif\n\n#ifndef ERANGE\n#define ERANGE 34\n#endif\n\n// Predefined structs (as comments for reference, not to be redefined)\n/*\ntypedef struct {\n    int block_ids[MAX_GROUP_SIZE];\n    uint8_t data[MAX_GROUP_SIZE][BLOCK_SIZE];\n    int block_count;\n    bool committed;\n    bool applied;\n    uint32_t checksum;\n} BlockGroup;\n\ntypedef struct {\n    BlockGroup groups[MAX_GROUPS];\n    int group_count;\n    uint8_t disk[1024][BLOCK_SIZE];\n    int next_group_id;\n} AtomicBlockMgr;\n*/\n\n// Function prototypes\nvoid abm_init(AtomicBlockMgr *abm);\nint abm_begin_group(AtomicBlockMgr *abm);\nbool abm_add_block(AtomicBlockMgr *abm, int group_id, int block_id, const uint8_t *data);\nbool abm_commit_group(AtomicBlockMgr *abm, int group_id);\nbool abm_apply_group(AtomicBlockMgr *abm, int group_id);\nint abm_recover(AtomicBlockMgr *abm);\nbool abm_read_block(AtomicBlockMgr *abm, int block_id, uint8_t *out);\n\n// Helper function to compute simple checksum\nstatic uint32_t compute_checksum(const BlockGroup *group) {\n    uint32_t sum = 0;\n    for (int i = 0; i < group->block_count; ++i) {\n        sum += group->block_ids[i];\n        for (int j = 0; j < BLOCK_SIZE; ++j) {\n            sum += group->data[i][j];\n        }\n    }\n    return sum;\n}\n\nvoid abm_init(AtomicBlockMgr *abm) {\n    if (!abm) return;\n    memset(abm, 0, sizeof(AtomicBlockMgr));\n    abm->next_group_id = 0;\n    abm->group_count = 0;\n}\n\nint abm_begin_group(AtomicBlockMgr *abm) {\n    if (!abm || abm->group_count >= MAX_GROUPS) {\n        return -1;\n    }\n    int group_id = abm->next_group_id++;\n    BlockGroup *group = &abm->groups[group_id];\n    memset(group, 0, sizeof(BlockGroup));\n    group->block_count = 0;\n    group->committed = false;\n    group->applied = false;\n    group->checksum = 0;\n    abm->group_count++;\n    return group_id;\n}\n\nbool abm_add_block(AtomicBlockMgr *abm, int group_id, int block_id, const uint8_t *data) {\n    if (!abm || !data || group_id < 0 || group_id >= MAX_GROUPS) {\n        return false;\n    }\n    BlockGroup *group = &abm->groups[group_id];\n    if (group->block_count >= MAX_GROUP_SIZE || group->committed) {\n        return false;\n    }\n    int index = group->block_count;\n    group->block_ids[index] = block_id;\n    memcpy(group->data[index], data, BLOCK_SIZE);\n    group->block_count++;\n    return true;\n}\n\nbool abm_commit_group(AtomicBlockMgr *abm, int group_id) {\n    if (!abm || group_id < 0 || group_id >= MAX_GROUPS) {\n        return false;\n    }\n    BlockGroup *group = &abm->groups[group_id];\n    if (group->committed) {\n        return true; // Already committed\n    }\n    if (group->block_count == 0) {\n        group->committed = true;\n        return true;\n    }\n    group->checksum = compute_checksum(group);\n    group->committed = true;\n    return true;\n}\n\nbool abm_apply_group(AtomicBlockMgr *abm, int group_id) {\n    if (!abm || group_id < 0 || group_id >= MAX_GROUPS) {\n        return false;\n    }\n    BlockGroup *group = &abm->groups[group_id];\n    if (!group->committed || group->applied) {\n        return false;\n    }\n    // Verify checksum before applying\n    if (compute_checksum(group) != group->checksum) {\n        return false;\n    }\n    for (int i = 0; i < group->block_count; ++i) {\n        int block_id = group->block_ids[i];\n        if (block_id >= 0 && block_id < 1024) {\n            memcpy(abm->disk[block_id], group->data[i], BLOCK_SIZE);\n        }\n    }\n    group->applied = true;\n    return true;\n}\n\nint abm_recover(AtomicBlockMgr *abm) {\n    if (!abm) return 0;\n    int applied_count = 0;\n    for (int i = 0; i < MAX_GROUPS; ++i) {\n        BlockGroup *group = &abm->groups[i];\n        if (group->committed && !group->applied) {\n            if (abm_apply_group(abm, i)) {\n                applied_count++;\n            }\n        }\n    }\n    return applied_count;\n}\n\nbool abm_read_block(AtomicBlockMgr *abm, int block_id, uint8_t *out) {\n    if (!abm || !out || block_id < 0 || block_id >= 1024) {\n        return false;\n    }\n    memcpy(out, abm->disk[block_id], BLOCK_SIZE);\n    return true;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "passed": 13,
+    "total": 13,
+    "compiled": true,
+    "student_time": 2.8e-05,
+    "reference_time": 2.2e-05,
+    "time_ratio": 1.2727272727272727,
+    "output": "Test 1: Initialize block manager... PASS\nTest 2: Begin and add blocks to group... PASS\nTest 3: Commit and apply group... PASS\nTest 4: Multiple blocks in group... PASS\nTest 5: Uncommitted group not visible... PASS\nTest 6: Recovery of committed groups... PASS\nTest 7: Apply uncommitted group fails... PASS\nTest 8: Multiple concurrent groups... PASS\nTest 9: Max blocks in single group... PASS\nTest 10: Stress test - 30 groups with multiple blocks each... PASS\nTest 11: Recovery with mixed committed and uncommitted groups... PASS\nTest 12: Interleaved group operations... PASS\nTest 13: Overwrite same block in different groups... PASS\n\nScore: 13/13\nPERF_TIME: 0.000028\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

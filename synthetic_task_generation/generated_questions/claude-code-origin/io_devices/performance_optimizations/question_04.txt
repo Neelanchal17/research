@@ -1,0 +1,230 @@
+# Performance Optimization Question 4: I/O Request Merging
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** I/O Devices, Request Merging, Performance
+**Language:** C
+
+**Performance Metric:** Request merge ratio (original requests / merged requests)
+**Measurement Method:** Track total submitted requests vs actual device submissions
+**Baseline:** 1.0 (no merging, each request submitted individually)
+**Target:** >5.0 merge ratio for sequential workloads
+
+**Potential Optimization Methods:**
+- Maintain pending request list sorted by offset
+- Merge adjacent requests of same type (read/read or write/write)
+- Gap-tolerant merging for nearly-adjacent requests
+- Respect maximum merge size limit
+
+**Task:**
+Implement an I/O request merger that combines adjacent requests to reduce overhead.
+
+**Unoptimized Code:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+/* No merging - submits each request individually */
+struct simple_request {
+    uint64_t offset;
+    uint32_t size;
+    bool is_read;
+};
+
+int submit_single(struct simple_request *req) {
+    /* Submit directly to device - no merging */
+    return device_submit(req->offset, req->size, req->is_read);
+}
+```
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_PENDING_REQUESTS 256
+
+struct io_request {
+    uint64_t offset;
+    uint32_t size;
+    bool is_read;
+    int request_id;
+};
+
+struct merged_request {
+    uint64_t offset;
+    uint32_t size;
+    bool is_read;
+    int original_ids[MAX_PENDING_REQUESTS];
+    int original_count;
+};
+
+struct io_merger {
+    uint32_t max_merge_size;
+    uint32_t max_gap;
+
+    struct io_request pending[MAX_PENDING_REQUESTS];
+    int pending_count;
+    int next_request_id;
+
+    uint64_t total_submitted;
+    uint64_t total_merged;
+    uint64_t total_merged_size;
+};
+
+/* Initialize merger with max merge size and max gap tolerance */
+void merger_init(struct io_merger *m, uint32_t max_merge_size, uint32_t max_gap);
+
+/* Submit request. Returns request ID.
+ * Merge rules:
+ * - Same operation type (read/read or write/write)
+ * - Adjacent or within gap tolerance
+ * - Combined size <= max_merge_size
+ */
+int merger_submit(struct io_merger *m, uint64_t offset, uint32_t size, bool is_read);
+
+/* Flush pending requests and return merged requests.
+ * Returns number of merged requests written to output array.
+ */
+int merger_flush(struct io_merger *m, struct merged_request *output, int max_output);
+
+/* Get merge ratio (submitted / merged) */
+double merger_get_merge_ratio(struct io_merger *m);
+
+/* Get average merged request size */
+double merger_get_avg_request_size(struct io_merger *m);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_PENDING_REQUESTS 256
+
+struct io_request {
+    uint64_t offset;
+    uint32_t size;
+    bool is_read;
+    int request_id;
+};
+
+struct merged_request {
+    uint64_t offset;
+    uint32_t size;
+    bool is_read;
+    int original_ids[MAX_PENDING_REQUESTS];
+    int original_count;
+};
+
+struct io_merger {
+    uint32_t max_merge_size;
+    uint32_t max_gap;
+
+    struct io_request pending[MAX_PENDING_REQUESTS];
+    int pending_count;
+    int next_request_id;
+
+    uint64_t total_submitted;
+    uint64_t total_merged;
+    uint64_t total_merged_size;
+};
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct io_merger m;
+    struct merged_request output[256];
+
+    /* Test 1: Sequential read merging */
+    merger_init(&m, 65536, 0);
+    for (int i = 0; i < 100; i++) {
+        merger_submit(&m, i * 4096, 4096, true);
+    }
+    int merged_count = merger_flush(&m, output, 256);
+    double ratio = merger_get_merge_ratio(&m);
+    if (ratio >= 5.0) {
+        printf("Test 1 (sequential merge ratio %.2f): PASS\n", ratio);
+        passed++;
+    } else {
+        printf("Test 1 (sequential merge ratio %.2f): FAIL (target: >=5.0)\n", ratio);
+    }
+
+    /* Test 2: Check merged request sizes */
+    merger_init(&m, 65536, 0);
+    for (int i = 0; i < 100; i++) {
+        merger_submit(&m, i * 4096, 4096, true);
+    }
+    merger_flush(&m, output, 256);
+    double avg_size = merger_get_avg_request_size(&m);
+    if (avg_size >= 20480) {
+        printf("Test 2 (avg merged size %.0f): PASS\n", avg_size);
+        passed++;
+    } else {
+        printf("Test 2 (avg merged size %.0f): FAIL (target: >=20480)\n", avg_size);
+    }
+
+    /* Test 3: Mixed read/write - should not merge across R/W boundary */
+    merger_init(&m, 65536, 0);
+    merger_submit(&m, 0, 4096, true);     /* Read */
+    merger_submit(&m, 4096, 4096, false); /* Write - should not merge */
+    merged_count = merger_flush(&m, output, 256);
+    if (merged_count >= 2) {
+        printf("Test 3 (R/W boundary, %d merged): PASS\n", merged_count);
+        passed++;
+    } else {
+        printf("Test 3 (R/W boundary, %d merged): FAIL (should be >=2)\n", merged_count);
+    }
+
+    /* Test 4: Gap tolerance test */
+    merger_init(&m, 65536, 4096);  /* Allow 4KB gap */
+    merger_submit(&m, 0, 4096, true);
+    merger_submit(&m, 8192, 4096, true);  /* 4KB gap */
+    merged_count = merger_flush(&m, output, 256);
+    if (merged_count == 1) {
+        printf("Test 4 (gap tolerance, merged to 1): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (gap tolerance, %d requests): FAIL (should merge to 1)\n", merged_count);
+    }
+
+    /* Test 5: Max size limit */
+    merger_init(&m, 16384, 0);  /* Max 16KB */
+    for (int i = 0; i < 10; i++) {
+        merger_submit(&m, i * 4096, 4096, true);  /* 40KB total */
+    }
+    merged_count = merger_flush(&m, output, 256);
+    /* Should create multiple merged requests due to size limit */
+    if (merged_count >= 2 && merged_count <= 4) {
+        printf("Test 5 (max size limit, %d merged): PASS\n", merged_count);
+        passed++;
+    } else {
+        printf("Test 5 (max size limit, %d merged): FAIL (expected 2-4)\n", merged_count);
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed >= 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2")
+    if not result.success:
+        return {"score": 0, "error": "Compilation failed"}
+
+    return {
+        "score": result.passed / 5,
+        "passed": result.passed,
+        "total": 5
+    }
+```
+
+**Scoring:**
+- Each test: 20%
+- Pass threshold: 4/5 tests (80%)

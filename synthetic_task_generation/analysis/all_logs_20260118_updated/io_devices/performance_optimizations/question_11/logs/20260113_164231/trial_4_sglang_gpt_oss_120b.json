@@ -1,0 +1,23 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-13T17:20:57.886754",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "io_devices/performance_optimizations/question_11",
+  "input_tokens": 944,
+  "output_tokens": 1184,
+  "llm_response": {
+    "code": "#include <stdlib.h>\n#include <string.h>\n#include <stdint.h>\n#include <limits.h>\n\n/* Initialize tuner with min/max queue depth and target latency */\nvoid tuner_init(struct qd_tuner *t, int min_qd, int max_qd, int target_latency_us)\n{\n    if (!t)\n        return;\n    t->min_qd = min_qd;\n    t->max_qd = max_qd;\n    t->target_latency_us = target_latency_us;\n    t->current_qd = min_qd;\n    t->recommended_qd = min_qd;\n    t->sample_count = 0;\n    t->sample_index = 0;\n    t->total_latency_us = 0;\n    t->completion_count = 0;\n    memset(t->latency_samples, 0, sizeof(t->latency_samples));\n}\n\n/* Record a completion with its latency */\nvoid tuner_record_completion(struct qd_tuner *t, int latency_us)\n{\n    if (!t)\n        return;\n    // Update statistics\n    t->total_latency_us += (uint64_t)latency_us;\n    t->completion_count++;\n\n    // Store sample in circular buffer\n    if (t->sample_count < MAX_LATENCY_SAMPLES) {\n        t->latency_samples[t->sample_index++] = latency_us;\n        t->sample_count++;\n    } else {\n        t->latency_samples[t->sample_index++] = latency_us;\n        if (t->sample_index >= MAX_LATENCY_SAMPLES)\n            t->sample_index = 0;\n    }\n\n    // Recalculate recommended qd based on latest avg latency\n    double avg = (double)t->total_latency_us / t->completion_count;\n    if (avg > t->target_latency_us) {\n        // latency too high, decrease queue depth\n        if (t->current_qd > t->min_qd)\n            t->recommended_qd = t->current_qd - 1;\n        else\n            t->recommended_qd = t->min_qd;\n    } else {\n        // latency within target; try to increase\n        if (t->current_qd < t->max_qd)\n            t->recommended_qd = t->current_qd + 1;\n        else\n            t->recommended_qd = t->max_qd;\n    }\n}\n\n/* Get P99.5\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\n * Compute the 99th percentile latency from the stored samples.\n * If there are fewer than 100 samples, simply return the max observed.\n */\nint tuner_get_p99_latency(struct qd_tuner *t)\n{\n    if (!t || t->sample_count == 0)\n        return 0;\n    // Copy samples to a temporary array for sorting\n    int *tmp = (int *)malloc(t->sample_count * sizeof(int));\n    if (!tmp)\n        return 0;\n    for (int i = 0; i < t->sample_count; ++i) {\n        int idx = (t->sample_index - t->sample_count + i + MAX_LATENCY_SAMPLES) % MAX_LATENCY_SAMPLES;\n        tmp[i] = t->latency_samples[idx];\n    }\n    // Simple insertion sort (sample count <= 1000)\n    for (int i = 1; i < t->sample_count; ++i) {\n        int key = tmp[i];\n        int j = i - 1;\n        while (j >= 0 && tmp[j] > key) {\n            tmp[j + 1] = tmp[j];\n            --j;\n        }\n        tmp[j + 1] = key;\n    }\n    // 99th percentile index\n    int idx = (int)((double)t->sample_count * 0.99);\n    if (idx >= t->sample_count)\n        idx = t->sample_count - 1;\n    int p99 = tmp[idx];\n    free(tmp);\n    return p99;\n}\n\n/* Get current average latency */\nint tuner_get_avg_latency(struct qd_tuner *t)\n{\n    if (!t || t->completion_count == 0)\n        return 0;\n    return (int)((double)t->total_latency_us / t->completion_count);\n}\n\n/* Get recommended queue depth based on observed latency */\nint tuner_get_recommended_qd(struct qd_tuner *t)\n{\n    if (!t)\n        return -1;\n    // Simple heuristic: if p99 latency > target, reduce; else increase within bounds\n    int p99 = tuner_get_p99_latency(t);\n    if (p99 > t->target_latency_us) {\n        if (t->current_qd > t->min_qd)\n            t->recommended_qd = t->current_qd - 1;\n    } else {\n        if (t->current_qd < t->max_qd)\n            t->recommended_qd = t->current_qd + 1;\n    }\n    return t->recommended_qd;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1 (increase QD from underutilized, rec=2): PASS\nTest 2 (decrease QD from overloaded, rec=1): PASS\nTest 3 (stability, delta=0): PASS\nTest 4 (P99 tracking 500 us): PASS\nTest 5 (bounds respected, rec=4): PASS\nScore: 5/5\n"
+  },
+  "error": null,
+  "prompt_length": 3270,
+  "total_tokens": 2128
+}

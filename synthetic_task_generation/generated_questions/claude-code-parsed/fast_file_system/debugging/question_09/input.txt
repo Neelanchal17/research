@@ -1,0 +1,180 @@
+# Debugging Question 9: Journal Implementation Issue
+
+## Background
+When blocks are freed in ext2, adjacent free blocks should be tracked together to enable larger contiguous allocations. Journaling filesystems like ext3/ext4 use a journal to record operations before committing them to disk. Proper journal management ensures data consistency and crash recovery.
+
+## Linux Source Files to Reference
+- `fs/ext2/balloc.c` - ext2_free_blocks(), block freeing
+- `fs/ext4/mballoc.c` - ext4_mb_free_blocks(), buddy allocator merging
+- `include/linux/ext2_fs.h` - Block group bitmap operations
+- `fs/ext4/extents.c` - ext4_ext_try_to_merge()
+
+## Context
+Growing a file by appending fragments causes the file to have more blocks than expected. Some space is wasted.
+
+
+## Buggy Code
+
+The following code contains a bug:
+
+```c
+ 1  #include <stdio.h>
+ 2  #include <stdint.h>
+ 3  #include <string.h>
+ 4
+ 5  #define J_COMMIT 1
+ 6  #define J_DATA 2
+ 7
+ 8  struct journal_block {
+ 9      uint32_t sequence;
+10      uint32_t type;
+11      uint32_t blocknr;
+12      char data[64];
+13  };
+14
+15  struct journal {
+16      struct journal_block *blocks;
+17      int capacity;
+18      int head;
+19      int tail;
+20      uint32_t next_sequence;
+21  };
+22
+23  int journal_start(struct journal *j) {
+24      return j->next_sequence++;
+25  }
+26
+27  int journal_log_block(struct journal *j, int txn, uint32_t blocknr, const char *data, size_t len) {
+28      if (j->head >= j->capacity) return -1;
+29
+30      j->blocks[j->head].sequence = txn;
+31      j->blocks[j->head].type = J_DATA;
+32      j->blocks[j->head].blocknr = blocknr;
+33      if (len > 64) len = 64;
+34      memcpy(j->blocks[j->head].data, data, len);
+35      j->head++;
+36      return 0;
+37  }
+38
+39  int journal_commit(struct journal *j, int txn) {
+40      if (j->head >= j->capacity) return -1;
+41      j->blocks[j->head].sequence = txn;
+42      j->blocks[j->head].type = J_COMMIT;
+43      j->head++;
+44      return 0;
+45  }
+46
+47  int journal_replay(struct journal *j) {
+48      int replayed = 0;
+49      for (int i = j->tail; i < j->head; i++) {
+50          if (j->blocks[i].type == J_DATA) {
+51              replayed++;
+52          }
+53      }
+54      j->tail = j->head;
+55      return replayed;
+56  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Fragment count calculation overflow at line 23
+B) Journal capacity not checked properly at lines 27-36 - data logged without verifying transaction commit record has space
+C) Block alignment padding at line 33
+D) Extent merging not triggered at line 30
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+## Required API
+
+The following types and structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined types and structs (DO NOT REDEFINE):**
+
+```c
+/* Standard includes already provided */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+/* Kernel-style type aliases */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+/* Constants */
+#define J_COMMIT 1
+#define J_DATA 2
+
+/* Structs */
+struct journal_block {
+    uint32_t sequence;
+    uint32_t type;
+    uint32_t blocknr;
+    char data[64];
+};
+
+struct journal {
+    struct journal_block *blocks;
+    int capacity;
+    int head;
+    int tail;
+    uint32_t next_sequence;
+};
+
+/**
+ * Start a new journal transaction and return its sequence number.
+ * @param j Pointer to the journal structure. Must not be NULL.
+ * @return New transaction sequence number.
+ */
+int journal_start(struct journal *j);
+
+/**
+ * Commit a transaction by writing a commit record to the journal.
+ * @param j Pointer to the journal structure. Must not be NULL.
+ * @param txn Transaction sequence number to commit.
+ * @return 0 on success, -1 if journal is full.
+ */
+int journal_commit(struct journal *j, int txn);
+
+/**
+ * Replay committed transactions from the journal.
+ * @param j Pointer to the journal structure. Must not be NULL.
+ * @return Number of data blocks replayed.
+ */
+int journal_replay(struct journal *j);
+
+/**
+ * Log a block modification to the journal for a given transaction.
+ * @param j Pointer to the journal structure. Must not be NULL.
+ * @param txn Transaction sequence number to associate with this log entry.
+ * @param blocknr Block number being modified.
+ * @param data Pointer to the data to log. Must not be NULL.
+ * @param len Length of the data to log in bytes.
+ * @return 0 on success, -1 if journal is full.
+ */
+int journal_log_block(struct journal *j, int txn, uint32_t blocknr, const char *data, size_t len);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

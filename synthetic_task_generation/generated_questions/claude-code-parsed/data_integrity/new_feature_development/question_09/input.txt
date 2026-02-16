@@ -1,0 +1,200 @@
+# New Feature Development Question 9: Application-Aware Integrity for VFS
+
+## Background
+Modern storage systems require comprehensive data integrity protection. The Linux kernel's Virtual File System (VFS) layer provides hooks for file type detection and validation. Application-specific validators can provide semantic validation beyond bit-level checksums, detecting logical corruption that checksums cannot catch.
+
+## Linux Source Files Reference
+- fs/read_write.c - VFS read/write operations
+- include/linux/fs.h - VFS structures
+- fs/xattr.c - Extended attributes for metadata
+
+## Feature Request
+Design an integrity system that understands application data semantics for better corruption detection.
+
+## Requirements
+- Application-specific validation rules
+- Semantic checksums beyond bit-level
+- API for applications to register validators
+- Graceful degradation for unknown formats
+
+## Expected Design
+```c
+/* Kernel-compatible application-aware integrity design */
+#include <linux/fs.h>
+#include <linux/list.h>
+
+#define MAX_FORMAT_VALIDATORS 32
+
+struct format_validator;
+
+typedef bool (*format_detect_fn)(const void *data, size_t len,
+                                  const char *filename);
+typedef int (*format_validate_fn)(const void *data, size_t len);
+
+struct format_validator {
+    struct list_head list;
+    char name[32];
+    format_detect_fn detect;
+    format_validate_fn validate_format;
+    format_validate_fn validate_semantic;
+};
+
+struct app_aware_integrity {
+    struct list_head validators;
+    rwlock_t lock;
+    atomic_t unknown_format_count;
+    bool strict_mode;  /* Fail on unknown formats */
+};
+
+struct validation_result {
+    bool checksum_valid;
+    bool format_valid;
+    bool semantic_valid;
+    const char *detected_format;
+    int error_code;
+};
+
+/*
+ * aai_init - Initialize application-aware integrity
+ * @aai: context structure
+ */
+static void aai_init(struct app_aware_integrity *aai)
+{
+    INIT_LIST_HEAD(&aai->validators);
+    rwlock_init(&aai->lock);
+    atomic_set(&aai->unknown_format_count, 0);
+    aai->strict_mode = false;
+}
+
+/*
+ * aai_register_validator - Register format-specific validator
+ * @aai: context structure
+ * @name: format name (e.g., "jpeg", "sqlite")
+ * @detect: detection function
+ * @validate_format: format validation function
+ * @validate_semantic: semantic validation function (optional)
+ *
+ * Return: 0 on success (validator registered). -1 if allocation fails.
+ */
+static int aai_register_validator(struct app_aware_integrity *aai,
+                                   const char *name,
+                                   format_detect_fn detect,
+                                   format_validate_fn validate_format,
+                                   format_validate_fn validate_semantic)
+{
+    struct format_validator *fv;
+
+    fv = kmalloc(sizeof(*fv), GFP_KERNEL);
+    if (!fv)
+        return -1;
+
+    strscpy(fv->name, name, sizeof(fv->name));
+    fv->detect = detect;
+    fv->validate_format = validate_format;
+    fv->validate_semantic = validate_semantic;
+
+    write_lock(&aai->lock);
+    list_add_tail(&fv->list, &aai->validators);
+    write_unlock(&aai->lock);
+
+    return 0;
+}
+
+/*
+ * aai_validate - Perform multi-level validation
+ * @aai: context structure
+ * @data: file data
+ * @len: data length
+ * @filename: optional filename for detection
+ * @result: output validation result
+ *
+ * Return: 0 on completion (validation results populated in result struct).
+ *         Result contains checksum_valid, format_valid, semantic_valid flags
+ *         and detected_format name.
+ */
+static int aai_validate(struct app_aware_integrity *aai,
+                         const void *data, size_t len,
+                         const char *filename,
+                         struct validation_result *result)
+{
+    struct format_validator *fv;
+    const char *detected = "unknown";
+
+    memset(result, 0, sizeof(*result));
+
+    /* Level 1: Bitwise checksum (always) */
+    result->checksum_valid = true;  /* Assumed verified by caller */
+
+    /* Detect format */
+    read_lock(&aai->lock);
+    list_for_each_entry(fv, &aai->validators, list) {
+        if (fv->detect && fv->detect(data, len, filename)) {
+            detected = fv->name;
+
+            /* Level 2: Format validation */
+            if (fv->validate_format)
+                result->format_valid = (fv->validate_format(data, len) == 0);
+
+            /* Level 3: Semantic validation */
+            if (fv->validate_semantic)
+                result->semantic_valid = (fv->validate_semantic(data, len) == 0);
+
+            break;
+        }
+    }
+    read_unlock(&aai->lock);
+
+    result->detected_format = detected;
+
+    if (strcmp(detected, "unknown") == 0)
+        atomic_inc(&aai->unknown_format_count);
+
+    return 0;
+}
+
+/* Example: JPEG validator */
+static bool jpeg_detect(const void *data, size_t len, const char *filename)
+{
+    const u8 *d = data;
+    if (len < 4)
+        return false;
+    return d[0] == 0xFF && d[1] == 0xD8;  /* JPEG SOI marker */
+}
+
+/* Return: 0 if valid JPEG format (SOI and EOI markers present).
+ *         -1 if format validation fails.
+ */
+static int jpeg_validate_format(const void *data, size_t len)
+{
+    const u8 *d = data;
+    /* Check SOI and EOI markers */
+    if (len < 4)
+        return -1;
+    if (d[0] != 0xFF || d[1] != 0xD8)
+        return -1;
+    if (d[len-2] != 0xFF || d[len-1] != 0xD9)
+        return -1;
+    return 0;
+}
+```
+
+## Linux Source Files to Modify
+- fs/read_write.c (integrate app_aware_integrity validation)
+
+## Evaluation Criteria
+- Extensible validator architecture (30%)
+- Multi-level validation (30%)
+- Format detection (20%)
+- Graceful fallback (20%)
+
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

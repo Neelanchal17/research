@@ -1,0 +1,39 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T01:20:25.750123",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "data_integrity/performance_optimizations/question_05",
+  "input_tokens": 898,
+  "output_tokens": 2927,
+  "total_tokens": 3825,
+  "prompt_length": 3615,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n\n/* CRC-32 table for software computation (matches kernel's crc32_le) */\nstatic uint32_t crc32_table[256];\nstatic int crc32_table_initialized = 0;\n\nstatic void init_crc32_table(void) {\n    if (crc32_table_initialized) return;\n    \n    uint32_t polynomial = 0xEDB88320;\n    for (int i = 0; i < 256; i++) {\n        uint32_t c = i;\n        for (int j = 0; j < 8; j++) {\n            if (c & 1)\n                c = (c >> 1) ^ polynomial;\n            else\n                c >>= 1;\n        }\n        crc32_table[i] = c;\n    }\n    crc32_table_initialized = 1;\n}\n\n/* Software CRC-32 implementation (matching kernel's crc32_le) */\nstatic uint32_t crc32(uint32_t crc, const uint8_t *data, size_t len) {\n    if (!crc32_table_initialized) init_crc32_table();\n    \n    crc = ~crc;\n    while (len--) {\n        crc = crc32_table[(crc ^ *data++) & 0xFF] ^ (crc >> 8);\n    }\n    return ~crc;\n}\n\n/*\n * Optimized incremental CRC update for partial block modifications.\n * Uses property: CRC(A \u2295 B) = CRC(A) \u2295 CRC(B) for aligned data.\n * For unaligned portions, falls back to full recomputation.\n */\nuint32_t incremental_crc_update(uint32_t old_crc,\n                                const uint8_t *old_data, size_t old_len,\n                                const uint8_t *new_data, size_t new_len,\n                                size_t offset, size_t block_size) {\n    /* Validate inputs */\n    if (!old_data || !new_data || old_len != new_len || \n        offset + old_len > block_size) {\n        /* Invalid parameters - fall back to full recompute */\n        return 0; /* Indicate error */\n    }\n    \n    /* Check if modification is aligned to 4-byte boundary (CRC-32 requirement) */\n    if ((offset % 4 != 0) || (old_len % 4 != 0)) {\n        /* Unaligned access - fall back to full recompute */\n        return 0;\n    }\n    \n    /* Allocate temporary buffers for aligned portions */\n    uint8_t *old_chunk = malloc(old_len);\n    uint8_t *new_chunk = malloc(old_len);\n    if (!old_chunk || !new_chunk) {\n        free(old_chunk);\n        free(new_chunk);\n        return 0; /* Allocation failure - fall back */\n    }\n    \n    /* Prepare zero-padded chunks for CRC calculation */\n    memset(old_chunk, 0, old_len);\n    memset(new_chunk, 0, old_len);\n    \n    /* Copy only the changed portion at aligned offset within chunks */\n    memcpy(old_chunk, old_data, old_len);\n    memcpy(new_chunk, new_data, old_len);\n    \n    /* Calculate CRC contributions of the changed portions */\n    uint32_t old_contrib = crc32(0, old_chunk, old_len);\n    uint32_t new_contrib = crc32(0, new_chunk, old_len);\n    \n    /* Apply incremental update formula: new_crc = old_crc \u2295 old_contrib \u2295 new_contrib */\n    uint32_t new_crc = old_crc ^ old_contrib ^ new_contrib;\n    \n    free(old_chunk);\n    free(new_chunk);\n    return new_crc;\n}\n\n/* Wrapper function for dm-integrity integration */\nint dm_integrity_update_checksum(uint32_t *current_crc, const uint8_t *block_data,\n                                 const uint8_t *new_data, size_t data_offset,\n                                 size_t data_len, size_t block_size) {\n    /* Extract old data from current block */\n    uint8_t *old_chunk = malloc(data_len);\n    if (!old_chunk) return -ENOMEM;\n    \n    memcpy(old_chunk, block_data + data_offset, data_len);\n    \n    /* Attempt incremental update */\n    uint32_t new_crc = incremental_crc_update(*current_crc, \n                                              old_chunk, data_len,\n                                              new_data, data_len,\n                                              data_offset, block_size);\n    \n    free(old_chunk);\n    \n    if (new_crc == 0) {\n        /* Fallback: full block recomputation */\n        uint8_t *updated_block = malloc(block_size);\n        if (!updated_block) return -ENOMEM;\n        \n        memcpy(updated_block, block_data, block_size);\n        memcpy(updated_block + data_offset, new_data, data_len);\n        \n        *current_crc = crc32(0, updated_block, block_size);\n        free(updated_block);\n    } else {\n        *current_crc = new_crc;\n    }\n    \n    return 0;\n}"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "algorithm_covered": true,
+    "performance_covered": false,
+    "edge_cases_covered": true,
+    "algorithm_keywords_found": [
+      "incremental",
+      "partial",
+      "property",
+      "crc",
+      "padded",
+      "offset",
+      "update"
+    ],
+    "performance_keywords_found": [],
+    "edge_case_keywords_found": [
+      "boundary",
+      "unaligned",
+      "chunk"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

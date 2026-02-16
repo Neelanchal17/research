@@ -1,0 +1,25 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-16T08:38:18.515816",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "crash_consistency/performance_optimizations/question_08",
+  "input_tokens": 780,
+  "output_tokens": 4090,
+  "total_tokens": 4870,
+  "prompt_length": 3240,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <math.h>\n\ndouble ct_estimate_recovery_time(CheckpointTuner *ct) {\n    if (ct == NULL || ct->history_count == 0) {\n        return 0.0;\n    }\n    \n    double avg_journal_usage = 0.0;\n    double avg_write_rate = 0.0;\n    \n    for (int i = 0; i < ct->history_count; i++) {\n        avg_journal_usage += ct->history[i].journal_usage_pct;\n        avg_write_rate += ct->history[i].write_rate_mbps;\n    }\n    \n    avg_journal_usage /= ct->history_count;\n    avg_write_rate /= ct->history_count;\n    \n    if (avg_write_rate <= 0.0) {\n        return 0.0;\n    }\n    \n    double journal_used_mb = (avg_journal_usage / 100.0) * ct->journal_size_mb;\n    double recovery_time_sec = (journal_used_mb * 8.0) / avg_write_rate;\n    \n    return recovery_time_sec * 1000.0;\n}\n\ndouble ct_get_optimal_interval(CheckpointTuner *ct) {\n    if (ct == NULL || ct->history_count == 0) {\n        return ct->current_interval_ms;\n    }\n    \n    double estimated_recovery_ms = ct_estimate_recovery_time(ct);\n    double safety_factor = 1.0;\n    \n    if (estimated_recovery_ms > ct->target_recovery_ms) {\n        safety_factor = ct->target_recovery_ms / estimated_recovery_ms;\n    }\n    \n    double new_interval = ct->current_interval_ms * safety_factor;\n    \n    double avg_write_rate = 0.0;\n    for (int i = 0; i < ct->history_count; i++) {\n        avg_write_rate += ct->history[i].write_rate_mbps;\n    }\n    avg_write_rate /= ct->history_count;\n    \n    if (avg_write_rate > 100.0) {\n        new_interval *= 0.8;\n    } else if (avg_write_rate < 10.0) {\n        new_interval *= 1.2;\n    }\n    \n    if (new_interval < ct->min_interval_ms) {\n        new_interval = ct->min_interval_ms;\n    }\n    if (new_interval > ct->max_interval_ms) {\n        new_interval = ct->max_interval_ms;\n    }\n    \n    if (ct->history_count >= 10) {\n        double last_recovery = ct->history[ct->history_count - 1].recovery_time_ms;\n        if (last_recovery > ct->target_recovery_ms * 1.5) {\n            new_interval *= 0.7;\n        } else if (last_recovery < ct->target_recovery_ms * 0.5) {\n            new_interval *= 1.3;\n        }\n    }\n    \n    return new_interval;\n}\n\nvoid ct_init(CheckpointTuner *ct, double min_ms, double max_ms, double target_recovery_ms, uint64_t journal_mb) {\n    if (ct == NULL) {\n        return;\n    }\n    \n    memset(ct, 0, sizeof(CheckpointTuner));\n    \n    ct->min_interval_ms = min_ms;\n    ct->max_interval_ms = max_ms;\n    ct->target_recovery_ms = target_recovery_ms;\n    ct->journal_size_mb = journal_mb;\n    \n    if (ct->target_recovery_ms > 0) {\n        ct->current_interval_ms = ct->target_recovery_ms * 0.5;\n    } else {\n        ct->current_interval_ms = 5000.0;\n    }\n    \n    if (ct->current_interval_ms < ct->min_interval_ms) {\n        ct->current_interval_ms = ct->min_interval_ms;\n    }\n    if (ct->current_interval_ms > ct->max_interval_ms) {\n        ct->current_interval_ms = ct->max_interval_ms;\n    }\n}\n\nvoid ct_record_sample(CheckpointTuner *ct, double write_rate, uint64_t journal_pct) {\n    if (ct == NULL || write_rate < 0.0 || journal_pct > 100) {\n        return;\n    }\n    \n    WorkloadSample new_sample;\n    new_sample.write_rate_mbps = write_rate;\n    new_sample.journal_usage_pct = journal_pct;\n    \n    double journal_used_mb = (journal_pct / 100.0) * ct->journal_size_mb;\n    double recovery_time_sec = 0.0;\n    \n    if (write_rate > 0.0) {\n        recovery_time_sec = (journal_used_mb * 8.0) / write_rate;\n    }\n    new_sample.recovery_time_ms = recovery_time_sec * 1000.0;\n    \n    if (ct->history_count < HISTORY_SIZE) {\n        ct->history[ct->history_count] = new_sample;\n        ct->history_count++;\n    } else {\n        memmove(ct->history, ct->history + 1, sizeof(WorkloadSample) * (HISTORY_SIZE - 1));\n        ct->history[HISTORY_SIZE - 1] = new_sample;\n    }\n    \n    if (ct->history_count >= 3) {\n        ct->current_interval_ms = ct_get_optimal_interval(ct);\n    }\n}\n"
+  },
+  "score": 0.8,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8,
+    "passed": 4,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Initialize checkpoint tuner... PASS\nTest 2: Record workload samples... PASS\nTest 3: High write rate -> shorter interval... PASS\nTest 4: Low write rate -> longer interval... FAIL\nTest 5: Recovery time estimation... PASS\n\nScore: 4/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

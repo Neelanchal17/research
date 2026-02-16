@@ -1,0 +1,195 @@
+# New Feature Development Question 12: Delayed Allocation
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** File System Implementation, Delayed Allocation, Write Optimization
+**Language:** C
+
+**Task:**
+Implement delayed allocation (delalloc) that postpones block allocation until
+data is actually flushed to disk, allowing better contiguous allocation.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define BLOCK_SIZE 512
+#define MAX_PENDING 64
+
+struct pending_write {
+    int file_id;
+    uint32_t offset;
+    uint32_t length;
+    uint8_t data[BLOCK_SIZE];
+    bool valid;
+};
+
+struct delalloc_state {
+    struct pending_write pending[MAX_PENDING];
+    int pending_count;
+    uint32_t reserved_blocks;
+    uint32_t allocated_blocks;
+};
+
+void delalloc_init(struct delalloc_state *da);
+int delalloc_reserve(struct delalloc_state *da, int file_id, uint32_t offset, const void *data, uint32_t len);
+int delalloc_flush(struct delalloc_state *da, int file_id);
+int delalloc_flush_all(struct delalloc_state *da);
+uint32_t delalloc_pending_blocks(struct delalloc_state *da, int file_id);
+uint32_t delalloc_total_reserved(struct delalloc_state *da);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define BLOCK_SIZE 64
+#define MAX_PENDING 16
+
+struct pending_write {
+    int file_id;
+    uint32_t offset;
+    uint32_t length;
+    uint8_t data[BLOCK_SIZE];
+    bool valid;
+};
+
+struct delalloc_state {
+    struct pending_write pending[MAX_PENDING];
+    int pending_count;
+    uint32_t reserved_blocks;
+    uint32_t allocated_blocks;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct delalloc_state da;
+    uint8_t data[BLOCK_SIZE];
+    int passed = 0;
+
+    delalloc_init(&da);
+    memset(data, 0xAA, BLOCK_SIZE);
+
+    /* Test 1: Reserve increases pending */
+    delalloc_reserve(&da, 1, 0, data, BLOCK_SIZE);
+    delalloc_reserve(&da, 1, BLOCK_SIZE, data, BLOCK_SIZE);
+    if (delalloc_pending_blocks(&da, 1) == 2) {
+        printf("Test 1 (reserve): PASS\n"); passed++;
+    } else { printf("Test 1 (reserve): FAIL\n"); }
+
+    /* Test 2: Total reserved tracked */
+    delalloc_reserve(&da, 2, 0, data, BLOCK_SIZE);
+    if (delalloc_total_reserved(&da) == 3) {
+        printf("Test 2 (total): PASS\n"); passed++;
+    } else { printf("Test 2 (total): FAIL\n"); }
+
+    /* Test 3: Flush converts to allocated */
+    int flushed = delalloc_flush(&da, 1);
+    if (flushed == 2 && delalloc_pending_blocks(&da, 1) == 0) {
+        printf("Test 3 (flush): PASS\n"); passed++;
+    } else { printf("Test 3 (flush %d): FAIL\n", flushed); }
+
+    /* Test 4: Flush all */
+    delalloc_reserve(&da, 3, 0, data, BLOCK_SIZE);
+    delalloc_flush_all(&da);
+    if (delalloc_total_reserved(&da) == 0) {
+        printf("Test 4 (flush all): PASS\n"); passed++;
+    } else { printf("Test 4 (flush all): FAIL\n"); }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void delalloc_init(struct delalloc_state *da) {
+    memset(da, 0, sizeof(struct delalloc_state));
+    da->pending_count = 0;
+    da->reserved_blocks = 0;
+    da->allocated_blocks = 0;
+}
+
+int delalloc_reserve(struct delalloc_state *da, int file_id, uint32_t offset, const void *data, uint32_t len) {
+    if (da->pending_count >= MAX_PENDING) return -1;
+    if (len > BLOCK_SIZE) len = BLOCK_SIZE;
+
+    int slot = da->pending_count++;
+    da->pending[slot].file_id = file_id;
+    da->pending[slot].offset = offset;
+    da->pending[slot].length = len;
+    memcpy(da->pending[slot].data, data, len);
+    da->pending[slot].valid = true;
+    da->reserved_blocks++;
+
+    return 0;
+}
+
+int delalloc_flush(struct delalloc_state *da, int file_id) {
+    int flushed = 0;
+
+    for (int i = 0; i < MAX_PENDING; i++) {
+        if (da->pending[i].valid && da->pending[i].file_id == file_id) {
+            /* Simulate allocation and write */
+            da->pending[i].valid = false;
+            da->reserved_blocks--;
+            da->allocated_blocks++;
+            flushed++;
+        }
+    }
+
+    /* Compact pending array */
+    int write_idx = 0;
+    for (int read_idx = 0; read_idx < MAX_PENDING; read_idx++) {
+        if (da->pending[read_idx].valid) {
+            if (write_idx != read_idx) {
+                da->pending[write_idx] = da->pending[read_idx];
+            }
+            write_idx++;
+        }
+    }
+    da->pending_count = write_idx;
+
+    return flushed;
+}
+
+int delalloc_flush_all(struct delalloc_state *da) {
+    int total = 0;
+
+    for (int i = 0; i < MAX_PENDING; i++) {
+        if (da->pending[i].valid) {
+            da->pending[i].valid = false;
+            da->allocated_blocks++;
+            total++;
+        }
+    }
+
+    da->reserved_blocks = 0;
+    da->pending_count = 0;
+
+    return total;
+}
+
+uint32_t delalloc_pending_blocks(struct delalloc_state *da, int file_id) {
+    uint32_t count = 0;
+    for (int i = 0; i < MAX_PENDING; i++) {
+        if (da->pending[i].valid && da->pending[i].file_id == file_id) {
+            count++;
+        }
+    }
+    return count;
+}
+
+uint32_t delalloc_total_reserved(struct delalloc_state *da) {
+    return da->reserved_blocks;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 4 points

@@ -1,0 +1,30 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T04:48:11.815116",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260117_043434",
+  "question_path": "data_integrity/performance_optimizations/question_08",
+  "input_tokens": 929,
+  "output_tokens": 1314,
+  "total_tokens": 2243,
+  "prompt_length": 3647,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <time.h>\n\n#define BLOCK_SIZE 4096\n\ntypedef uint8_t u8;\ntypedef uint32_t u32;\ntypedef uint64_t u64;\n\n/*\n * xor_checksum_scalar - Compute XOR checksum using 4-byte chunks (baseline)\n * @data: pointer to data buffer\n * @len: length of data in bytes (must be multiple of 4)\n *\n * Processes data 4 bytes at a time, XORing each 32-bit word.\n *\n * Return: 32-bit XOR checksum\n */\nu32 xor_checksum_scalar(const u8 *data, size_t len) {\n    u32 checksum = 0;\n    const u32 *words = (const u32 *)data;\n    size_t num_words = len / sizeof(u32);\n    \n    for (size_t i = 0; i < num_words; i++) {\n        checksum ^= words[i];\n    }\n    \n    return checksum;\n}\n\n/*\n * reduce_64_to_32 - Reduce a 64-bit XOR accumulator to 32 bits\n * @acc: 64-bit accumulated XOR value\n *\n * XORs the high 32 bits with the low 32 bits.\n *\n * Return: 32-bit result\n */\nu32 reduce_64_to_32(u64 acc) {\n    return (u32)(acc ^ (acc >> 32));\n}\n\n/*\n * xor_checksum_vectorized - Compute XOR checksum using 8-byte chunks (optimized)\n * @data: pointer to data buffer\n * @len: length of data in bytes (must be multiple of 8)\n *\n * Processes data 8 bytes at a time using 64-bit operations:\n * 1. XOR all 8-byte chunks into a 64-bit accumulator\n * 2. Reduce the 64-bit result to 32-bit by XORing high and low halves\n * 3. Handle any remaining 4-byte chunk with scalar code\n *\n * Return: 32-bit XOR checksum (must match scalar result for same data)\n */\nu32 xor_checksum_vectorized(const u8 *data, size_t len) {\n    u64 acc = 0;\n    const u64 *dwords = (const u64 *)data;\n    size_t num_dwords = len / sizeof(u64);\n    \n    // Process 8-byte chunks\n    for (size_t i = 0; i < num_dwords; i++) {\n        acc ^= dwords[i];\n    }\n    \n    // Reduce 64-bit accumulator to 32 bits\n    u32 result = reduce_64_to_32(acc);\n    \n    // Handle remaining 4 bytes if len is not multiple of 8 but at least 4\n    if (len % 8 >= 4) {\n        const u32 *remaining_word = (const u32 *)(data + num_dwords * sizeof(u64));\n        result ^= *remaining_word;\n    }\n    \n    return result;\n}\n\n/*\n * xor_checksum_fast - Auto-select best checksum function\n * @data: pointer to data buffer\n * @len: length of data in bytes\n *\n * Uses vectorized version for data >= 64 bytes, scalar for smaller.\n * Handles any alignment and length requirements.\n *\n * Return: 32-bit XOR checksum\n */\nu32 xor_checksum_fast(const u8 *data, size_t len) {\n    // Handle small lengths\n    if (len < 4) {\n        u32 checksum = 0;\n        for (size_t i = 0; i < len; i++) {\n            checksum ^= ((u32)data[i]) << ((i % 4) * 8);\n        }\n        return checksum;\n    }\n    \n    // For larger buffers, use the optimized version\n    if (len >= 64) {\n        // Process as much as possible with vectorized function (multiple of 8)\n        size_t vectorized_len = (len / 8) * 8;\n        u32 result = 0;\n        \n        if (vectorized_len > 0) {\n            result = xor_checksum_vectorized(data, vectorized_len);\n        }\n        \n        // Handle remaining bytes\n        size_t remaining = len - vectorized_len;\n        if (remaining > 0) {\n            const u8 *remaining_data = data + vectorized_len;\n            for (size_t i = 0; i < remaining; i++) {\n                result ^= ((u32)remaining_data[i]) << ((i % 4) * 8);\n            }\n        }\n        \n        return result;\n    } else {\n        // Process as much as possible with scalar function (multiple of 4)\n        size_t scalar_len = (len / 4) * 4;\n        u32 result = 0;\n        \n        if (scalar_len > 0) {\n            result = xor_checksum_scalar(data, scalar_len);\n        }\n        \n        // Handle remaining bytes\n        size_t remaining = len - scalar_len;\n        if (remaining > 0) {\n            const u8 *remaining_data = data + scalar_len;\n            for (size_t i = 0; i < remaining; i++) {\n                result ^= ((u32)remaining_data[i]) << ((i % 4) * 8);\n            }\n        }\n        \n        return result;\n    }\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "student_time": 0.028222,
+    "ref_time": 0.12853,
+    "time_ratio": 0.21957519645219015,
+    "compiled": true,
+    "passed": 7,
+    "total": 7,
+    "output": "Test 1 (scalar zeros): PASS\nTest 2 (scalar pattern): PASS\nTest 3 (vec matches scalar 64B): PASS\nTest 4 (vec matches scalar 4KB): PASS\nTest 5 (reduce 64 to 32): PASS\nTest 6 (fast small): PASS\nTest 7 (fast large): PASS\nScore: 7/7\nPERF_TIME: 0.028222\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

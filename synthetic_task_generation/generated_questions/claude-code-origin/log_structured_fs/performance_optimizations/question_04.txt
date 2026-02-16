@@ -1,0 +1,174 @@
+# Performance Optimization Question 4: Write Coalescing
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** LFS, Write Buffering, Block Coalescing
+**Language:** C
+
+**Performance Metric:** Write amplification (blocks written / logical blocks)
+**Measurement Method:** Physical writes / unique block updates
+**Baseline:** 3x with no coalescing (multiple writes to same block)
+**Target:** <1.2x with coalescing
+
+**Potential Optimization Methods:**
+- Coalesce multiple writes to same block before flush
+- Track dirty regions within blocks
+- Batch updates for same inode
+- Delay writes until segment flush
+
+**Task:**
+Implement write coalescing to reduce write amplification.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_PENDING 64
+#define BLOCK_SIZE 512
+
+typedef struct {
+    int32_t inode;
+    int32_t block_num;
+    uint8_t data[BLOCK_SIZE];
+    bool valid;
+} PendingBlock;
+
+typedef struct {
+    PendingBlock pending[MAX_PENDING];
+    int count;
+    size_t logical_writes;
+    size_t physical_writes;
+} WriteCoalescer;
+
+/* Initialize coalescer */
+void coal_init(WriteCoalescer *wc);
+
+/* Add/update a block write. Coalesces if same inode+block exists */
+bool coal_write(WriteCoalescer *wc, int32_t inode, int32_t block_num,
+                const uint8_t *data, size_t len);
+
+/* Flush all pending blocks. Returns blocks written */
+int coal_flush(WriteCoalescer *wc, uint8_t *disk);
+
+/* Get write amplification ratio */
+double coal_get_amplification(WriteCoalescer *wc);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <math.h>
+
+#define MAX_PENDING 64
+#define BLOCK_SIZE 512
+
+typedef struct {
+    int32_t inode;
+    int32_t block_num;
+    uint8_t data[BLOCK_SIZE];
+    bool valid;
+} PendingBlock;
+
+typedef struct {
+    PendingBlock pending[MAX_PENDING];
+    int count;
+    size_t logical_writes;
+    size_t physical_writes;
+} WriteCoalescer;
+
+static uint8_t disk[32768];
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    WriteCoalescer wc;
+    uint8_t data[BLOCK_SIZE];
+    memset(data, 'X', BLOCK_SIZE);
+
+    /* Test 1: Basic write and flush */
+    coal_init(&wc);
+    coal_write(&wc, 1, 0, data, BLOCK_SIZE);
+    int written = coal_flush(&wc, disk);
+    if (written == 1) {
+        printf("Test 1 (basic write): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (basic write): FAIL\n");
+    }
+
+    /* Test 2: Coalesce multiple writes to same block */
+    coal_init(&wc);
+    coal_write(&wc, 1, 0, data, BLOCK_SIZE);
+    coal_write(&wc, 1, 0, data, BLOCK_SIZE);  /* Same block */
+    coal_write(&wc, 1, 0, data, BLOCK_SIZE);  /* Same block */
+    written = coal_flush(&wc, disk);
+    if (written == 1) {  /* Only 1 physical write */
+        printf("Test 2 (coalesce): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (coalesce): FAIL (wrote %d)\n", written);
+    }
+
+    /* Test 3: Different blocks not coalesced */
+    coal_init(&wc);
+    coal_write(&wc, 1, 0, data, BLOCK_SIZE);
+    coal_write(&wc, 1, 1, data, BLOCK_SIZE);
+    coal_write(&wc, 1, 2, data, BLOCK_SIZE);
+    written = coal_flush(&wc, disk);
+    if (written == 3) {
+        printf("Test 3 (different blocks): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (different blocks): FAIL\n");
+    }
+
+    /* Test 4: Write amplification reduced */
+    coal_init(&wc);
+    for (int i = 0; i < 10; i++) {
+        coal_write(&wc, 1, 0, data, BLOCK_SIZE);  /* Same block 10 times */
+    }
+    coal_flush(&wc, disk);
+    double amp = coal_get_amplification(&wc);
+    if (amp < 1.2) {
+        printf("Test 4 (amplification %.2f): PASS\n", amp);
+        passed++;
+    } else {
+        printf("Test 4 (amplification %.2f): FAIL\n", amp);
+    }
+
+    /* Test 5: Mixed workload */
+    coal_init(&wc);
+    for (int i = 0; i < 5; i++) {
+        coal_write(&wc, 1, 0, data, BLOCK_SIZE);
+        coal_write(&wc, 1, 1, data, BLOCK_SIZE);
+        coal_write(&wc, 2, 0, data, BLOCK_SIZE);
+    }
+    written = coal_flush(&wc, disk);
+    if (written == 3) {  /* 3 unique blocks */
+        printf("Test 5 (mixed workload): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (mixed workload): FAIL (wrote %d)\n", written);
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed >= 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2 -lm")
+    return {"score": result.passed / 5, "passed": result.passed, "total": 5}
+```
+
+**Scoring:**
+- Each test: 20%
+- Pass threshold: 4/5 tests (80%)

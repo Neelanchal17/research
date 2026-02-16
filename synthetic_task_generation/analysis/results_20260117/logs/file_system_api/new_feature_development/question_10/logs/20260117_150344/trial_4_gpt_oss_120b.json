@@ -1,0 +1,46 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T15:26:14.552287",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "file_system_api/new_feature_development/question_10",
+  "input_tokens": 1484,
+  "output_tokens": 2613,
+  "total_tokens": 4097,
+  "prompt_length": 5756,
+  "llm_response": {
+    "code": "\n#include <string.h>\n#include <time.h>\n#include <errno.h>\n#include <stdbool.h>\n\n/* Types and constants are provided by the test harness */\n/* typedefs for kernel\u2011style types, struct definitions, MAX_* constants, etc. */\n\n/* Helper: locate a file in the current state array */\nstatic int find_current_file(snapshot_fs_t *sfs, int inode)\n{\n    for (int i = 0; i < sfs->current_count; ++i) {\n        if (sfs->current[i].exists && sfs->current[i].inode == inode)\n            return i;\n    }\n    return -1;\n}\n\n/* Helper: locate a file inside a snapshot */\nstatic int find_snapshot_file(const snapshot_t *snap, int inode)\n{\n    for (int i = 0; i < snap->file_count; ++i) {\n        if (snap->files[i].exists && snap->files[i].inode == inode)\n            return i;\n    }\n    return -1;\n}\n\nvoid snapshot_init(snapshot_fs_t *sfs)\n{\n    if (!sfs)\n        return;\n    sfs->current_count = 0;\n    memset(sfs->current, 0, sizeof(sfs->current));\n    sfs->snapshot_count = 0;\n    memset(sfs->snapshots, 0, sizeof(sfs->snapshots));\n}\n\nint snapshot_write(snapshot_fs_t *sfs, int inode, const char *data, size_t size)\n{\n    if (!sfs || !data)\n        return -EINVAL;\n    if (size > MAX_DATA_SIZE)\n        return -ENOSPC;\n\n    int idx = find_current_file(sfs, inode);\n    if (idx >= 0) {\n        /* Update existing file */\n        file_state_t *f = &sfs->current[idx];\n        memcpy(f->data, data, size);\n        f->size = size;\n        f->exists = true;\n        return 0;\n    }\n\n    /* Need to add a new file */\n    if (sfs->current_count >= MAX_FILES)\n        return -ENOSPC;\n\n    file_state_t *f = &sfs->current[sfs->current_count];\n    f->inode = inode;\n    memcpy(f->data, data, size);\n    f->size = size;\n    f->exists = true;\n    sfs->current_count++;\n    return 0;\n}\n\nint snapshot_delete(snapshot_fs_t *sfs, int inode)\n{\n    if (!sfs)\n        return -EINVAL;\n\n    int idx = find_current_file(sfs, inode);\n    if (idx < 0)\n        return -ENOENT;\n\n    /* Remove by swapping with the last entry */\n    sfs->current[idx] = sfs->current[sfs->current_count - 1];\n    memset(&sfs->current[sfs->current_count - 1], 0, sizeof(file_state_t));\n    sfs->current_count--;\n    return 0;\n}\n\ns32 snapshot_create(snapshot_fs_t *sfs, const char *name)\n{\n    if (!sfs || !name)\n        return -EINVAL;\n\n    if (sfs->snapshot_count >= MAX_SNAPSHOTS)\n        return -ENOSPC;\n\n    /* Find a free slot */\n    int slot = -1;\n    for (int i = 0; i < MAX_SNAPSHOTS; ++i) {\n        if (!sfs->snapshots[i].in_use) {\n            slot = i;\n            break;\n        }\n    }\n    if (slot == -1)\n        return -ENOSPC; // shouldn't happen because of count check\n\n    snapshot_t *snap = &sfs->snapshots[slot];\n    snap->id = slot; // use slot index as snapshot id\n    strncpy(snap->name, name, sizeof(snap->name) - 1);\n    snap->name[sizeof(snap->name) - 1] = '\\0';\n    snap->timestamp = time(NULL);\n\n    /* Copy current files into the snapshot */\n    snap->file_count = sfs->current_count;\n    for (int i = 0; i < sfs->current_count; ++i) {\n        snap->files[i] = sfs->current[i]; // struct copy includes data buffer\n    }\n    snap->in_use = true;\n    sfs->snapshot_count++;\n    return snap->id;\n}\n\nint snapshot_remove(snapshot_fs_t *sfs, s32 snap_id)\n{\n    if (!sfs)\n        return -EINVAL;\n    if (snap_id < 0 || snap_id >= MAX_SNAPSHOTS)\n        return -ENOENT;\n\n    snapshot_t *snap = &sfs->snapshots[snap_id];\n    if (!snap->in_use)\n        return -ENOENT;\n\n    snap->in_use = false;\n    memset(snap, 0, sizeof(snapshot_t));\n    sfs->snapshot_count--;\n    return 0;\n}\n\nssize_t snapshot_read(snapshot_fs_t *sfs, s32 snap_id, int inode, char *buf, size_t size)\n{\n    if (!sfs || !buf)\n        return -EINVAL;\n    if (snap_id < 0 || snap_id >= MAX_SNAPSHOTS)\n        return -ENOENT;\n\n    const snapshot_t *snap = &sfs->snapshots[snap_id];\n    if (!snap->in_use)\n        return -ENOENT;\n\n    int idx = find_snapshot_file(snap, inode);\n    if (idx < 0)\n        return -ENOENT;\n\n    const file_state_t *f = &snap->files[idx];\n    size_t to_copy = (size < f->size) ? size : f->size;\n    memcpy(buf, f->data, to_copy);\n    return (ssize_t)to_copy;\n}\n\nint snapshot_rollback(snapshot_fs_t *sfs, s32 snap_id)\n{\n    if (!sfs)\n        return -EINVAL;\n    if (snap_id < 0 || snap_id >= MAX_SNAPSHOTS)\n        return -ENOENT;\n\n    const snapshot_t *snap = &sfs->snapshots[snap_id];\n    if (!snap->in_use)\n        return -ENOENT;\n\n    /* Replace current state with the snapshot's state */\n    sfs->current_count = snap->file_count;\n    for (int i = 0; i < snap->file_count; ++i) {\n        sfs->current[i] = snap->files[i];\n    }\n    /* Clear any leftover entries */\n    for (int i = snap->file_count; i < MAX_FILES; ++i) {\n        memset(&sfs->current[i], 0, sizeof(file_state_t));\n    }\n    return 0;\n}\n\ns32 snapshot_count(snapshot_fs_t *sfs)\n{\n    if (!sfs)\n        return 0;\n    return sfs->snapshot_count;\n}\n"
+  },
+  "score": 0.8833333333333333,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8833333333333333,
+    "compiled": true,
+    "tests_passed": 10,
+    "tests_total": 12,
+    "passed_tests": [
+      "create snapshot",
+      "snapshot preserved",
+      "multiple snapshots",
+      "read snap2",
+      "rollback",
+      "delete snapshot",
+      "deleted in snapshot",
+      "stress 500 ops",
+      "snapshot isolation",
+      "snapshot remove"
+    ],
+    "failed_tests": [
+      "rollback correctness",
+      "delete+rollback"
+    ],
+    "correctness_score": 0.8333333333333334,
+    "performance_score": 1.0,
+    "student_time": 1.704928,
+    "reference_time": 1.616157,
+    "performance_ratio": 1.0549272131358525,
+    "output": "Test 1 (create snapshot): PASS\nTest 2 (snapshot preserved): PASS\nTest 3 (multiple snapshots): PASS\nTest 4 (read snap2): PASS\nTest 5 (rollback): PASS\nTest 6 (delete snapshot): PASS\nTest 7 (deleted in snapshot): PASS\nTest 8 (stress 500 ops): PASS\nTest 9 (rollback correctness): FAIL\nTest 10 (snapshot isolation): PASS\nTest 11 (snapshot remove): PASS\nTest 12 (delete+rollback): FAIL\nScore: 10/12\nPERF_TIME: 1.704928\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

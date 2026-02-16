@@ -1,0 +1,40 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T01:31:04.859387",
+  "model": "qwen3-coder-480b",
+  "question_path": "data_integrity/basic_implementation/question_05",
+  "input_tokens": 1493,
+  "output_tokens": 1965,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Simulated kernel-compatible types for userspace */\ntypedef int64_t s64;\ntypedef uint64_t u64;\ntypedef unsigned long ulong;\n\nstruct atomic64 {\n    s64 value;\n};\n\nstatic inline s64 atomic64_read(struct atomic64 *atom) {\n    return atom->value;\n}\n\nstatic inline void atomic64_set(struct atomic64 *atom, s64 value) {\n    atom->value = value;\n}\n\nstatic inline s64 atomic64_add_return(s64 val, struct atomic64 *atom) {\n    return atom->value += val;\n}\n\nstruct kobject {\n    char name[64];\n    struct kobject *parent;\n};\n\nstruct kobj_attribute {\n    char attr_name[64];\n    ssize_t (*show)(struct kobject *, struct kobj_attribute *, char *);\n    ssize_t (*store)(struct kobject *, struct kobj_attribute *, const char *, size_t);\n};\n\nstruct attribute {\n    char name[64];\n};\n\nstruct attribute_group {\n    struct attribute **attrs;\n};\n\nstruct list_head {\n    struct list_head *next, *prev;\n};\n\nstatic inline void INIT_LIST_HEAD(struct list_head *list) {\n    list->next = list;\n    list->prev = list;\n}\n\nstatic inline int sprintf(char *str, const char *format, ...) {\n    /* Simplified implementation for demo purposes */\n    return 0;\n}\n\nstruct integrity_stats {\n    struct atomic64 total_blocks_verified;\n    struct atomic64 corruptions_detected;\n    struct atomic64 corruptions_repaired;\n    struct atomic64 lses_detected;\n    ulong last_scrub_jiffies;\n    int scrub_progress_percent;\n    int health_score;  /* 0-100 */\n};\n\nstruct integrity_dashboard {\n    struct kobject kobj;\n    struct integrity_stats stats;\n    struct list_head devices;\n    int lock; /* Simulated spinlock */\n};\n\n#define container_of(ptr, type, member) ({          \\\n    const typeof(((type *)0)->member) * __mptr = (ptr);    \\\n    (type *)((char *)__mptr - offsetof(type, member)); })\n\n#define offsetof(TYPE, MEMBER) ((size_t) &((TYPE *)0)->MEMBER)\n\n#define min(a,b) ((a) < (b) ? (a) : (b))\n#define max(a,b) ((a) > (b) ? (a) : (b))\n\n/* Simulated kernel constants */\n#define HZ 1000\n#define jiffies (unsigned long)0\n#define time_before(a,b) ((long)(a) - (long)(b) < 0)\n\n/* Sysfs attribute for health score */\nssize_t health_score_show(struct kobject *kobj,\n                          struct kobj_attribute *attr,\n                          char *buf)\n{\n    struct integrity_dashboard *dash =\n        container_of(kobj, struct integrity_dashboard, kobj);\n    return sprintf(buf, \"%d\\n\", dash->stats.health_score);\n}\n\n/* Sysfs attribute for corruption count */\nssize_t corruptions_show(struct kobject *kobj,\n                         struct kobj_attribute *attr,\n                         char *buf)\n{\n    struct integrity_dashboard *dash =\n        container_of(kobj, struct integrity_dashboard, kobj);\n    return sprintf(buf, \"%lld\\n\",\n                   atomic64_read(&dash->stats.corruptions_detected));\n}\n\n/* Sysfs attribute for overview */\nssize_t overview_show(struct kobject *kobj,\n                      struct kobj_attribute *attr,\n                      char *buf)\n{\n    struct integrity_dashboard *dash =\n        container_of(kobj, struct integrity_dashboard, kobj);\n    int len = 0;\n\n    len += sprintf(buf + len, \"health_score: %d\\n\",\n                   dash->stats.health_score);\n    len += sprintf(buf + len, \"blocks_verified: %lld\\n\",\n                   atomic64_read(&dash->stats.total_blocks_verified));\n    len += sprintf(buf + len, \"corruptions_24h: %lld\\n\",\n                   atomic64_read(&dash->stats.corruptions_detected));\n    len += sprintf(buf + len, \"scrub_progress: %d%%\\n\",\n                   dash->stats.scrub_progress_percent);\n\n    return len;\n}\n\nstruct kobj_attribute health_attr = {\n    .attr_name = \"health_score\",\n    .show = health_score_show,\n    .store = NULL\n};\n\nstruct kobj_attribute corruptions_attr = {\n    .attr_name = \"corruptions\",\n    .show = corruptions_show,\n    .store = NULL\n};\n\nstruct kobj_attribute overview_attr = {\n    .attr_name = \"overview\",\n    .show = overview_show,\n    .store = NULL\n};\n\nstruct attribute *dashboard_attrs[] = {\n    (struct attribute *)&health_attr,\n    (struct attribute *)&corruptions_attr,\n    (struct attribute *)&overview_attr,\n    NULL,\n};\n\nstruct attribute_group dashboard_attr_group = {\n    .attrs = dashboard_attrs,\n};\n\n/*\n * dashboard_calculate_health - Calculate health score\n * @dash: dashboard structure\n *\n * Health factors:\n * - Recent corruptions (0-30 points)\n * - Scrub currency (0-25 points)\n * - LSE rate (0-25 points)\n * - SMART status (0-20 points)\n */\nvoid dashboard_calculate_health(struct integrity_dashboard *dash)\n{\n    int score = 0;\n    s64 corruptions = atomic64_read(&dash->stats.corruptions_detected);\n    s64 lses = atomic64_read(&dash->stats.lses_detected);\n\n    /* Recent corruptions factor */\n    score += max(0, 30 - (int)(corruptions / 10));\n\n    /* Scrub currency factor */\n    if (dash->stats.scrub_progress_percent == 100 ||\n        time_before(jiffies, dash->stats.last_scrub_jiffies + 7 * 24 * HZ * 3600))\n        score += 25;\n\n    /* LSE rate factor */\n    score += max(0, 25 - (int)(lses * 5));\n\n    /* Base healthy score */\n    score += 20;\n\n    dash->stats.health_score = min(score, 100);\n}\n\n/*\n * dashboard_init - Initialize integrity dashboard\n * @dash: dashboard structure\n * @parent: parent kobject\n */\nint dashboard_init(struct integrity_dashboard *dash,\n                   struct kobject *parent)\n{\n    int ret;\n\n    memset(&dash->stats, 0, sizeof(dash->stats));\n    INIT_LIST_HEAD(&dash->devices);\n    dash->lock = 0; /* Initialize simulated spinlock */\n\n    /* Simulate kobject_init_and_add */\n    strncpy(dash->kobj.name, \"integrity_dashboard\", sizeof(dash->kobj.name) - 1);\n    dash->kobj.parent = parent;\n    \n    /* In kernel this would register with sysfs, here we just return success */\n    ret = 0;\n\n    return ret;\n}\n\n/* Additional functions for completeness */\nint sysfs_create_group(struct kobject *kobj, const struct attribute_group *grp) {\n    /* Simulate sysfs group creation */\n    return 0;\n}\n\nvoid kobject_put(struct kobject *kobj) {\n    /* Simulate kobject cleanup */\n}\n\nstruct kobj_type {\n    void (*release)(struct kobject *kobj);\n};\n\nstruct kobj_type ktype_default = {\n    .release = NULL\n};\n\nint kobject_init_and_add(struct kobject *kobj, const struct kobj_type *type,\n                         struct kobject *parent, const char *name) {\n    /* Simulate kobject initialization */\n    strncpy(kobj->name, name, sizeof(kobj->name) - 1);\n    kobj->parent = parent;\n    return 0;\n}"
+  },
+  "score": 0.5,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5,
+    "metrics_covered": true,
+    "insight_covered": false,
+    "health_covered": true,
+    "alert_covered": false,
+    "metrics_keywords_found": [
+      "corruption",
+      "count",
+      "rate",
+      "overview",
+      "total",
+      "scrub"
+    ],
+    "insight_keywords_found": [],
+    "health_keywords_found": [
+      "health",
+      "score",
+      "status",
+      "factor",
+      "calculate"
+    ],
+    "alert_keywords_found": []
+  },
+  "error": null,
+  "prompt_length": 5902,
+  "total_tokens": 3458
+}

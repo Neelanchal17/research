@@ -1,0 +1,190 @@
+# New Feature Development Question 1: Snapshot Support
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** LFS, Snapshots, Copy-on-Write
+**Language:** C
+
+**Task:**
+Implement snapshot support for LFS leveraging its never-overwrite property. Snapshots can be created by protecting segments from garbage collection.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_SNAPSHOTS 8
+#define MAX_FILES 32
+#define MAX_SEGMENTS 16
+#define MAX_NAME_LEN 31
+
+typedef struct {
+    char name[MAX_NAME_LEN + 1];
+    int32_t segment;
+    int32_t version;
+    bool valid;
+} FileEntry;
+
+typedef struct {
+    char name[MAX_NAME_LEN + 1];
+    FileEntry files[MAX_FILES];
+    uint32_t protected_segments;  /* Bitmask of protected segments */
+    bool valid;
+} Snapshot;
+
+typedef struct {
+    FileEntry current_files[MAX_FILES];
+    Snapshot snapshots[MAX_SNAPSHOTS];
+    int num_snapshots;
+    int current_segment;
+} LFSSnapshot;
+
+/* Initialize LFS with snapshot support */
+void lfs_snap_init(LFSSnapshot *lfs);
+
+/* Write file (returns segment written to) */
+int lfs_snap_write(LFSSnapshot *lfs, const char *filename, int32_t version);
+
+/* Read file version. snapshot=NULL for current. Returns -1 if not found */
+int32_t lfs_snap_read(LFSSnapshot *lfs, const char *filename, const char *snapshot);
+
+/* Create snapshot. Returns true if successful */
+bool lfs_snap_create(LFSSnapshot *lfs, const char *name);
+
+/* Delete snapshot. Returns true if successful */
+bool lfs_snap_delete(LFSSnapshot *lfs, const char *name);
+
+/* Get protected segments bitmask (all snapshots combined) */
+uint32_t lfs_snap_get_protected(LFSSnapshot *lfs);
+
+/* Count number of snapshots */
+int lfs_snap_count(LFSSnapshot *lfs);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_SNAPSHOTS 8
+#define MAX_FILES 32
+#define MAX_SEGMENTS 16
+#define MAX_NAME_LEN 31
+
+typedef struct {
+    char name[MAX_NAME_LEN + 1];
+    int32_t segment;
+    int32_t version;
+    bool valid;
+} FileEntry;
+
+typedef struct {
+    char name[MAX_NAME_LEN + 1];
+    FileEntry files[MAX_FILES];
+    uint32_t protected_segments;
+    bool valid;
+} Snapshot;
+
+typedef struct {
+    FileEntry current_files[MAX_FILES];
+    Snapshot snapshots[MAX_SNAPSHOTS];
+    int num_snapshots;
+    int current_segment;
+} LFSSnapshot;
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    LFSSnapshot lfs;
+
+    /* Test 1: Create snapshot and read old version */
+    lfs_snap_init(&lfs);
+    lfs_snap_write(&lfs, "file1.txt", 100);
+    lfs_snap_create(&lfs, "snap1");
+    lfs_snap_write(&lfs, "file1.txt", 200);
+    if (lfs_snap_read(&lfs, "file1.txt", NULL) == 200 &&
+        lfs_snap_read(&lfs, "file1.txt", "snap1") == 100) {
+        printf("Test 1 (snapshot read): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (snapshot read): FAIL\n");
+    }
+
+    /* Test 2: Multiple snapshots */
+    lfs_snap_init(&lfs);
+    lfs_snap_write(&lfs, "doc.txt", 1);
+    lfs_snap_create(&lfs, "v1");
+    lfs_snap_write(&lfs, "doc.txt", 2);
+    lfs_snap_create(&lfs, "v2");
+    lfs_snap_write(&lfs, "doc.txt", 3);
+    if (lfs_snap_read(&lfs, "doc.txt", "v1") == 1 &&
+        lfs_snap_read(&lfs, "doc.txt", "v2") == 2 &&
+        lfs_snap_read(&lfs, "doc.txt", NULL) == 3) {
+        printf("Test 2 (multiple snapshots): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (multiple snapshots): FAIL\n");
+    }
+
+    /* Test 3: Duplicate snapshot name rejected */
+    lfs_snap_init(&lfs);
+    if (lfs_snap_create(&lfs, "dup") == true &&
+        lfs_snap_create(&lfs, "dup") == false) {
+        printf("Test 3 (duplicate rejected): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (duplicate rejected): FAIL\n");
+    }
+
+    /* Test 4: Delete snapshot */
+    lfs_snap_init(&lfs);
+    lfs_snap_create(&lfs, "temp");
+    if (lfs_snap_count(&lfs) == 1 &&
+        lfs_snap_delete(&lfs, "temp") == true &&
+        lfs_snap_count(&lfs) == 0) {
+        printf("Test 4 (delete snapshot): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (delete snapshot): FAIL\n");
+    }
+
+    /* Test 5: Protected segments tracking */
+    lfs_snap_init(&lfs);
+    int seg = lfs_snap_write(&lfs, "data.txt", 42);
+    lfs_snap_create(&lfs, "snap");
+    uint32_t prot = lfs_snap_get_protected(&lfs);
+    if (prot & (1 << seg)) {
+        printf("Test 5 (protected segments): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (protected segments): FAIL\n");
+    }
+
+    /* Test 6: Non-existent snapshot read */
+    if (lfs_snap_read(&lfs, "data.txt", "nonexistent") == -1) {
+        printf("Test 6 (nonexistent snapshot): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (nonexistent snapshot): FAIL\n");
+    }
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 5/6 (83%)

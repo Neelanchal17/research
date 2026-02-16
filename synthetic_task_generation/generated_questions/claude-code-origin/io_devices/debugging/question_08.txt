@@ -1,0 +1,240 @@
+# Debugging Question 8: Buffer Overflow in I/O Completion
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** I/O Devices, Buffer Overflow
+**Language:** C
+
+**Context:**
+This completion queue processing code can overflow a fixed-size buffer when the
+device has more completions pending than the buffer can hold. The loop lacks a
+bounds check on the array index.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2
+  3  #define MAX_COMPLETIONS 32
+  4  #define CQ_SIZE         256
+  5  #define CQ_HEAD         0x00
+  6  #define CQ_TAIL         0x04
+  7
+  8  struct completion_entry {
+  9      uint32_t id;
+ 10      uint32_t status;
+ 11  };
+ 12
+ 13  struct device {
+ 14      struct completion_entry *cq;
+ 15      volatile uint32_t *regs;
+ 16  };
+ 17
+ 18  uint32_t read_reg(struct device *dev, int offset);
+ 19  void write_reg(struct device *dev, int offset, uint32_t val);
+ 20  void handle_completion(struct completion_entry *entry);
+ 21
+ 22  struct completion_entry completions[MAX_COMPLETIONS];
+ 23
+ 24  void process_completions(struct device *dev) {
+ 25      int head = read_reg(dev, CQ_HEAD);
+ 26      int tail = read_reg(dev, CQ_TAIL);
+ 27
+ 28      int count = 0;
+ 29      while (head != tail) {
+ 30          /* BUG: No bounds check on count - can exceed MAX_COMPLETIONS */
+ 31          completions[count] = dev->cq[head];
+ 32          count++;
+ 33          head = (head + 1) % CQ_SIZE;
+ 34      }
+ 35
+ 36      for (int i = 0; i < count; i++) {
+ 37          handle_completion(&completions[i]);
+ 38      }
+ 39
+ 40      write_reg(dev, CQ_HEAD, head);
+ 41  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 29 and 31 (the while loop at line 29 has no check for
+count < MAX_COMPLETIONS, allowing line 31 to write past the end of the completions
+array when more than 32 entries are pending)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 24  void process_completions(struct device *dev) {
+ 25      int head = read_reg(dev, CQ_HEAD);
+ 26      int tail = read_reg(dev, CQ_TAIL);
+ 27
+ 28      int count = 0;
+ 29      while (head != tail && count < MAX_COMPLETIONS) {
+ 30          completions[count] = dev->cq[head];
+ 31          count++;
+ 32          head = (head + 1) % CQ_SIZE;
+ 33      }
+ 34
+ 35      for (int i = 0; i < count; i++) {
+ 36          handle_completion(&completions[i]);
+ 37      }
+ 38
+ 39      write_reg(dev, CQ_HEAD, head);
+ 40  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define MAX_COMPLETIONS 32
+#define CQ_SIZE         256
+#define CQ_HEAD         0x00
+#define CQ_TAIL         0x04
+
+struct completion_entry {
+    uint32_t id;
+    uint32_t status;
+};
+
+struct device {
+    struct completion_entry *cq;
+    volatile uint32_t *regs;
+};
+
+static uint32_t fake_regs[4];
+static struct completion_entry fake_cq[CQ_SIZE];
+static int handled_count = 0;
+static uint32_t last_head_written = 0;
+
+uint32_t read_reg(struct device *dev, int offset) {
+    return fake_regs[offset / sizeof(uint32_t)];
+}
+
+void write_reg(struct device *dev, int offset, uint32_t val) {
+    fake_regs[offset / sizeof(uint32_t)] = val;
+    if (offset == CQ_HEAD) {
+        last_head_written = val;
+    }
+}
+
+void handle_completion(struct completion_entry *entry) {
+    handled_count++;
+}
+
+void reset_test(void) {
+    memset(fake_regs, 0, sizeof(fake_regs));
+    memset(fake_cq, 0, sizeof(fake_cq));
+    handled_count = 0;
+    last_head_written = 0;
+}
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+int main() {
+    struct device dev = {fake_cq, fake_regs};
+    int passed = 0;
+
+    /* Test 1: Normal case - 10 completions */
+    reset_test();
+    fake_regs[CQ_HEAD / sizeof(uint32_t)] = 0;
+    fake_regs[CQ_TAIL / sizeof(uint32_t)] = 10;
+    for (int i = 0; i < 10; i++) {
+        fake_cq[i].id = i;
+        fake_cq[i].status = 0;
+    }
+    process_completions(&dev);
+    if (handled_count == 10 && last_head_written == 10) {
+        printf("Test 1 (10 completions): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (10 completions): FAIL (handled=%d, head=%u)\n",
+               handled_count, last_head_written);
+    }
+
+    /* Test 2: Exactly MAX_COMPLETIONS */
+    reset_test();
+    fake_regs[CQ_HEAD / sizeof(uint32_t)] = 0;
+    fake_regs[CQ_TAIL / sizeof(uint32_t)] = MAX_COMPLETIONS;
+    process_completions(&dev);
+    if (handled_count == MAX_COMPLETIONS) {
+        printf("Test 2 (MAX_COMPLETIONS): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (MAX_COMPLETIONS): FAIL (handled=%d)\n", handled_count);
+    }
+
+    /* Test 3: More than MAX_COMPLETIONS - should be limited */
+    reset_test();
+    fake_regs[CQ_HEAD / sizeof(uint32_t)] = 0;
+    fake_regs[CQ_TAIL / sizeof(uint32_t)] = 100;  /* More than MAX_COMPLETIONS */
+    process_completions(&dev);
+    if (handled_count <= MAX_COMPLETIONS) {
+        printf("Test 3 (overflow prevention): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (overflow prevention): FAIL (handled=%d, max=%d)\n",
+               handled_count, MAX_COMPLETIONS);
+    }
+
+    /* Test 4: Empty queue */
+    reset_test();
+    fake_regs[CQ_HEAD / sizeof(uint32_t)] = 50;
+    fake_regs[CQ_TAIL / sizeof(uint32_t)] = 50;
+    process_completions(&dev);
+    if (handled_count == 0) {
+        printf("Test 4 (empty queue): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (empty queue): FAIL (handled=%d)\n", handled_count);
+    }
+
+    /* Test 5: Wrap-around case */
+    reset_test();
+    fake_regs[CQ_HEAD / sizeof(uint32_t)] = 250;
+    fake_regs[CQ_TAIL / sizeof(uint32_t)] = 10;  /* Wrapped around */
+    process_completions(&dev);
+    /* Expected: min(16, MAX_COMPLETIONS) = 16 entries (250->255, 0->9) */
+    if (handled_count > 0 && handled_count <= MAX_COMPLETIONS) {
+        printf("Test 5 (wrap-around): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (wrap-around): FAIL (handled=%d)\n", handled_count);
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed == 5 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+
+    # Check line identification (30%)
+    if any(x in line_answer for x in ["29", "30", "31"]):
+        score += 0.3
+
+    # Compile and run (70%)
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2  # Compilation bonus
+        score += 0.5 * (result.passed / result.total)
+
+    return {
+        "score": score,
+        "line_correct": any(x in line_answer for x in ["29", "30", "31"]),
+        "compiled": result.success,
+        "tests_passed": result.passed,
+        "tests_total": result.total
+    }
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

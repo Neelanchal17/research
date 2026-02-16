@@ -1,0 +1,212 @@
+# Performance Optimization Question 7: Zero-Copy I/O Implementation
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** I/O Devices, Zero-Copy, DMA
+**Language:** C
+
+**Performance Metric:** Copy reduction ratio
+**Measurement Method:** Track remap_count vs copy_count and bytes_copied
+**Baseline:** Traditional I/O with 100% copy ratio (all data copied)
+**Target:** 0% copy ratio for aligned transfers, minimal copies for unaligned
+
+**Potential Optimization Methods:**
+- Page remapping for aligned transfers
+- Partial copy with remap for partially aligned transfers
+- DMA scatter-gather for non-contiguous buffers
+- Copy-on-write for shared buffers
+
+**Task:**
+Implement a zero-copy I/O path that minimizes data copying using page remapping
+when possible.
+
+**Unoptimized Code:**
+```c
+#include <stdint.h>
+#include <string.h>
+
+/* Traditional copy-based I/O */
+struct traditional_io {
+    uint8_t *device_buffer;
+    size_t buffer_size;
+};
+
+int traditional_read(struct traditional_io *io, uint64_t offset,
+                     void *user_buffer, size_t size) {
+    /* Always copies data */
+    memcpy(user_buffer, io->device_buffer + offset, size);
+    return size;
+}
+
+int traditional_write(struct traditional_io *io, void *user_buffer,
+                      uint64_t offset, size_t size) {
+    /* Always copies data */
+    memcpy(io->device_buffer + offset, user_buffer, size);
+    return size;
+}
+```
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+struct device {
+    uint8_t *buffer;
+    size_t buffer_size;
+};
+
+struct zero_copy_io {
+    struct device *dev;
+    size_t page_size;
+
+    /* Statistics */
+    uint64_t copy_count;
+    uint64_t remap_count;
+    uint64_t bytes_copied;
+    uint64_t bytes_remapped;
+};
+
+/* Initialize zero-copy I/O system */
+void zc_init(struct zero_copy_io *zc, struct device *dev, size_t page_size);
+
+/* Read from device to user buffer using zero-copy when possible.
+ * Uses page remapping for aligned transfers, copies for unaligned.
+ * Returns bytes transferred.
+ */
+int zc_read_to_user(struct zero_copy_io *zc, uint64_t device_offset,
+                    uint64_t user_buffer, size_t size);
+
+/* Write from user buffer to device using zero-copy when possible.
+ * Returns bytes transferred.
+ */
+int zc_write_from_user(struct zero_copy_io *zc, uint64_t user_buffer,
+                       uint64_t device_offset, size_t size);
+
+/* Get number of actual copy operations performed */
+uint64_t zc_get_copy_count(struct zero_copy_io *zc);
+
+/* Get number of page remaps (zero-copy operations) performed */
+uint64_t zc_get_remap_count(struct zero_copy_io *zc);
+
+/* Get total bytes actually copied (not remapped) */
+uint64_t zc_get_bytes_copied(struct zero_copy_io *zc);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+
+struct device {
+    uint8_t *buffer;
+    size_t buffer_size;
+};
+
+struct zero_copy_io {
+    struct device *dev;
+    size_t page_size;
+
+    uint64_t copy_count;
+    uint64_t remap_count;
+    uint64_t bytes_copied;
+    uint64_t bytes_remapped;
+};
+
+/* Simulated page remap - in real system this would modify page tables */
+static int sim_remap_page(uint64_t src, uint64_t dst, size_t size) {
+    /* Simulate successful remap */
+    return 0;
+}
+
+/* Simulated memory copy */
+static void sim_memcpy(uint64_t dst, uint64_t src, size_t size) {
+    /* Simulate copy */
+}
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    uint8_t device_buffer[256 * 1024];  /* 256KB device buffer */
+    struct device dev = {device_buffer, sizeof(device_buffer)};
+    struct zero_copy_io zc;
+
+    /* Test 1: Page-aligned transfer should use zero-copy */
+    zc_init(&zc, &dev, 4096);
+    zc_read_to_user(&zc, 0, 0x1000, 4096);  /* Aligned offset and size */
+    if (zc_get_copy_count(&zc) == 0 && zc_get_remap_count(&zc) >= 1) {
+        printf("Test 1 (aligned zero-copy): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (aligned zero-copy): FAIL (copies=%lu, remaps=%lu)\n",
+               zc_get_copy_count(&zc), zc_get_remap_count(&zc));
+    }
+
+    /* Test 2: Unaligned offset must copy */
+    zc_init(&zc, &dev, 4096);
+    zc_read_to_user(&zc, 100, 0x1000, 4096);  /* Unaligned offset */
+    if (zc_get_copy_count(&zc) >= 1) {
+        printf("Test 2 (unaligned requires copy): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (unaligned requires copy): FAIL\n");
+    }
+
+    /* Test 3: Large aligned transfer - multiple pages */
+    zc_init(&zc, &dev, 4096);
+    zc_read_to_user(&zc, 0, 0x10000, 65536);  /* 16 pages */
+    if (zc_get_remap_count(&zc) >= 16) {
+        printf("Test 3 (large transfer, %lu remaps): PASS\n", zc_get_remap_count(&zc));
+        passed++;
+    } else {
+        printf("Test 3 (large transfer, %lu remaps): FAIL (expected >=16)\n",
+               zc_get_remap_count(&zc));
+    }
+
+    /* Test 4: Check bytes copied metric for aligned */
+    if (zc_get_bytes_copied(&zc) == 0) {
+        printf("Test 4 (zero bytes copied for aligned): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (bytes copied %lu): FAIL (expected 0)\n", zc_get_bytes_copied(&zc));
+    }
+
+    /* Test 5: Write operation zero-copy */
+    zc_init(&zc, &dev, 4096);
+    zc_write_from_user(&zc, 0x2000, 0, 8192);  /* 2 pages write */
+    if (zc_get_remap_count(&zc) >= 2 && zc_get_copy_count(&zc) == 0) {
+        printf("Test 5 (write zero-copy): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (write zero-copy): FAIL (copies=%lu, remaps=%lu)\n",
+               zc_get_copy_count(&zc), zc_get_remap_count(&zc));
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed >= 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2")
+    if not result.success:
+        return {"score": 0, "error": "Compilation failed"}
+
+    return {
+        "score": result.passed / 5,
+        "passed": result.passed,
+        "total": 5
+    }
+```
+
+**Scoring:**
+- Each test: 20%
+- Pass threshold: 4/5 tests (80%)

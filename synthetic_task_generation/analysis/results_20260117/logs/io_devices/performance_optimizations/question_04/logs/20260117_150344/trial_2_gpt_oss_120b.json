@@ -1,0 +1,28 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T15:39:31.749911",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "io_devices/performance_optimizations/question_04",
+  "input_tokens": 1276,
+  "output_tokens": 2655,
+  "total_tokens": 3931,
+  "prompt_length": 5300,
+  "llm_response": {
+    "code": "/*\n * I/O request merger implementation.\n * Implements initialization, submission, flushing (with merging), and statistics.\n *\n * The structures are defined elsewhere; this file only provides function bodies.\n */\n\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n\n/* Forward declarations matching the test harness prototypes */\nvoid merger_init(struct io_merger *m, uint32_t max_merge_size, uint32_t max_gap);\nvoid merger_submit(struct io_merger *m, uint64_t offset, uint32_t size, bool is_read);\nint merger_flush(struct io_merger *m, struct merged_request *output, int max_output);\ndouble merger_get_merge_ratio(struct io_merger *m);\ndouble merger_get_avg_request_size(struct io_merger *m);\n\n/* Helper for qsort: compare requests by offset */\nstatic int cmp_req(const void *a, const void *b)\n{\n    const struct io_request *ra = (const struct io_request *)a;\n    const struct io_request *rb = (const struct io_request *)b;\n    if (ra->offset < rb->offset)\n        return -1;\n    if (ra->offset > rb->offset)\n        return 1;\n    return 0;\n}\n\nvoid merger_init(struct io_merger *m, uint32_t max_merge_size, uint32_t max_gap)\n{\n    if (!m)\n        return;\n    m->max_merge_size = max_merge_size;\n    m->max_gap = max_gap;\n    m->pending_count = 0;\n    m->next_request_id = 0;\n    m->total_submitted = 0;\n    m->total_merged = 0;\n    m->total_merged_size = 0;\n}\n\nvoid merger_submit(struct io_merger *m, uint64_t offset, uint32_t size, bool is_read)\n{\n    if (!m)\n        return;\n    if (m->pending_count >= MAX_PENDING_REQUESTS)\n        return; /* Drop if full; statistics will reflect only accepted ones */\n\n    struct io_request *r = &m->pending[m->pending_count];\n    r->offset = offset;\n    r->size = size;\n    r->is_read = is_read;\n    r->request_id = m->next_request_id++;\n\n    m->pending_count++;\n    m->total_submitted++;\n}\n\nint merger_flush(struct io_merger *m, struct merged_request *output, int max_output)\n{\n    if (!m || !output || max_output <= 0)\n        return 0;\n\n    if (m->pending_count == 0)\n        return 0;\n\n    /* Make a copy and sort by offset */\n    struct io_request *sorted = (struct io_request *)malloc(sizeof(struct io_request) * m->pending_count);\n    if (!sorted)\n        return 0;\n    memcpy(sorted, m->pending, sizeof(struct io_request) * m->pending_count);\n    qsort(sorted, m->pending_count, sizeof(struct io_request), cmp_req);\n\n    int out_idx = 0;\n    int i = 0;\n    while (i < m->pending_count && out_idx < max_output) {\n        /* Start a new merge group */\n        uint64_t group_start = sorted[i].offset;\n        uint64_t group_end = sorted[i].offset + sorted[i].size;\n        bool group_is_read = sorted[i].is_read;\n        int ids[MAX_PENDING_REQUESTS];\n        int id_cnt = 0;\n        ids[id_cnt++] = sorted[i].request_id;\n        i++;\n\n        while (i < m->pending_count) {\n            const struct io_request *next = &sorted[i];\n            if (next->is_read != group_is_read)\n                break;\n\n            uint64_t gap = 0;\n            if (next->offset > group_end)\n                gap = next->offset - group_end;\n            else\n                gap = 0; /* overlap */\n\n            uint64_t new_end = (next->offset + next->size > group_end) ? (next->offset + next->size) : group_end;\n            uint64_t new_size = new_end - group_start;\n\n            if (gap > m->max_gap)\n                break;\n            if (new_size > m->max_merge_size)\n                break;\n\n            /* Merge */\n            group_end = new_end;\n            ids[id_cnt++] = next->request_id;\n            i++;\n        }\n\n        struct merged_request *mr = &output[out_idx];\n        mr->offset = group_start;\n        mr->size = (uint32_t)(group_end - group_start);\n        mr->is_read = group_is_read;\n        mr->original_count = id_cnt;\n        memcpy(mr->original_ids, ids, sizeof(int) * id_cnt);\n\n        m->total_merged++;\n        m->total_merged_size += mr->size;\n        out_idx++;\n    }\n\n    free(sorted);\n    /* Clear pending list */\n    m->pending_count = 0;\n    return out_idx;\n}\n\ndouble merger_get_merge_ratio(struct io_merger *m)\n{\n    if (!m || m->total_merged == 0)\n        return 0.0;\n    return (double)m->total_submitted / (double)m->total_merged;\n}\n\ndouble merger_get_avg_request_size(struct io_merger *m)\n{\n    if (!m || m->total_merged == 0)\n        return 0.0;\n    return (double)m->total_merged_size / (double)m->total_merged;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "student_time": 0.010799,
+    "reference_time": 0.010258,
+    "time_ratio": 1.0527393254045623,
+    "compiled": true,
+    "output": "Test 1 (sequential merge ratio 14.29): PASS\nTest 2 (avg merged size 58514): PASS\nTest 3 (R/W boundary, 2 merged): PASS\nTest 4 (gap tolerance, merged to 1): PASS\nTest 5 (max size limit, 3 merged): PASS\nScore: 5/5\nPERF_TIME: 0.010799\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

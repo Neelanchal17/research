@@ -1,0 +1,205 @@
+# New Feature Development Question 11: File Change Notification
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Medium
+**Topics:** File System Implementation, Inotify, Event Notification
+**Language:** C
+
+**Task:**
+Add file change notification support similar to inotify that allows monitoring
+files and directories for changes.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_WATCHES 32
+#define MAX_EVENTS 64
+
+typedef enum {
+    EVENT_CREATE = 0x01,
+    EVENT_DELETE = 0x02,
+    EVENT_MODIFY = 0x04,
+    EVENT_ACCESS = 0x08,
+    EVENT_MOVE   = 0x10
+} EventMask;
+
+struct watch_entry {
+    int inode;
+    uint32_t mask;
+    bool valid;
+};
+
+struct fs_event {
+    int watch_id;
+    int inode;
+    uint32_t event_type;
+    bool valid;
+};
+
+struct notify_system {
+    struct watch_entry watches[MAX_WATCHES];
+    struct fs_event events[MAX_EVENTS];
+    int watch_count;
+    int event_head;
+    int event_tail;
+};
+
+void notify_init(struct notify_system *ns);
+int notify_add_watch(struct notify_system *ns, int inode, uint32_t mask);
+int notify_remove_watch(struct notify_system *ns, int watch_id);
+void notify_emit(struct notify_system *ns, int inode, uint32_t event_type);
+int notify_poll(struct notify_system *ns, struct fs_event *event);
+int notify_pending(struct notify_system *ns);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_WATCHES 16
+#define MAX_EVENTS 32
+
+typedef enum {
+    EVENT_CREATE = 0x01,
+    EVENT_DELETE = 0x02,
+    EVENT_MODIFY = 0x04,
+    EVENT_ACCESS = 0x08,
+    EVENT_MOVE   = 0x10
+} EventMask;
+
+struct watch_entry {
+    int inode;
+    uint32_t mask;
+    bool valid;
+};
+
+struct fs_event {
+    int watch_id;
+    int inode;
+    uint32_t event_type;
+    bool valid;
+};
+
+struct notify_system {
+    struct watch_entry watches[MAX_WATCHES];
+    struct fs_event events[MAX_EVENTS];
+    int watch_count;
+    int event_head;
+    int event_tail;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct notify_system ns;
+    struct fs_event event;
+    int passed = 0;
+
+    notify_init(&ns);
+
+    /* Test 1: Add watch */
+    int wd = notify_add_watch(&ns, 100, EVENT_MODIFY | EVENT_DELETE);
+    if (wd >= 0) {
+        printf("Test 1 (add watch): PASS\n"); passed++;
+    } else { printf("Test 1 (add watch): FAIL\n"); }
+
+    /* Test 2: Emit matching event */
+    notify_emit(&ns, 100, EVENT_MODIFY);
+    if (notify_pending(&ns) == 1) {
+        printf("Test 2 (emit event): PASS\n"); passed++;
+    } else { printf("Test 2 (emit event): FAIL\n"); }
+
+    /* Test 3: Poll event */
+    int ret = notify_poll(&ns, &event);
+    if (ret == 0 && event.inode == 100 && event.event_type == EVENT_MODIFY) {
+        printf("Test 3 (poll): PASS\n"); passed++;
+    } else { printf("Test 3 (poll): FAIL\n"); }
+
+    /* Test 4: Non-matching event filtered */
+    notify_emit(&ns, 100, EVENT_ACCESS);  /* Not in mask */
+    if (notify_pending(&ns) == 0) {
+        printf("Test 4 (filter): PASS\n"); passed++;
+    } else { printf("Test 4 (filter): FAIL\n"); }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void notify_init(struct notify_system *ns) {
+    memset(ns, 0, sizeof(struct notify_system));
+    ns->watch_count = 0;
+    ns->event_head = 0;
+    ns->event_tail = 0;
+}
+
+int notify_add_watch(struct notify_system *ns, int inode, uint32_t mask) {
+    for (int i = 0; i < MAX_WATCHES; i++) {
+        if (!ns->watches[i].valid) {
+            ns->watches[i].inode = inode;
+            ns->watches[i].mask = mask;
+            ns->watches[i].valid = true;
+            ns->watch_count++;
+            return i;
+        }
+    }
+    return -1;
+}
+
+int notify_remove_watch(struct notify_system *ns, int watch_id) {
+    if (watch_id < 0 || watch_id >= MAX_WATCHES) return -1;
+    if (!ns->watches[watch_id].valid) return -1;
+
+    ns->watches[watch_id].valid = false;
+    ns->watch_count--;
+    return 0;
+}
+
+void notify_emit(struct notify_system *ns, int inode, uint32_t event_type) {
+    /* Find matching watches */
+    for (int i = 0; i < MAX_WATCHES; i++) {
+        if (ns->watches[i].valid &&
+            ns->watches[i].inode == inode &&
+            (ns->watches[i].mask & event_type)) {
+
+            /* Add event to queue */
+            int next_tail = (ns->event_tail + 1) % MAX_EVENTS;
+            if (next_tail != ns->event_head) {
+                ns->events[ns->event_tail].watch_id = i;
+                ns->events[ns->event_tail].inode = inode;
+                ns->events[ns->event_tail].event_type = event_type;
+                ns->events[ns->event_tail].valid = true;
+                ns->event_tail = next_tail;
+            }
+        }
+    }
+}
+
+int notify_poll(struct notify_system *ns, struct fs_event *event) {
+    if (ns->event_head == ns->event_tail) {
+        return -1;  /* No events */
+    }
+
+    *event = ns->events[ns->event_head];
+    ns->event_head = (ns->event_head + 1) % MAX_EVENTS;
+    return 0;
+}
+
+int notify_pending(struct notify_system *ns) {
+    if (ns->event_tail >= ns->event_head) {
+        return ns->event_tail - ns->event_head;
+    }
+    return MAX_EVENTS - ns->event_head + ns->event_tail;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 4 points

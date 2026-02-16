@@ -1,0 +1,23 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-13T17:26:30.149787",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "crash_consistency/basic_implementation/question_04",
+  "input_tokens": 1962,
+  "output_tokens": 8451,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Assume the structs and enums are defined as described in the prompt */\n\n/* Initialize the RecoveryManager structure */\nvoid recovery_init(RecoveryManager *rm)\n{\n    if (!rm)\n        return;\n    rm->record_count = 0;\n    rm->committed_count = 0;\n    rm->aborted_count = 0;\n    memset(rm->committed_txns, 0, sizeof(rm->committed_txns));\n    memset(rm->aborted_txns, 0, sizeof(rm->aborted_txns));\n    memset(rm->records, 0, sizeof(rm->records));\n}\n\n/* Add a log record to the manager */\nvoid recovery_add_record(RecoveryManager *rm, RecordType type, int txn_id, int block_id, const uint8_t *data, size_t data_len)\n{\n    if (!rm || rm->record_count >= MAX_LOG_RECORDS)\n        return;\n\n    LogRecord *rec = &rm->records[rm->record_count];\n    rec->type = type;\n    rec->txn_id = txn_id;\n    rec->block_id = block_id;\n    if (data && data_len > 0) {\n        rec->data_len = data_len > MAX_DATA_SIZE ? MAX_DATA_SIZE : data_len;\n        memcpy(rec->data, data, rec->data_len);\n    } else {\n        rec->data_len = 0;\n    }\n    rm->record_count++;\n\n    /* Track commit/abort status immediately */\n    if (type == REC_COMMIT) {\n        // Add to committed list if not already present\n        bool found = false;\n        for (int i = 0; i < rm->committed_count; ++i) {\n            if (rm->committed_txns[i] == txn_id) { found = true; break; }\n        }\n        if (!found && rm->committed_count < 64) {\n            rm->committed_txns[rm->committed_count++] = txn_id;\n        }\n    } else if (type == REC_ABORT) {\n        bool found = false;\n        for (int i = 0; i < rm->aborted_count; ++i) {\n            if (rm->aborted_txns[i] == txn_id) { found = true; break; }\n        }\n        if (!found && rm->aborted_count < 64) {\n            rm->aborted_txns[rm->aborted_count++] = txn_id;\n        }\n    }\n}\n\n/* Helper to determine if a transaction has a commit record */\nbool recovery_is_committed(RecoveryManager *rm, int txn_id)\n{\n    if (!rm) return false;\n    for (int i = 0; i < rm->committed_count; ++i) {\n        if (rm->committed_txns[i] == txn_id)\n            return true;\n    }\n    return false;\n}\n\n/* Helper to determine if a transaction has an abort record */\nbool recovery_is_aborted(RecoveryManager *rm, int txn_id)\n{\n    if (!rm) return false;\n    for (int i = 0; i < rm->aborted_count; ++i) {\n        if (rm->aborted_txns[i] == txn_id)\n            return true;\n    }\n    return false;\n}\n\n/* Perform recovery: replay writes from committed transactions only */\nint recovery_recover(RecoveryManager *rm, ReplayWrite *out_writes, int max_writes)\n{\n    if (!rm) return -EINVAL;\n    int out_idx = 0;\n    // Simple approach: iterate over records in order, apply writes from committed txns\n    for (int i = 0; i < rm->record_count; ++i) {\n        LogRecord *rec = &rm->records[i];\n        if (rec->type == REC_WRITE) {\n            if (recovery_is_committed(rm, rec->txn_id) && !recovery_is_aborted(rm, rec->txn_id)) {\n                if (out_idx < max_writes) {\n                    out_writes[out_idx].block_id = rec->block_id;\n                    out_writes[out_idx].data_len = rec->data_len;\n                    memcpy(out_writes[out_idx].data, rec->data, rec->data_len);\n                    out_idx++;\n                } else {\n                    return -ENOSPC; // No space in output buffer\n                }\n            }\n        }\n    }\n    return out_idx; // number of writes replayed\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Committed transaction replayed... PASS\nTest 2: Committed txn in set... PASS\nTest 3: Aborted not replayed... PASS\nTest 4: Aborted in set... PASS\nTest 5: Uncommitted not replayed... PASS\n\nScore: 5/5\n"
+  },
+  "error": null,
+  "prompt_length": 3509,
+  "total_tokens": 10413
+}

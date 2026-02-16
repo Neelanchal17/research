@@ -1,0 +1,110 @@
+# Debugging Question 6: Free Block Hint Not Updated
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** Fast File System, Block Allocation, Hint
+**Language:** C
+
+**Buggy Code:**
+```c
+#define BLOCKS_PER_CG 512
+
+struct cg_allocator {
+    uint8_t bitmap[BLOCKS_PER_CG / 8];
+    int free_count;
+    int first_free_hint;  /* Optimization hint */
+};
+
+int alloc_block(struct cg_allocator *ca) {
+    /* Start search from hint */
+    for (int i = ca->first_free_hint; i < BLOCKS_PER_CG; i++) {
+        int byte = i / 8;
+        int bit = i % 8;
+        if (!(ca->bitmap[byte] & (1 << bit))) {
+            ca->bitmap[byte] |= (1 << bit);
+            ca->free_count--;
+            // BUG ON LINE 17: Hint not updated
+            return i;  // Line 17
+        }
+    }
+    /* Wrap around search */
+    for (int i = 0; i < ca->first_free_hint; i++) {
+        int byte = i / 8;
+        int bit = i % 8;
+        if (!(ca->bitmap[byte] & (1 << bit))) {
+            ca->bitmap[byte] |= (1 << bit);
+            ca->free_count--;
+            return i;
+        }
+    }
+    return -1;
+}
+```
+
+**Expected Answer:**
+- Bug Location: Line 17 (and line 26)
+- Bug Type: Performance bug - first_free_hint never updated after allocation
+- Sequential allocations will repeatedly scan already-allocated blocks
+
+**Expected Fix:**
+```c
+// Line 17 should be:
+ca->first_free_hint = i + 1;  // Update hint to next position
+return i;
+
+// Similarly for the wrap-around case around line 26:
+ca->first_free_hint = i + 1;
+return i;
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define BLOCKS_PER_CG 512
+
+struct cg_allocator {
+    uint8_t bitmap[BLOCKS_PER_CG / 8];
+    int free_count;
+    int first_free_hint;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct cg_allocator ca;
+    int passed = 0;
+
+    memset(&ca, 0, sizeof(ca));
+    ca.free_count = BLOCKS_PER_CG;
+    ca.first_free_hint = 0;
+
+    /* Test 1: First allocation works */
+    int b1 = alloc_block(&ca);
+    if (b1 == 0) {
+        printf("Test 1 (first alloc): PASS\n"); passed++;
+    } else { printf("Test 1 (first alloc): FAIL\n"); }
+
+    /* Test 2: Hint is updated after allocation */
+    if (ca.first_free_hint > 0) {
+        printf("Test 2 (hint updated): PASS\n"); passed++;
+    } else { printf("Test 2 (hint updated): FAIL\n"); }
+
+    /* Test 3: Sequential allocations are fast (hint helps) */
+    for (int i = 0; i < 100; i++) {
+        alloc_block(&ca);
+    }
+    /* Hint should be around 101 now */
+    if (ca.first_free_hint > 50) {
+        printf("Test 3 (hint advances): PASS\n"); passed++;
+    } else { printf("Test 3 (hint advances): FAIL (hint=%d)\n", ca.first_free_hint); }
+
+    printf("Score: %d/3\n", passed);
+    return passed == 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 3 points

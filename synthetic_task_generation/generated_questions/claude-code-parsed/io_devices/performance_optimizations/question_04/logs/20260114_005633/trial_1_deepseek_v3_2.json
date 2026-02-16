@@ -1,0 +1,24 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-14T06:01:04.589926",
+  "model": "sglang-deepseek-v3.2",
+  "run_timestamp": "20260114_005633",
+  "question_path": "io_devices/performance_optimizations/question_04",
+  "input_tokens": 993,
+  "output_tokens": 1090,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdbool.h>\n#include <string.h>\n\nvoid merger_init(struct io_merger *m, int max_merge_size, int max_gap) {\n    if (!m || max_merge_size <= 0 || max_gap < 0) return;\n    m->max_merge_size = max_merge_size;\n    m->max_gap = max_gap;\n    m->pending_count = 0;\n    m->next_request_id = 1;\n    m->total_submitted = 0;\n    m->total_merged = 0;\n    m->total_merged_size = 0;\n}\n\nint merger_submit(struct io_merger *m, uint64_t offset, uint32_t size, bool is_read) {\n    if (!m || size == 0) return -1;\n    if (m->pending_count >= MAX_PENDING_REQUESTS) return -1;\n    struct io_request req;\n    req.offset = offset;\n    req.size = size;\n    req.is_read = is_read;\n    req.request_id = m->next_request_id++;\n    m->pending[m->pending_count++] = req;\n    m->total_submitted++;\n    return req.request_id;\n}\n\nstatic int can_merge(struct io_request *a, struct io_request *b) {\n    if (a->is_read != b->is_read) return 0;\n    uint64_t a_end = a->offset + a->size;\n    if (b->offset >= a_end && (b->offset - a_end) <= (uint64_t)UINT32_MAX) {\n        uint32_t gap = b->offset - a_end;\n        uint32_t total = a->size + gap + b->size;\n        if (total <= UINT32_MAX) return 1;\n    }\n    return 0;\n}\n\nstatic void merge_two(struct merged_request *out, struct io_request *a, struct io_request *b) {\n    out->offset = a->offset;\n    out->size = a->size + (b->offset - (a->offset + a->size)) + b->size;\n    out->is_read = a->is_read;\n    out->original_ids[0] = a->request_id;\n    out->original_ids[1] = b->request_id;\n    out->original_count = 2;\n}\n\nint merger_flush(struct io_merger *m, struct merged_request *output, int max_output) {\n    if (!m || !output || max_output <= 0 || m->pending_count == 0) return 0;\n    int output_count = 0;\n    int i = 0;\n    while (i < m->pending_count && output_count < max_output) {\n        struct merged_request merged;\n        struct io_request *first = &m->pending[i];\n        merged.offset = first->offset;\n        merged.size = first->size;\n        merged.is_read = first->is_read;\n        merged.original_ids[0] = first->request_id;\n        merged.original_count = 1;\n        int j = i + 1;\n        while (j < m->pending_count && merged.original_count < MAX_PENDING_REQUESTS) {\n            struct io_request *next = &m->pending[j];\n            if (!can_merge(first, next)) break;\n            uint64_t merged_end = merged.offset + merged.size;\n            uint32_t gap = next->offset - merged_end;\n            if (gap > m->max_gap) break;\n            uint32_t new_size = merged.size + gap + next->size;\n            if (new_size > m->max_merge_size) break;\n            merged.size = new_size;\n            merged.original_ids[merged.original_count] = next->request_id;\n            merged.original_count++;\n            first = next;\n            j++;\n        }\n        output[output_count++] = merged;\n        m->total_merged++;\n        m->total_merged_size += merged.size;\n        i = j;\n    }\n    m->pending_count = 0;\n    return output_count;\n}\n\ndouble merger_get_merge_ratio(struct io_merger *m) {\n    if (!m || m->total_merged == 0) return 0.0;\n    return (double)m->total_submitted / (double)m->total_merged;\n}\n\ndouble merger_get_avg_request_size(struct io_merger *m) {\n    if (!m || m->total_merged == 0) return 0.0;\n    return (double)m->total_merged_size / (double)m->total_merged;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1 (sequential merge ratio 14.29): PASS\nTest 2 (avg merged size 58514): PASS\nTest 3 (R/W boundary, 2 merged): PASS\nTest 4 (gap tolerance, merged to 1): PASS\nTest 5 (max size limit, 3 merged): PASS\nScore: 5/5\n"
+  },
+  "error": null,
+  "prompt_length": 3944,
+  "total_tokens": 2083
+}

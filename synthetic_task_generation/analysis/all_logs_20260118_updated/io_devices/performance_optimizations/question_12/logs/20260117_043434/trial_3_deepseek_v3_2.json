@@ -1,0 +1,28 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T08:16:48.002305",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "io_devices/performance_optimizations/question_12",
+  "input_tokens": 1280,
+  "output_tokens": 4602,
+  "total_tokens": 5882,
+  "prompt_length": 5355,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n\nvoid lfq_init(struct lockfree_queue *q, int size, struct completion_entry *buffer) {\n    if (!q || !buffer || size <= 0) return;\n    \n    q->size = size;\n    q->mask = size - 1;  // Assumes size is power of 2\n    q->buffer = buffer;\n    atomic_init(&q->head, 0);\n    atomic_init(&q->tail, 0);\n    atomic_init(&q->contention_count, 0);\n    atomic_init(&q->push_count, 0);\n    atomic_init(&q->pop_count, 0);\n}\n\nbool lfq_push(struct lockfree_queue *q, struct completion_entry *entry) {\n    if (!q || !entry) return false;\n    \n    int current_tail;\n    int next_tail;\n    \n    do {\n        current_tail = atomic_load(&q->tail);\n        int current_head = atomic_load(&q->head);\n        \n        // Check if queue is full\n        if ((current_tail - current_head) == q->size) {\n            atomic_fetch_add(&q->contention_count, 1);\n            return false;\n        }\n        \n        next_tail = current_tail + 1;\n    } while (!atomic_compare_exchange_weak(&q->tail, &current_tail, next_tail));\n    \n    // Write the entry at the acquired position\n    int write_pos = current_tail & q->mask;\n    memcpy(&q->buffer[write_pos], entry, sizeof(struct completion_entry));\n    \n    // Memory barrier to ensure entry is visible before tail update becomes visible\n    atomic_thread_fence(memory_order_release);\n    \n    atomic_fetch_add(&q->push_count, 1);\n    return true;\n}\n\nbool lfq_pop(struct lockfree_queue *q, struct completion_entry *entry) {\n    if (!q || !entry) return false;\n    \n    int current_head = atomic_load(&q->head);\n    int current_tail = atomic_load(&q->tail);\n    \n    // Check if queue is empty\n    if (current_head == current_tail) {\n        return false;\n    }\n    \n    // Read the entry\n    int read_pos = current_head & q->mask;\n    memcpy(entry, &q->buffer[read_pos], sizeof(struct completion_entry));\n    \n    // Memory barrier to ensure entry is read before head update\n    atomic_thread_fence(memory_order_acquire);\n    \n    // Update head\n    atomic_store(&q->head, current_head + 1);\n    \n    atomic_fetch_add(&q->pop_count, 1);\n    return true;\n}\n\nint lfq_batch_pop(struct lockfree_queue *q, struct completion_entry *entries, int max_count) {\n    if (!q || !entries || max_count <= 0) return 0;\n    \n    int popped = 0;\n    struct completion_entry temp;\n    \n    while (popped < max_count && lfq_pop(q, &temp)) {\n        memcpy(&entries[popped], &temp, sizeof(struct completion_entry));\n        popped++;\n    }\n    \n    return popped;\n}\n\nbool lfq_is_empty(struct lockfree_queue *q) {\n    if (!q) return true;\n    \n    int current_head = atomic_load(&q->head);\n    int current_tail = atomic_load(&q->tail);\n    \n    return (current_head == current_tail);\n}\n\nuint64_t lfq_get_contention_count(struct lockfree_queue *q) {\n    if (!q) return 0;\n    return atomic_load(&q->contention_count);\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "student_time": 0.062023,
+    "reference_time": 0.064927,
+    "time_ratio": 0.9552728448873351,
+    "compiled": true,
+    "output": "Test 1 (FIFO order): PASS\nTest 2 (full queue, pushed=16, popped=16): PASS\nTest 3 (batch pop 30): PASS\nTest 4 (is_empty): PASS\nTest 5 (contention tracking, count=0): PASS\nScore: 5/5\nPERF_TIME: 0.062023\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,305 @@
+# New Feature Development: f2fs Snapshot Enhancement with Quota Support
+
+## Background
+
+f2fs (Flash-Friendly File System) is a Linux kernel filesystem optimized for flash storage.
+It uses a log-structured design with checkpoint-based recovery. f2fs already supports basic
+snapshots through its checkpoint mechanism, but lacks per-snapshot quota tracking to limit
+snapshot space usage.
+
+This task involves modifying the actual f2fs kernel code to add quota tracking for snapshots,
+allowing administrators to limit how much space each snapshot can consume.
+
+**Language:** C (Linux kernel)
+**Difficulty:** Hard
+**Topics:** f2fs, Snapshots, Quota Management, Linux Kernel
+
+## Linux Source Files to Modify
+
+```
+fs/f2fs/checkpoint.c      - Add quota tracking during checkpoint
+fs/f2fs/f2fs.h            - Add quota structures to f2fs_sb_info
+fs/f2fs/super.c           - Parse mount options for snapshot quota
+fs/f2fs/sysfs.c           - Add sysfs entries for quota management
+fs/f2fs/gc.c              - Consider quota when protecting segments
+```
+
+## Task
+
+Add per-snapshot quota tracking to f2fs that:
+1. Tracks space used by each snapshot's protected segments
+2. Allows setting a maximum quota per snapshot via sysfs
+3. Prevents snapshot creation when quota would be exceeded
+4. Reports quota usage through /sys/fs/f2fs/<dev>/snapshot_quota
+
+## Required Modifications
+
+### 1. Add to fs/f2fs/f2fs.h:
+```c
+/* Snapshot quota tracking */
+#define F2FS_MAX_SNAPSHOTS      16
+#define F2FS_DEFAULT_SNAP_QUOTA (1ULL << 30)  /* 1GiB default */
+#define F2FS_MAX_SNAP_NAME_LEN  64
+
+struct f2fs_snapshot_quota {
+    u64 quota_bytes;                    /* Maximum bytes for this snapshot */
+    u64 used_bytes;                     /* Currently used bytes */
+    u32 protected_segments;             /* Number of protected segments */
+    ktime_t creation_time;              /* When snapshot was created */
+    char name[F2FS_MAX_SNAP_NAME_LEN];
+    bool valid;
+};
+
+/* Add to struct f2fs_sb_info */
+struct f2fs_sb_info {
+    /* ... existing fields ... */
+
+    /* Snapshot quota management */
+    struct f2fs_snapshot_quota snap_quota[F2FS_MAX_SNAPSHOTS];
+    u32 num_snapshots;
+    u64 default_snap_quota;
+    spinlock_t snap_quota_lock;
+};
+```
+
+### 2. Add to fs/f2fs/checkpoint.c:
+```c
+/*
+ * Update snapshot quota when segments are protected
+ * Called during checkpoint with sbi->gc_lock held
+ */
+static int f2fs_update_snapshot_quota(struct f2fs_sb_info *sbi,
+                                      u32 snap_id,
+                                      u32 new_segments)
+{
+    struct f2fs_snapshot_quota *sq;
+    u64 added_bytes;
+    int ret = 0;
+
+    if (snap_id >= F2FS_MAX_SNAPSHOTS)
+        return -1;
+
+    spin_lock(&sbi->snap_quota_lock);
+    sq = &sbi->snap_quota[snap_id];
+
+    if (!sq->valid) {
+        ret = -1;
+        goto out_unlock;
+    }
+
+    /* Calculate added bytes from new segments */
+    added_bytes = (u64)new_segments * sbi->blocks_per_seg * F2FS_BLKSIZE;
+
+    /* Check quota limit */
+    if (sq->used_bytes + added_bytes > sq->quota_bytes) {
+        f2fs_warn(sbi, "Snapshot %s would exceed quota (%llu > %llu)",
+                  sq->name, sq->used_bytes + added_bytes, sq->quota_bytes);
+        ret = -EDQUOT;
+        goto out_unlock;
+    }
+
+    sq->used_bytes += added_bytes;
+    sq->protected_segments += new_segments;
+
+out_unlock:
+    spin_unlock(&sbi->snap_quota_lock);
+    return ret;
+}
+
+/*
+ * Create a new snapshot with quota
+ */
+int f2fs_create_snapshot_quota(struct f2fs_sb_info *sbi,
+                               const char *name,
+                               u64 quota)
+{
+    struct f2fs_snapshot_quota *sq = NULL;
+    int i, ret = 0;
+
+    if (strlen(name) >= F2FS_MAX_SNAP_NAME_LEN)
+        return -ENAMETOOLONG;
+
+    spin_lock(&sbi->snap_quota_lock);
+
+    /* Find free slot and check for duplicates */
+    for (i = 0; i < F2FS_MAX_SNAPSHOTS; i++) {
+        if (!sbi->snap_quota[i].valid) {
+            if (!sq)
+                sq = &sbi->snap_quota[i];
+        } else if (strcmp(sbi->snap_quota[i].name, name) == 0) {
+            ret = -1;
+            goto out_unlock;
+        }
+    }
+
+    if (!sq) {
+        ret = -1;
+        goto out_unlock;
+    }
+
+    /* Initialize new snapshot quota */
+    strscpy(sq->name, name, F2FS_MAX_SNAP_NAME_LEN);
+    sq->quota_bytes = quota ? quota : sbi->default_snap_quota;
+    sq->used_bytes = 0;
+    sq->protected_segments = 0;
+    sq->creation_time = ktime_get_real();
+    sq->valid = true;
+    sbi->num_snapshots++;
+
+out_unlock:
+    spin_unlock(&sbi->snap_quota_lock);
+    return ret;
+}
+```
+
+### 3. Add sysfs interface in fs/f2fs/sysfs.c:
+```c
+static ssize_t snapshot_quota_show(struct f2fs_attr *a,
+                                   struct f2fs_sb_info *sbi, char *buf)
+{
+    struct f2fs_snapshot_quota *sq;
+    int i, len = 0;
+
+    spin_lock(&sbi->snap_quota_lock);
+    for (i = 0; i < F2FS_MAX_SNAPSHOTS; i++) {
+        sq = &sbi->snap_quota[i];
+        if (sq->valid) {
+            len += scnprintf(buf + len, PAGE_SIZE - len,
+                            "%s: %llu/%llu bytes (%u segments)\n",
+                            sq->name, sq->used_bytes, sq->quota_bytes,
+                            sq->protected_segments);
+        }
+    }
+    spin_unlock(&sbi->snap_quota_lock);
+
+    return len;
+}
+
+static ssize_t default_snap_quota_store(struct f2fs_attr *a,
+                                        struct f2fs_sb_info *sbi,
+                                        const char *buf, size_t count)
+{
+    u64 quota;
+
+    if (kstrtoull(buf, 0, &quota))
+        return -1;
+
+    sbi->default_snap_quota = quota;
+    return count;
+}
+```
+
+
+**Output:** Provide complete C code implementing all required functions. Do not include explanations, only output the C function implementations.
+
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, data integrity maintained
+2. **Write Efficiency (30%)**: Write amplification, segment utilization
+3. **GC Efficiency (30%)**: Cleaning overhead, live data copying
+
+Different garbage collection algorithms may achieve different efficiency scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_SNAPSHOTS 8
+#define MAX_FILES 32
+#define MAX_SEGMENTS 16
+#define MAX_NAME_LEN 31
+
+typedef struct {
+    char name[MAX_NAME_LEN + 1];
+    int32_t segment;
+    int32_t version;
+    bool valid;
+} FileEntry;
+
+typedef struct {
+    char name[MAX_NAME_LEN + 1];
+    FileEntry files[MAX_FILES];
+    uint32_t protected_segments;
+    bool valid;
+} Snapshot;
+
+typedef struct {
+    FileEntry current_files[MAX_FILES];
+    Snapshot snapshots[MAX_SNAPSHOTS];
+    int num_snapshots;
+    int current_segment;
+} LFSSnapshot;
+
+/**
+ * Initializes the snapshot-enabled log-structured file system.
+ * @param lfs Pointer to the LFSSnapshot structure to initialize
+ */
+void lfs_snap_init(LFSSnapshot *lfs);
+
+/**
+ * Writes a file with the given version to the next segment.
+ * @param lfs Pointer to the LFSSnapshot structure
+ * @param filename Name of the file to write
+ * @param version Version number to associate with this write
+ * @return Segment number where the file was written
+ */
+int lfs_snap_write(LFSSnapshot *lfs, const char *filename, int32_t version);
+
+/**
+ * Reads a file version from the specified snapshot or current state.
+ * @param lfs Pointer to the LFSSnapshot structure
+ * @param filename Name of the file to read
+ * @param snapshot Name of the snapshot to read from, or NULL for current state
+ * @return File version from the specified snapshot, or -1 if file or snapshot not found
+ */
+int32_t lfs_snap_read(LFSSnapshot *lfs, const char *filename, const char *snapshot);
+
+/**
+ * Creates a new snapshot with the given name.
+ * @param lfs Pointer to the LFSSnapshot structure
+ * @param name Name for the new snapshot
+ * @return true if snapshot was created successfully, false if name already exists or max snapshots reached
+ */
+bool lfs_snap_create(LFSSnapshot *lfs, const char *name);
+
+/**
+ * Deletes the snapshot with the given name.
+ * @param lfs Pointer to the LFSSnapshot structure
+ * @param name Name of the snapshot to delete
+ * @return true if snapshot was deleted, false if snapshot not found
+ */
+bool lfs_snap_delete(LFSSnapshot *lfs, const char *name);
+
+/**
+ * Gets a bitmask of segments protected by snapshots.
+ * @param lfs Pointer to the LFSSnapshot structure
+ * @return Bitmask of protected segments (segments referenced by any snapshot)
+ */
+uint32_t lfs_snap_get_protected(LFSSnapshot *lfs);
+
+/**
+ * Gets the current number of snapshots.
+ * @param lfs Pointer to the LFSSnapshot structure
+ * @return Current number of snapshots
+ */
+int lfs_snap_count(LFSSnapshot *lfs);
+```

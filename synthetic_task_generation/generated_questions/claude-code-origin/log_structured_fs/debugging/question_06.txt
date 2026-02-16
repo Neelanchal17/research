@@ -1,0 +1,142 @@
+# Debugging Question 6: Version Number Not Incremented
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** LFS, Version Numbers, Inode Updates
+**Language:** C
+
+**Context:**
+Version numbers must be incremented on each inode update for GC liveness checks to work. This code forgets to increment the version.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3
+  4  typedef struct {
+  5      int32_t addr;
+  6      uint32_t version;
+  7  } ImapEntry;
+  8
+  9  typedef struct {
+ 10      ImapEntry entries[256];
+ 11  } VersionedImap;
+ 12
+ 13  void vimap_init(VersionedImap *vim) {
+ 14      for (int i = 0; i < 256; i++) {
+ 15          vim->entries[i].addr = -1;
+ 16          vim->entries[i].version = 0;
+ 17      }
+ 18  }
+ 19
+ 20  bool vimap_update(VersionedImap *vim, int inode_num, int32_t new_addr) {
+ 21      if (inode_num < 0 || inode_num >= 256) return false;
+ 22
+ 23      vim->entries[inode_num].addr = new_addr;
+ 24      /* BUG: version not incremented! */
+ 25      return true;
+ 26  }
+ 27
+ 28  uint32_t vimap_get_version(VersionedImap *vim, int inode_num) {
+ 29      if (inode_num < 0 || inode_num >= 256) return 0;
+ 30      return vim->entries[inode_num].version;
+ 31  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 24 (missing version increment)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 20  bool vimap_update(VersionedImap *vim, int inode_num, int32_t new_addr) {
+ 21      if (inode_num < 0 || inode_num >= 256) return false;
+ 22
+ 23      vim->entries[inode_num].addr = new_addr;
+ 24      vim->entries[inode_num].version++;  /* FIX: Increment version */
+ 25      return true;
+ 26  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+typedef struct {
+    int32_t addr;
+    uint32_t version;
+} ImapEntry;
+
+typedef struct {
+    ImapEntry entries[256];
+} VersionedImap;
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    VersionedImap vim;
+
+    /* Test 1: Initial version is 0 */
+    vimap_init(&vim);
+    if (vimap_get_version(&vim, 0) == 0) {
+        printf("Test 1 (initial version): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (initial version): FAIL\n");
+    }
+
+    /* Test 2: Update increments version */
+    vimap_update(&vim, 0, 100);
+    if (vimap_get_version(&vim, 0) == 1) {
+        printf("Test 2 (version increment): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (version increment): FAIL\n");
+    }
+
+    /* Test 3: Multiple updates increment each time */
+    vimap_update(&vim, 0, 200);
+    vimap_update(&vim, 0, 300);
+    if (vimap_get_version(&vim, 0) == 3) {
+        printf("Test 3 (multiple updates): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (multiple updates): FAIL\n");
+    }
+
+    /* Test 4: Different inodes have independent versions */
+    vimap_update(&vim, 1, 400);
+    if (vimap_get_version(&vim, 0) == 3 && vimap_get_version(&vim, 1) == 1) {
+        printf("Test 4 (independent versions): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (independent versions): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+    if "24" in line_answer:
+        score += 0.3
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+    return {"score": score}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

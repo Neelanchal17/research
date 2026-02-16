@@ -1,0 +1,25 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-16T11:48:30.647987",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "crash_consistency/basic_implementation/question_12",
+  "input_tokens": 871,
+  "output_tokens": 1836,
+  "total_tokens": 2707,
+  "prompt_length": 3413,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n\n/* Retrieve persisted data for a block. Returns true if the block is valid and data copied. */\nbool crash_injector_get_persisted(CrashInjector *ci, int block_id, uint8_t *out)\n{\n    if (!ci || !ci->storage || block_id < 0 || block_id >= MAX_BLOCKS || !out)\n        return false;\n\n    if (ci->storage->valid[block_id]) {\n        memcpy(out, ci->storage->blocks[block_id], BLOCK_SIZE);\n        return true;\n    }\n    return false;\n}\n\n/* Return whether a crash has been injected. */\nbool crash_injector_has_crashed(CrashInjector *ci)\n{\n    return ci ? ci->crashed : false;\n}\n\n/* Initialise the injector with a storage instance. */\nvoid crash_injector_init(CrashInjector *ci, MockStorage *storage)\n{\n    if (!ci)\n        return;\n    ci->storage = storage;\n    ci->crash_op = OP_WRITE;   /* default \u2013 can be changed with set_crash_point */\n    ci->crash_count = 0;\n    ci->crashed = false;\n    memset(ci->op_counters, 0, sizeof(ci->op_counters));\n    memset(ci->pending, 0, sizeof(ci->pending));\n    memset(ci->has_pending, 0, sizeof(ci->has_pending));\n}\n\n/* Reset injector state after a crash or between tests. */\nvoid crash_injector_reset(CrashInjector *ci)\n{\n    if (!ci)\n        return;\n    ci->crashed = false;\n    ci->crash_count = 0;\n    memset(ci->op_counters, 0, sizeof(ci->op_counters));\n    memset(ci->pending, 0, sizeof(ci->pending));\n    memset(ci->has_pending, 0, sizeof(ci->has_pending));\n}\n\n/* Configure which operation should trigger a crash and after how many occurrences. */\nvoid crash_injector_set_crash_point(CrashInjector *ci, OpType op, int count)\n{\n    if (!ci || count < 0)\n        return;\n    ci->crash_op = op;\n    ci->crash_count = count;\n    ci->crashed = false;\n    memset(ci->op_counters, 0, sizeof(ci->op_counters));\n}\n\n/* Flush all pending writes to stable storage. Returns false if a crash occurs during the sync. */\nbool crash_injector_sync(CrashInjector *ci)\n{\n    if (!ci || !ci->storage)\n        return false;\n\n    /* Increment the counter for this operation */\n    ci->op_counters[OP_SYNC]++;\n\n    /* Check if this operation should cause a crash */\n    if (!ci->crashed && ci->crash_op == OP_SYNC && ci->op_counters[OP_SYNC] == ci->crash_count) {\n        ci->crashed = true;\n        return false;   /* Simulate crash before persisting */\n    }\n\n    /* Apply all pending writes */\n    for (int i = 0; i < MAX_BLOCKS; ++i) {\n        if (ci->has_pending[i]) {\n            memcpy(ci->storage->blocks[i], ci->pending[i], BLOCK_SIZE);\n            ci->storage->valid[i] = true;\n            ci->has_pending[i] = false;\n        }\n    }\n    return true;\n}\n\n/* Queue a write to a specific block. Returns false if a crash occurs on this write. */\nbool crash_injector_write(CrashInjector *ci, int block_id, const uint8_t *data)\n{\n    if (!ci || !data || block_id < 0 || block_id >= MAX_BLOCKS)\n        return false;\n\n    /* Increment write counter */\n    ci->op_counters[OP_WRITE]++;\n\n    /* Crash check */\n    if (!ci->crashed && ci->crash_op == OP_WRITE && ci->op_counters[OP_WRITE] == ci->crash_count) {\n        ci->crashed = true;\n        return false;   /* Simulate crash before write is queued */\n    }\n\n    /* Queue the write in the pending buffer */\n    memcpy(ci->pending[block_id], data, BLOCK_SIZE);\n    ci->has_pending[block_id] = true;\n    return true;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 4,
+    "total": 4,
+    "compiled": true,
+    "output": "Test 1: Crash after N writes... PASS\nTest 2: Check persisted... PASS\nTest 3: Reset... PASS\nTest 4: Crash on sync... PASS\n\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

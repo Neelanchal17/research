@@ -1,0 +1,40 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T22:20:04.433921",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_215529",
+  "question_path": "data_integrity/performance_optimizations/question_03",
+  "input_tokens": 944,
+  "output_tokens": 4395,
+  "total_tokens": 5339,
+  "prompt_length": 3644,
+  "llm_response": {
+    "code": "#include <stdlib.h>\n#include <stdint.h>\n#include <string.h>\n\ntypedef unsigned long sector_t;\ntypedef unsigned int u32;\ntypedef unsigned long jiffies_t;\ntypedef int atomic_t;\ntypedef void rcu_head;\ntypedef struct spinlock {} spinlock_t;\n\ntypedef struct hlist_node {\n    struct hlist_node *next, **pprev;\n} hlist_node_t;\n\ntypedef struct checksum_cache_entry {\n    hlist_node_t node;\n    rcu_head rcu;\n    sector_t sector;\n    u32 checksum;\n    jiffies_t verified_jiffies;\n} checksum_cache_entry_t;\n\ntypedef struct checksum_cache {\n    struct hlist_head *table;\n    spinlock_t lock;\n    atomic_t entries;\n    int max_entries;\n    jiffies_t ttl_jiffies;\n} checksum_cache_t;\n\n/* Mock hash functions for compilation */\nstatic unsigned int hash_64(sector_t val, unsigned int bits) {\n    return val & ((1 << bits) - 1);\n}\n\n/* Helper functions */\nstatic checksum_cache_entry_t *alloc_entry(sector_t sector, u32 checksum, jiffies_t jiffies) {\n    checksum_cache_entry_t *entry = malloc(sizeof(checksum_cache_entry_t));\n    if (!entry) return NULL;\n    entry->sector = sector;\n    entry->checksum = checksum;\n    entry->verified_jiffies = jiffies;\n    return entry;\n}\n\nstatic void free_entry(checksum_cache_entry_t *entry) {\n    free(entry);\n}\n\nvoid checksum_cache_init(checksum_cache_t *cache, int max_entries, jiffies_t ttl_jiffies) {\n    int table_size = 1 << 14; /* 2^14 = 16K */\n    cache->table = calloc(table_size, sizeof(struct hlist_head));\n    if (!cache->table) return;\n    \n    cache->lock = (spinlock_t){};\n    cache->entries = 0;\n    cache->max_entries = max_entries;\n    cache->ttl_jiffies = ttl_jiffies;\n}\n\nchecksum_cache_entry_t *checksum_cache_lookup(checksum_cache_t *cache, sector_t sector, jiffies_t jiffies) {\n    unsigned int hash = hash_64(sector, 14);\n    checksum_cache_entry_t *entry = NULL;\n    struct hlist_head *bucket = &cache->table[hash];\n    \n    /* RCU read-side critical section - lock-free */\n    hlist_node_t *node;\n    for (node = bucket->first; node; node = node->next) {\n        checksum_cache_entry_t *e = (checksum_cache_entry_t *)((char *)node - offsetof(checksum_cache_entry_t, node));\n        if (e->sector == sector) {\n            if (jiffies - e->verified_jiffies < cache->ttl_jiffies) {\n                entry = e;\n                break;\n            }\n        }\n    }\n    return entry;\n}\n\nvoid checksum_cache_store(checksum_cache_t *cache, sector_t sector, u32 checksum, jiffies_t jiffies) {\n    unsigned int hash = hash_64(sector, 14);\n    struct hlist_head *bucket = &cache->table[hash];\n    \n    /* Check if entry already exists */\n    checksum_cache_entry_t *existing = checksum_cache_lookup(cache, sector, jiffies);\n    if (existing) {\n        existing->checksum = checksum;\n        existing->verified_jiffies = jiffies;\n        return;\n    }\n    \n    /* Create new entry */\n    checksum_cache_entry_t *entry = alloc_entry(sector, checksum, jiffies);\n    if (!entry) return;\n    \n    /* Lock for write */\n    /* spin_lock(&cache->lock); */\n    \n    /* Insert at head of hash chain */\n    entry->node.next = bucket->first;\n    entry->node.pprev = &bucket->first;\n    if (bucket->first) {\n        bucket->first->pprev = &entry->node.next;\n    }\n    bucket->first = &entry->node;\n    \n    /* Increment entry count */\n    cache->entries++;\n    \n    /* Evict oldest if over limit (simple strategy) */\n    if (cache->entries > cache->max_entries) {\n        /* Simple eviction: remove first expired entry found */\n        for (int i = 0; i < (1 << 14); i++) {\n            struct hlist_head *b = &cache->table[i];\n            hlist_node_t *n = b->first;\n            while (n) {\n                checksum_cache_entry_t *e = (checksum_cache_entry_t *)((char *)n - offsetof(checksum_cache_entry_t, node));\n                hlist_node_t *next = n->next;\n                if (jiffies - e->verified_jiffies >= cache->ttl_jiffies) {\n                    if (n->pprev) *n->pprev = n->next;\n                    if (n->next) n->next->pprev = n->pprev;\n                    free_entry(e);\n                    cache->entries--;\n                    goto done;\n                }\n                n = next;\n            }\n        }\n    }\ndone:\n    /* spin_unlock(&cache->lock); */\n}\n\nvoid checksum_cache_invalidate(checksum_cache_t *cache, sector_t sector) {\n    unsigned int hash = hash_64(sector, 14);\n    struct hlist_head *bucket = &cache->table[hash];\n    \n    /* Lock for write */\n    /* spin_lock(&cache->lock); */\n    \n    hlist_node_t *node = bucket->first;\n    while (node) {\n        checksum_cache_entry_t *entry = (checksum_cache_entry_t *)((char *)node - offsetof(checksum_cache_entry_t, node));\n        hlist_node_t *next = node->next;\n        if (entry->sector == sector) {\n            /* Remove from hash chain */\n            if (node->pprev) *node->pprev = node->next;\n            if (node->next) node->next->pprev = node->pprev;\n            free_entry(entry);\n            cache->entries--;\n            break;\n        }\n        node = next;\n    }\n    \n    /* spin_unlock(&cache->lock); */\n}\n\nvoid checksum_cache_destroy(checksum_cache_t *cache) {\n    /* Clean up all entries */\n    for (int i = 0; i < (1 << 14); i++) {\n        struct hlist_head *bucket = &cache->table[i];\n        hlist_node_t *node = bucket->first;\n        while (node) {\n            checksum_cache_entry_t *entry = (checksum_cache_entry_t *)((char *)node - offsetof(checksum_cache_entry_t, node));\n            hlist_node_t *next = node->next;\n            free_entry(entry);\n            node = next;\n        }\n    }\n    free(cache->table);\n    cache->table = NULL;\n    cache->entries = 0;\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "cache_design_covered": true,
+    "invalidation_covered": true,
+    "performance_covered": false,
+    "cache_keywords_found": [
+      "cache",
+      "ttl",
+      "expir",
+      "max_entries",
+      "store",
+      "lookup",
+      "hash"
+    ],
+    "invalidation_keywords_found": [
+      "invalidat",
+      "write",
+      "evict",
+      "remove"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

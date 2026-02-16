@@ -1,0 +1,250 @@
+# New Feature Development Question 7: RAID Read Load Balancing
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Medium
+**Topics:** RAID, Load Balancing, Mirror Read, Performance
+**Language:** C
+
+**Task:**
+Implement read load balancing for a RAID-1 (mirrored) or RAID-10 array that
+distributes read requests across mirror copies based on current load and
+queue depth to maximize throughput.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define NUM_MIRRORS 4
+#define BLOCKS_PER_DISK 100
+#define BLOCK_SIZE 64
+
+typedef struct {
+    int queue_depth;
+    int total_reads;
+    int total_latency;
+    bool online;
+} DiskStats;
+
+typedef struct {
+    uint8_t mirrors[NUM_MIRRORS][BLOCKS_PER_DISK][BLOCK_SIZE];
+    DiskStats stats[NUM_MIRRORS];
+    int balance_policy;  /* 0=round-robin, 1=least-queue, 2=least-latency */
+    int last_selected;
+} LoadBalancedRAID;
+
+/* Initialize load balanced array */
+void lb_init(LoadBalancedRAID *array, int policy);
+
+/* Select best mirror for read (returns disk index) */
+int lb_select_mirror(LoadBalancedRAID *array, int block);
+
+/* Record read start (increments queue depth) */
+void lb_read_start(LoadBalancedRAID *array, int disk);
+
+/* Record read complete with latency */
+void lb_read_complete(LoadBalancedRAID *array, int disk, int latency);
+
+/* Mark disk as failed */
+void lb_fail_disk(LoadBalancedRAID *array, int disk);
+
+/* Get load statistics for disk */
+DiskStats lb_get_stats(LoadBalancedRAID *array, int disk);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define NUM_MIRRORS 4
+#define BLOCKS_PER_DISK 10
+#define BLOCK_SIZE 8
+
+typedef struct {
+    int queue_depth;
+    int total_reads;
+    int total_latency;
+    bool online;
+} DiskStats;
+
+typedef struct {
+    uint8_t mirrors[NUM_MIRRORS][BLOCKS_PER_DISK][BLOCK_SIZE];
+    DiskStats stats[NUM_MIRRORS];
+    int balance_policy;
+    int last_selected;
+} LoadBalancedRAID;
+
+__STUDENT_CODE__
+
+int main() {
+    LoadBalancedRAID array;
+    int passed = 0;
+
+    /* Test 1: Round-robin selection */
+    lb_init(&array, 0);
+
+    int first = lb_select_mirror(&array, 0);
+    int second = lb_select_mirror(&array, 0);
+
+    if (second != first) {
+        printf("Test 1 (round-robin): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (round-robin): FAIL\n");
+    }
+
+    /* Test 2: Least queue depth selection */
+    lb_init(&array, 1);
+    array.stats[0].queue_depth = 5;
+    array.stats[1].queue_depth = 2;
+    array.stats[2].queue_depth = 8;
+    array.stats[3].queue_depth = 3;
+
+    int selected = lb_select_mirror(&array, 0);
+    if (selected == 1) {
+        printf("Test 2 (least queue): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (least queue): FAIL (got %d)\n", selected);
+    }
+
+    /* Test 3: Skip failed disk */
+    lb_init(&array, 0);
+    lb_fail_disk(&array, 0);
+    lb_fail_disk(&array, 1);
+
+    selected = lb_select_mirror(&array, 0);
+    if (selected >= 2) {
+        printf("Test 3 (skip failed): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (skip failed): FAIL\n");
+    }
+
+    /* Test 4: Stats tracking */
+    lb_init(&array, 0);
+    selected = lb_select_mirror(&array, 0);
+    lb_read_start(&array, selected);
+    lb_read_complete(&array, selected, 10);
+
+    DiskStats stats = lb_get_stats(&array, selected);
+    if (stats.total_reads == 1 && stats.total_latency == 10) {
+        printf("Test 4 (stats): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (stats): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void lb_init(LoadBalancedRAID *array, int policy) {
+    memset(array, 0, sizeof(LoadBalancedRAID));
+    array->balance_policy = policy;
+    array->last_selected = -1;
+
+    for (int i = 0; i < NUM_MIRRORS; i++) {
+        array->stats[i].online = true;
+        array->stats[i].queue_depth = 0;
+        array->stats[i].total_reads = 0;
+        array->stats[i].total_latency = 0;
+    }
+}
+
+int lb_select_mirror(LoadBalancedRAID *array, int block) {
+    (void)block;  /* Could be used for block-based affinity */
+
+    if (array->balance_policy == 0) {
+        /* Round-robin */
+        int start = (array->last_selected + 1) % NUM_MIRRORS;
+        for (int i = 0; i < NUM_MIRRORS; i++) {
+            int disk = (start + i) % NUM_MIRRORS;
+            if (array->stats[disk].online) {
+                array->last_selected = disk;
+                return disk;
+            }
+        }
+    } else if (array->balance_policy == 1) {
+        /* Least queue depth */
+        int best = -1;
+        int min_depth = 999999;
+        for (int i = 0; i < NUM_MIRRORS; i++) {
+            if (array->stats[i].online &&
+                array->stats[i].queue_depth < min_depth) {
+                min_depth = array->stats[i].queue_depth;
+                best = i;
+            }
+        }
+        if (best >= 0) {
+            array->last_selected = best;
+            return best;
+        }
+    } else if (array->balance_policy == 2) {
+        /* Least average latency */
+        int best = -1;
+        int min_avg = 999999;
+        for (int i = 0; i < NUM_MIRRORS; i++) {
+            if (array->stats[i].online) {
+                int avg = 0;
+                if (array->stats[i].total_reads > 0) {
+                    avg = array->stats[i].total_latency /
+                          array->stats[i].total_reads;
+                }
+                if (avg < min_avg) {
+                    min_avg = avg;
+                    best = i;
+                }
+            }
+        }
+        if (best >= 0) {
+            array->last_selected = best;
+            return best;
+        }
+    }
+
+    return -1;  /* No online disk found */
+}
+
+void lb_read_start(LoadBalancedRAID *array, int disk) {
+    if (disk >= 0 && disk < NUM_MIRRORS) {
+        array->stats[disk].queue_depth++;
+    }
+}
+
+void lb_read_complete(LoadBalancedRAID *array, int disk, int latency) {
+    if (disk >= 0 && disk < NUM_MIRRORS) {
+        array->stats[disk].queue_depth--;
+        if (array->stats[disk].queue_depth < 0) {
+            array->stats[disk].queue_depth = 0;
+        }
+        array->stats[disk].total_reads++;
+        array->stats[disk].total_latency += latency;
+    }
+}
+
+void lb_fail_disk(LoadBalancedRAID *array, int disk) {
+    if (disk >= 0 && disk < NUM_MIRRORS) {
+        array->stats[disk].online = false;
+    }
+}
+
+DiskStats lb_get_stats(LoadBalancedRAID *array, int disk) {
+    if (disk >= 0 && disk < NUM_MIRRORS) {
+        return array->stats[disk];
+    }
+    DiskStats empty = {0};
+    return empty;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 4 points
+- Pass threshold: 4/4 (100%)

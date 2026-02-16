@@ -1,0 +1,145 @@
+# Debugging Question 3: Block Allocator Boundary Issue
+
+## Background
+The ext2/ext4 large-file policy spreads large files across multiple block groups to prevent any single file from filling a group and hurting locality for other files. The block allocator uses bitmaps to track which blocks are free and must properly handle boundary conditions when iterating through the bitmap.
+
+## Linux Source Files to Reference
+- `fs/ext2/balloc.c` - ext2_new_blocks(), block group switching
+- `fs/ext2/inode.c` - ext2_get_block(), large file handling
+- `fs/ext4/mballoc.c` - ext4_mb_normalize_request()
+- `include/linux/ext2_fs.h` - Block group thresholds
+
+## Context
+A file spanning exactly 12 direct blocks plus one indirect block is truncated. Reading beyond the direct block range returns zeros.
+
+
+## Buggy Code
+
+The following code contains a bug:
+
+```c
+ 1  #include <stdio.h>
+ 2  #include <stdint.h>
+ 3  #include <stdbool.h>
+ 4
+ 5  #define BLOCK_SIZE 4096
+ 6  #define NUM_BLOCKS 1000
+ 7
+ 8  struct block_allocator {
+ 9      uint8_t *bitmap;
+10      int num_blocks;
+11      int free_count;
+12      int last_alloc;
+13  };
+14
+15  int alloc_block(struct block_allocator *alloc) {
+16      for (int i = alloc->last_alloc; i <= alloc->num_blocks; i++) {
+17          int byte = i / 8;
+18          int bit = i % 8;
+19          if (!(alloc->bitmap[byte] & (1 << bit))) {
+20              alloc->bitmap[byte] |= (1 << bit);
+21              alloc->free_count--;
+22              alloc->last_alloc = i + 1;
+23              return i;
+24          }
+25      }
+26      return -1;
+27  }
+28
+29  void free_block(struct block_allocator *alloc, int blk) {
+30      int byte = blk / 8;
+31      int bit = blk % 8;
+32      alloc->bitmap[byte] &= ~(1 << bit);
+33      alloc->free_count++;
+34  }
+35
+36  bool is_block_allocated(struct block_allocator *alloc, int blk) {
+37      int byte = blk / 8;
+38      int bit = blk % 8;
+39      return alloc->bitmap[byte] & (1 << bit);
+40  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Indirect block address overflow at line 22
+B) Off-by-one in loop boundary at line 16 - uses <= instead of < causing access beyond array bounds
+C) Block count update missing at line 21
+D) Extent tree depth error at line 15
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+## Required API
+
+The following types and structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined types and structs (DO NOT REDEFINE):**
+
+```c
+/* Standard includes already provided */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+/* Kernel-style type aliases */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+/* Constants */
+#define BLOCK_SIZE 4096
+#define NUM_BLOCKS 1000
+
+/* Structs */
+struct block_allocator {
+    uint8_t *bitmap;
+    int num_blocks;
+    int free_count;
+    int last_alloc;
+};
+
+/**
+ * Free a previously allocated block in the allocator.
+ * @param alloc Pointer to the block allocator structure. Must not be NULL.
+ * @param blk Block number to free. Range: 0 to num_blocks-1.
+ */
+void free_block(struct block_allocator *alloc, int blk);
+
+/**
+ * Allocate a free block from the allocator starting from the last allocation position.
+ * @param alloc Pointer to the block allocator structure. Must not be NULL.
+ * @return Allocated block number (0 to num_blocks-1) on success, -1 if no free blocks.
+ */
+int alloc_block(struct block_allocator *alloc);
+
+/**
+ * Check if a specific block is currently allocated.
+ * @param alloc Pointer to the block allocator structure. Must not be NULL.
+ * @param blk Block number to check. Range: 0 to num_blocks-1.
+ * @return true if the specified block is allocated, false if free.
+ */
+bool is_block_allocated(struct block_allocator *alloc, int blk);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

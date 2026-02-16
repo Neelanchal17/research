@@ -1,0 +1,37 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-15T22:26:44.493660",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_215529",
+  "question_path": "data_integrity/performance_optimizations/question_12",
+  "input_tokens": 1310,
+  "output_tokens": 2210,
+  "total_tokens": 3520,
+  "prompt_length": 5194,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define SCRUB_INTERVAL_SECS (7 * 24 * 60 * 60)  /* 7 days */\nextern unsigned long jiffies;\nextern int HZ;\n\n/* Note: These structs would be pre-defined in the test harness\n   They are shown here for context but should NOT be redefined\nstruct verified_extent {\n    struct rb_node node;\n    u64 start;\n    u64 len;\n    unsigned long verified_jiffies;\n};\n\nstruct integrated_scrubber {\n    struct btrfs_fs_info *fs_info;\n    struct rb_root verified_extents;\n    rwlock_t lock;\n    unsigned long scrub_interval_jiffies;\n};\n*/\n\nstatic void integrated_scrub_init(struct integrated_scrubber *is,\n                                   struct btrfs_fs_info *fs_info)\n{\n    is->fs_info = fs_info;\n    is->verified_extents = (struct rb_root)RB_ROOT;\n    rwlock_init(&is->lock);\n    is->scrub_interval_jiffies = SCRUB_INTERVAL_SECS * HZ;\n}\n\nstatic void record_read_verification(struct integrated_scrubber *is,\n                                      u64 start, u64 len)\n{\n    struct rb_node **link = &is->verified_extents.rb_node;\n    struct rb_node *parent = NULL;\n    struct verified_extent *ve;\n    struct verified_extent *new_ve;\n    \n    write_lock(&is->lock);\n    \n    while (*link) {\n        parent = *link;\n        ve = rb_entry(parent, struct verified_extent, node);\n        \n        if (start < ve->start) {\n            link = &parent->rb_left;\n        } else if (start > ve->start) {\n            link = &parent->rb_right;\n        } else {\n            ve->verified_jiffies = jiffies;\n            if (len > ve->len) {\n                ve->len = len;\n            }\n            write_unlock(&is->lock);\n            return;\n        }\n    }\n    \n    new_ve = malloc(sizeof(struct verified_extent));\n    if (!new_ve) {\n        write_unlock(&is->lock);\n        return;\n    }\n    \n    new_ve->start = start;\n    new_ve->len = len;\n    new_ve->verified_jiffies = jiffies;\n    \n    rb_link_node(&new_ve->node, parent, link);\n    rb_insert_color(&new_ve->node, &is->verified_extents);\n    \n    write_unlock(&is->lock);\n}\n\nstatic bool needs_scrub(struct integrated_scrubber *is, u64 start)\n{\n    struct rb_node *node;\n    struct verified_extent *ve;\n    bool need_scrubbing = true;\n    unsigned long current_jiffies;\n    unsigned long cutoff_time;\n    \n    read_lock(&is->lock);\n    \n    current_jiffies = jiffies;\n    cutoff_time = current_jiffies - is->scrub_interval_jiffies;\n    \n    node = is->verified_extents.rb_node;\n    while (node) {\n        ve = rb_entry(node, struct verified_extent, node);\n        \n        if (start < ve->start) {\n            node = node->rb_left;\n        } else if (start > ve->start) {\n            node = node->rb_right;\n        } else {\n            if (ve->verified_jiffies >= cutoff_time) {\n                need_scrubbing = false;\n            }\n            break;\n        }\n    }\n    \n    read_unlock(&is->lock);\n    return need_scrubbing;\n}\n\n/* Helper function for cleanup (not in original spec but useful) */\nstatic void cleanup_verified_extents(struct integrated_scrubber *is)\n{\n    struct rb_node *node;\n    struct verified_extent *ve;\n    \n    write_lock(&is->lock);\n    \n    while ((node = rb_first(&is->verified_extents)) != NULL) {\n        ve = rb_entry(node, struct verified_extent, node);\n        rb_erase(node, &is->verified_extents);\n        free(ve);\n    }\n    \n    write_unlock(&is->lock);\n}\n\n/* Function to calculate I/O savings */\nstatic int calculate_savings(struct integrated_scrubber *is, \n                              unsigned long total_extents,\n                              unsigned long *reduced_scrub_io_percent)\n{\n    struct rb_node *node;\n    struct verified_extent *ve;\n    unsigned long recently_verified = 0;\n    unsigned long current_jiffies = jiffies;\n    unsigned long cutoff_time = current_jiffies - is->scrub_interval_jiffies;\n    \n    if (total_extents == 0) {\n        return -EINVAL;\n    }\n    \n    read_lock(&is->lock);\n    \n    node = rb_first(&is->verified_extents);\n    while (node) {\n        ve = rb_entry(node, struct verified_extent, node);\n        if (ve->verified_jiffies >= cutoff_time) {\n            recently_verified++;\n        }\n        node = rb_next(node);\n    }\n    \n    read_unlock(&is->lock);\n    \n    /* Calculate percentage of data that doesn't need scrubbing */\n    *reduced_scrub_io_percent = (recently_verified * 100) / total_extents;\n    \n    return 0;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "integration_covered": true,
+    "tracking_covered": true,
+    "savings_covered": true,
+    "integration_keywords_found": [
+      "integrat",
+      "read"
+    ],
+    "tracking_keywords_found": [
+      "time",
+      "interval",
+      "record"
+    ],
+    "savings_keywords_found": [
+      "savings",
+      "recent"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,105 @@
+# Path Component Length Validation Issue
+
+## Background
+Path parsing in the VFS extracts individual directory and file names from a pathname. Linux imposes `NAME_MAX` (255 characters) limit on path components. When copying path components into fixed-size buffers, the code must validate that the component fits to prevent buffer overflows.
+
+**Linux Source Files Reference:**
+- `fs/namei.c` - `link_path_walk()`, path parsing with length checks
+- `include/linux/limits.h` - `NAME_MAX` (255), `PATH_MAX` (4096)
+- `include/linux/dcache.h` - `struct qstr` for pathname components
+
+## Context
+Creating files with long names corrupts adjacent memory. The system crashes when certain paths are accessed.
+
+
+## Buggy Code
+
+```c
+ 1  #include <linux/types.h>
+ 2  #include <linux/string.h>
+ 3  #define EXT4_NAME_MAX 32
+ 4  #define MAX_PATH_COMPONENTS 16
+ 5  struct ext4_qstr {
+ 6      char name[EXT4_NAME_MAX];
+ 7      u32 len;
+ 8  };
+ 9  struct parsed_path {
+10      struct ext4_qstr components[MAX_PATH_COMPONENTS];
+11      u32 depth;
+12  };
+13  s32 ext4_link_path_walk(const char *path, struct parsed_path *pp) {
+14      pp->depth = 0;
+15      const char *p = path;
+16      if (*p == '/') p++;
+17      while (*p && pp->depth < MAX_PATH_COMPONENTS) {
+18          const char *start = p;
+19          while (*p && *p != '/') p++;
+20          u32 len = p - start;
+21          if (len > 0) {
+22              strncpy(pp->components[pp->depth].name, start, len);
+23              pp->components[pp->depth].name[len] = '\0';
+24              pp->components[pp->depth].len = len;
+25              pp->depth++;
+26          }
+27          if (*p == '/') p++;
+28      }
+29      return pp->depth;
+30  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Path component count wrong at line 17
+B) Length validation missing at lines 20-26 - len not checked against EXT4_NAME_MAX before copy
+C) Null terminator placement wrong at line 23
+D) Start pointer calculation wrong at line 18
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_NAME_LEN 16
+#define MAX_PATH_COMPONENTS 8
+
+struct path_component {
+    char name[MAX_NAME_LEN];
+};
+
+struct parsed_path {
+    struct path_component components[MAX_PATH_COMPONENTS];
+    int count;
+};
+
+/* Function prototypes */
+
+/**
+ * Parse a path string into individual components.
+ * @param path Null-terminated path string to parse (may start with '/')
+ * @param pp Pointer to parsed_path structure to fill with results
+ * @return Number of path components parsed
+ */
+int parse_path(const char *path, struct parsed_path *pp);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

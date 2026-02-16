@@ -1,0 +1,167 @@
+# Performance Optimization Question 1: Segment Write Throughput
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** LFS, Segment Management, Write Throughput
+**Language:** C
+
+**Performance Metric:** Write throughput (bytes per second)
+**Measurement Method:** Total bytes written / total time
+**Baseline:** 20 MB/s with naive sequential writes
+**Target:** >50 MB/s with optimized buffering
+
+**Potential Optimization Methods:**
+- Buffer writes until segment is full before flushing
+- Use larger segment sizes to amortize seek overhead
+- Batch multiple file writes into single segment
+- Align writes to disk block boundaries
+
+**Task:**
+Optimize the segment writer to maximize throughput by buffering writes.
+
+**Unoptimized Code:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define BLOCK_SIZE 4096
+#define SEGMENT_SIZE (1024 * 1024)  /* 1 MB */
+
+typedef struct {
+    uint8_t *disk;
+    size_t disk_pos;
+    size_t writes_count;
+} NaiveWriter;
+
+/* Baseline: Writes each block immediately */
+void naive_write_block(NaiveWriter *w, const uint8_t *data, size_t len) {
+    memcpy(w->disk + w->disk_pos, data, len);
+    w->disk_pos += len;
+    w->writes_count++;
+    /* Each write is a separate operation - no batching */
+}
+```
+
+**Required Implementation:**
+```c
+typedef struct {
+    uint8_t segment_buffer[SEGMENT_SIZE];
+    size_t buffer_offset;
+    uint8_t *disk;
+    size_t disk_pos;
+    size_t segments_written;
+    size_t total_bytes;
+} OptimizedWriter;
+
+/* Initialize optimized writer */
+void opt_writer_init(OptimizedWriter *w, uint8_t *disk);
+
+/* Add data to buffer. Returns true if buffered, false if flush needed first */
+bool opt_writer_add(OptimizedWriter *w, const uint8_t *data, size_t len);
+
+/* Flush segment to disk when full */
+void opt_writer_flush(OptimizedWriter *w);
+
+/* Get total bytes written */
+size_t opt_writer_get_bytes(OptimizedWriter *w);
+
+/* Get number of segment flushes (should be minimized) */
+size_t opt_writer_get_flushes(OptimizedWriter *w);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define BLOCK_SIZE 4096
+#define SEGMENT_SIZE (1024 * 1024)
+
+typedef struct {
+    uint8_t segment_buffer[SEGMENT_SIZE];
+    size_t buffer_offset;
+    uint8_t *disk;
+    size_t disk_pos;
+    size_t segments_written;
+    size_t total_bytes;
+} OptimizedWriter;
+
+static uint8_t disk_storage[10 * SEGMENT_SIZE];
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    OptimizedWriter w;
+    uint8_t block[BLOCK_SIZE];
+    memset(block, 'A', BLOCK_SIZE);
+
+    /* Test 1: Buffering works - no flush until full */
+    opt_writer_init(&w, disk_storage);
+    for (int i = 0; i < 100; i++) {
+        opt_writer_add(&w, block, BLOCK_SIZE);
+    }
+    if (opt_writer_get_flushes(&w) == 0) {
+        printf("Test 1 (buffering): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (buffering): FAIL\n");
+    }
+
+    /* Test 2: Auto-flush when buffer full */
+    opt_writer_init(&w, disk_storage);
+    for (int i = 0; i < 300; i++) {  /* 300 * 4KB > 1MB */
+        opt_writer_add(&w, block, BLOCK_SIZE);
+    }
+    if (opt_writer_get_flushes(&w) >= 1) {
+        printf("Test 2 (auto flush): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (auto flush): FAIL\n");
+    }
+
+    /* Test 3: Bytes tracked correctly */
+    opt_writer_init(&w, disk_storage);
+    for (int i = 0; i < 50; i++) {
+        opt_writer_add(&w, block, BLOCK_SIZE);
+    }
+    if (opt_writer_get_bytes(&w) == 50 * BLOCK_SIZE) {
+        printf("Test 3 (byte tracking): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (byte tracking): FAIL\n");
+    }
+
+    /* Test 4: Throughput improvement - fewer flushes than writes */
+    opt_writer_init(&w, disk_storage);
+    int writes = 1000;
+    for (int i = 0; i < writes; i++) {
+        opt_writer_add(&w, block, BLOCK_SIZE);
+    }
+    opt_writer_flush(&w);
+    size_t flushes = opt_writer_get_flushes(&w);
+    if (flushes < writes / 10) {  /* At least 10x fewer flushes */
+        printf("Test 4 (throughput: %zu flushes for %d writes): PASS\n", flushes, writes);
+        passed++;
+    } else {
+        printf("Test 4 (throughput): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2")
+    return {"score": result.passed / 4, "passed": result.passed, "total": 4}
+```
+
+**Scoring:**
+- Each test: 25%
+- Pass threshold: 3/4 tests (75%)

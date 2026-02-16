@@ -1,0 +1,43 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-14T01:19:03.146973",
+  "model": "sglang-deepseek-v3.2",
+  "run_timestamp": "20260114_005633",
+  "question_path": "data_integrity/performance_optimizations/question_01",
+  "input_tokens": 753,
+  "output_tokens": 1733,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define SHA256_DIGEST_SIZE 32\n#define CRYPTO_MAX_ALG_NAME 64\n\n/* Simulated kernel crypto API structures for shash */\nstruct shash_desc {\n    void *tfm;\n    unsigned int flags;\n};\n\nstruct crypto_shash {\n    char name[CRYPTO_MAX_ALG_NAME];\n    unsigned int digest_size;\n    bool is_hw_accelerated;\n};\n\n/* Simulated dm-integrity context */\nstruct dm_integrity_context {\n    struct crypto_shash *crc_tfm;\n    struct shash_desc desc;\n    char algorithm_name[CRYPTO_MAX_ALG_NAME];\n};\n\n/* Global flag to simulate CPU feature detection */\nextern bool cpu_has_sse42;\n\n/* Helper to simulate crypto_alloc_shash */\nstatic struct crypto_shash *crypto_alloc_shash(const char *alg_name, unsigned int type, unsigned int mask) {\n    struct crypto_shash *tfm = malloc(sizeof(struct crypto_shash));\n    if (!tfm) return NULL;\n    strncpy(tfm->name, alg_name, CRYPTO_MAX_ALG_NAME - 1);\n    tfm->name[CRYPTO_MAX_ALG_NAME - 1] = '\\0';\n    tfm->digest_size = 4; /* CRC32C size */\n    /* Set hardware acceleration flag for Intel variant */\n    if (strcmp(alg_name, \"crc32c-intel\") == 0) {\n        tfm->is_hw_accelerated = true;\n    } else {\n        tfm->is_hw_accelerated = false;\n    }\n    return tfm;\n}\n\n/* Simulate crypto_has_alg detection */\nstatic bool crypto_has_alg(const char *alg_name, unsigned int type, unsigned int mask) {\n    /* Only \"crc32c-intel\" is considered available if SSE4.2 present */\n    if (strcmp(alg_name, \"crc32c-intel\") == 0 && cpu_has_sse42) {\n        return true;\n    }\n    if (strcmp(alg_name, \"crc32c\") == 0) {\n        return true; /* Always available as software fallback */\n    }\n    return false;\n}\n\n/* Initialize dm-integrity context with hardware CRC if available */\nstruct dm_integrity_context *dm_integrity_init(void) {\n    struct dm_integrity_context *ctx = malloc(sizeof(struct dm_integrity_context));\n    if (!ctx) return NULL;\n\n    ctx->crc_tfm = NULL;\n    ctx->desc.tfm = NULL;\n    memset(ctx->algorithm_name, 0, CRYPTO_MAX_ALG_NAME);\n\n    /* Try to allocate hardware-accelerated CRC32C first */\n    if (crypto_has_alg(\"crc32c-intel\", 0, 0)) {\n        ctx->crc_tfm = crypto_alloc_shash(\"crc32c-intel\", 0, 0);\n        if (ctx->crc_tfm) {\n            strcpy(ctx->algorithm_name, \"crc32c-intel\");\n        }\n    }\n    /* Fallback to generic software CRC32C */\n    if (!ctx->crc_tfm && crypto_has_alg(\"crc32c\", 0, 0)) {\n        ctx->crc_tfm = crypto_alloc_shash(\"crc32c\", 0, 0);\n        if (ctx->crc_tfm) {\n            strcpy(ctx->algorithm_name, \"crc32c\");\n        }\n    }\n\n    if (!ctx->crc_tfm) {\n        free(ctx);\n        return NULL;\n    }\n\n    ctx->desc.tfm = ctx->crc_tfm;\n    ctx->desc.flags = 0;\n    return ctx;\n}\n\n/* Cleanup dm-integrity context */\nvoid dm_integrity_cleanup(struct dm_integrity_context *ctx) {\n    if (!ctx) return;\n    if (ctx->crc_tfm) {\n        free(ctx->crc_tfm);\n    }\n    free(ctx);\n}\n\n/* Compute CRC32C checksum using allocated transform */\nint dm_integrity_compute_crc(struct dm_integrity_context *ctx, const unsigned char *data, size_t len, unsigned char *out) {\n    if (!ctx || !ctx->crc_tfm || !data || !out) return -EINVAL;\n    if (len == 0) return -EINVAL;\n\n    /* Simulated CRC32C computation */\n    uint32_t crc = 0xFFFFFFFF;\n    size_t i;\n    for (i = 0; i < len; i++) {\n        /* Simplified CRC32C polynomial (0x1EDC6F41) iteration */\n        crc ^= data[i];\n        for (int j = 0; j < 8; j++) {\n            if (crc & 1) {\n                crc = (crc >> 1) ^ 0x82F63B78; /* Reversed polynomial */\n            } else {\n                crc >>= 1;\n            }\n        }\n    }\n    crc ^= 0xFFFFFFFF;\n    memcpy(out, &crc, 4);\n    return 0;\n}\n\n/* Example of runtime algorithm name retrieval */\nconst char *dm_integrity_get_algorithm(struct dm_integrity_context *ctx) {\n    if (!ctx) return NULL;\n    return ctx->algorithm_name;\n}\n\n/* Performance calculation: compute CPU overhead percentage */\nfloat calculate_cpu_overhead(float throughput_mbps, float crc_speed_gbps) {\n    if (crc_speed_gbps <= 0) return -1.0f;\n    float throughput_gbps = throughput_mbps / 1000.0f;\n    return (throughput_gbps / crc_speed_gbps) * 100.0f;\n}\n\n/* Main to demonstrate integration and performance */\nint main() {\n    struct dm_integrity_context *ctx;\n    const char *alg;\n    float overhead;\n\n    cpu_has_sse42 = true; /* Simulate SSE4.2 availability */\n    ctx = dm_integrity_init();\n    if (!ctx) {\n        fprintf(stderr, \"Failed to initialize dm-integrity context\\n\");\n        return 1;\n    }\n    alg = dm_integrity_get_algorithm(ctx);\n    printf(\"Using CRC algorithm: %s\\n\", alg ? alg : \"unknown\");\n    \n    overhead = calculate_cpu_overhead(500.0f, 30.0f); /* 500 MB/s, 30 GB/s */\n    if (overhead >= 0) {\n        printf(\"CPU overhead with hardware acceleration: %.2f%%\\n\", overhead);\n    }\n    \n    dm_integrity_cleanup(ctx);\n    return 0;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "integration_covered": true,
+    "calculation_covered": true,
+    "compatibility_covered": true,
+    "integration_keywords_found": [
+      "sse4.2",
+      "crc32",
+      "fallback",
+      "software",
+      "hardware",
+      "detect",
+      "runtime"
+    ],
+    "calculation_keywords_found": [
+      "30 gb/s",
+      "500 mb/s",
+      "cpu overhead"
+    ],
+    "compatibility_keywords_found": [
+      "polynomial",
+      "0x1edc6f41",
+      "crc32c",
+      "fallback"
+    ]
+  },
+  "error": null,
+  "prompt_length": 2792,
+  "total_tokens": 2486
+}

@@ -1,0 +1,43 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T22:03:37.947736",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "data_integrity/performance_optimizations/question_08",
+  "input_tokens": 1202,
+  "output_tokens": 1752,
+  "total_tokens": 2954,
+  "prompt_length": 3978,
+  "llm_response": {
+    "code": "/*\n * SIMD\u2011accelerated XOR checksum implementation suitable for the test harness.\n * This code follows the kernel\u2011style pattern shown in the problem statement\n * but is written for user\u2011space C using GNU/Clang intrinsics.  The helper\n * functions kernel_fpu_begin/end, may_use_simd and static_cpu_has are stubbed\n * for portability \u2013 they become no\u2011ops or simple feature checks when the\n * appropriate compiler built\u2011ins are available.\n */\n\n#include <stddef.h>\n#include <stdint.h>\n#include <immintrin.h>\n\n/* Types matching the kernel's expectations */\ntypedef uint8_t  u8;\ntypedef uint32_t u32;\ntypedef size_t   size_t;\n\n/* ---------------------------------------------------------------------\n * Stub helpers \u2013 in the real kernel these manage FPU state and CPU feature\n * bits.  In user\u2011space they are simple no\u2011ops or rely on compiler built\u2011ins.\n * --------------------------------------------------------------------- */\nstatic inline void kernel_fpu_begin(void) { /* no\u2011op in user space */ }\nstatic inline void kernel_fpu_end(void)   { /* no\u2011op in user space */ }\n\nstatic inline int may_use_simd(void)\n{\n#if defined(__GNUC__) || defined(__clang__)\n    /* __builtin_cpu_supports is available on x86 when the compiler knows the\n     * target architecture.  If the runtime test is unavailable we simply assume\n     * the compile\u2011time target supports AVX2 (i.e. the code is being run on a\n     * compatible CPU).\n     */\n    return __builtin_cpu_supports(\"avx2\");\n#else\n    return 0;\n#endif\n}\n\nstatic inline int static_cpu_has(int feature)\n{\n    /* feature is expected to be X86_FEATURE_AVX2 (a macro defined by the\n     * kernel).  The test harness supplies the macro value; we only need to\n     * recognise it.\n     */\n    enum { X86_FEATURE_AVX2 = 0x1 };\n    if (feature == X86_FEATURE_AVX2)\n        return may_use_simd();\n    return 0;\n}\n\n/* ---------------------------------------------------------------------\n * Scalar XOR checksum \u2013 baseline implementation.\n * --------------------------------------------------------------------- */\nstatic u32 xor_checksum_scalar(const u8 *data, size_t len)\n{\n    u32 cs = 0;\n    size_t i;\n\n    for (i = 0; i + 4 <= len; i += 4)\n        cs ^= *(const u32 *)(data + i);\n\n    /* Process any remaining tail bytes (optional \u2013 not required for the\n     * benchmark but makes the function correct for arbitrary lengths).\n     */\n    for (; i < len; ++i)\n        cs ^= (u32)data[i];\n\n    return cs;\n}\n\n/* ---------------------------------------------------------------------\n * AVX2\u2011accelerated XOR checksum.\n * --------------------------------------------------------------------- */\nstatic u32 xor_checksum_avx2(const u8 *data, size_t len)\n{\n    u32 result = 0;\n\n    if (!may_use_simd())\n        return xor_checksum_scalar(data, len);\n\n    kernel_fpu_begin();\n\n    const size_t step = 32;               /* 256\u2011bit = 32 bytes */\n    __m256i acc = _mm256_setzero_si256(); /* accumulator */\n\n    while (len >= step) {\n        __m256i chunk = _mm256_loadu_si256((const __m256i *)data);\n        acc = _mm256_xor_si256(acc, chunk);\n        data += step;\n        len  -= step;\n    }\n\n    /* Reduce the 256\u2011bit accumulator to a 32\u2011bit result. */\n    __m128i low  = _mm256_castsi256_si128(acc);                /* lower 128 */\n    __m128i high = _mm256_extracti128_si256(acc, 1);           /* upper 128 */\n    __m128i xmm  = _mm_xor_si128(low, high);\n\n    /* Now fold 128\u2011bit -> 64\u2011bit */\n    __m128i shuffled = _mm_shuffle_epi32(xmm, _MM_SHUFFLE(1,0,3,2));\n    xmm = _mm_xor_si128(xmm, shuffled);\n\n    /* Finally fold 64\u2011bit -> 32\u2011bit */\n    shuffled = _mm_shuffle_epi32(xmm, _MM_SHUFFLE(2,3,0,1));\n    xmm = _mm_xor_si128(xmm, shuffled);\n\n    result = (u32)_mm_cvtsi128_si32(xmm);\n\n    /* Process any remaining bytes with the scalar path to keep semantics\n     * identical to the reference implementation.\n     */\n    if (len)\n        result ^= xor_checksum_scalar(data, len);\n\n    kernel_fpu_end();\n    return result;\n}\n\n/* ---------------------------------------------------------------------\n * Runtime selector \u2013 chooses the fastest available implementation.\n * --------------------------------------------------------------------- */\nstatic u32 xor_checksum_fast(const u8 *data, size_t len)\n{\n    /* The kernel defines X86_FEATURE_AVX2 as a bit flag; we reuse the stub\n     * above to test it.  If the feature is not present we fall back to the\n     * scalar version.\n     */\n    enum { X86_FEATURE_AVX2 = 0x1 };\n    if (static_cpu_has(X86_FEATURE_AVX2))\n        return xor_checksum_avx2(data, len);\n    return xor_checksum_scalar(data, len);\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "simd_covered": true,
+    "reduction_covered": true,
+    "performance_covered": false,
+    "simd_keywords_found": [
+      "simd",
+      "avx",
+      "256",
+      "128",
+      "xor_si256",
+      "mm256",
+      "intrinsic",
+      "32 byte"
+    ],
+    "reduction_keywords_found": [
+      "reduce",
+      "extract",
+      "fold",
+      "accumulator",
+      "128",
+      "final"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

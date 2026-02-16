@@ -1,0 +1,30 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T15:46:07.177677",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "crash_consistency/new_feature_development/question_08",
+  "input_tokens": 1305,
+  "output_tokens": 1787,
+  "total_tokens": 3092,
+  "prompt_length": 5089,
+  "llm_response": {
+    "code": "/*\n * Revoke manager implementation \u2013 simplified user\u2011space model\n *\n * This file provides the functions declared in the problem statement.\n * It does not rely on any kernel headers and uses only the standard C\n * library.\n */\n\n#include <stddef.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <string.h>\n\n#define MAX_REVOKES 512\n#define MAX_LOG_ENTRIES 1024\n\n/* Structures are defined by the test harness \u2013 they are only repeated\n * here for reference when reading the code.\n */\n/*\ntypedef struct {\n    uint64_t block_id;\n    uint64_t revoke_lsn;\n} RevokeRecord;\n\ntypedef struct {\n    uint64_t lsn;\n    uint64_t block_id;\n    uint8_t data[256];\n    bool is_revoke;\n} LogEntry;\n\ntypedef struct {\n    RevokeRecord revokes[MAX_REVOKES];\n    int revoke_count;\n    LogEntry log[MAX_LOG_ENTRIES];\n    int log_count;\n    uint64_t next_lsn;\n} RevokeManager;\n*/\n\n/* Initialise an empty manager.  The first LSN is set to 1 so that a\n * returned value of 0 can be used to signal an error condition.\n */\nvoid rm_init(RevokeManager *rm)\n{\n    if (!rm)\n        return;\n    rm->revoke_count = 0;\n    rm->log_count = 0;\n    rm->next_lsn = 1;\n}\n\n/* Log a normal write.  The function returns the assigned LSN, or 0 if the\n * log buffer is already full.\n */\nuint64_t rm_log_write(RevokeManager *rm, uint64_t block_id, const uint8_t *data)\n{\n    LogEntry *le;\n\n    if (!rm || rm->log_count >= MAX_LOG_ENTRIES)\n        return 0;\n\n    le = &rm->log[rm->log_count];\n    le->lsn = rm->next_lsn++;\n    le->block_id = block_id;\n    le->is_revoke = false;\n\n    if (data)\n        memcpy(le->data, data, 256);\n    else\n        memset(le->data, 0, 256);\n\n    rm->log_count++;\n    return le->lsn;\n}\n\n/* Add a revoke record.  A matching revoke entry is also added to the log so\n * that replay can see it.  The function returns the LSN of the revoke record,\n * or 0 if there is no room for a new revoke.\n */\nuint64_t rm_add_revoke(RevokeManager *rm, uint64_t block_id)\n{\n    RevokeRecord *rr;\n    LogEntry *le;\n    uint64_t lsn;\n\n    if (!rm || rm->revoke_count >= MAX_REVOKES || rm->log_count >= MAX_LOG_ENTRIES)\n        return 0;\n\n    lsn = rm->next_lsn++;\n\n    /* Store the revoke record */\n    rr = &rm->revokes[rm->revoke_count];\n    rr->block_id = block_id;\n    rr->revoke_lsn = lsn;\n    rm->revoke_count++;\n\n    /* Also emit a log entry of type revoke \u2013 this mirrors the behaviour of\n     * the kernel where revokes are written to the journal.\n     */\n    le = &rm->log[rm->log_count];\n    le->lsn = lsn;\n    le->block_id = block_id;\n    le->is_revoke = true;\n    memset(le->data, 0, 256);\n    rm->log_count++;\n\n    return lsn;\n}\n\n/* Determine whether a write should be ignored because a later revoke for the\n * same block exists.  A write whose LSN is <= the revoke LSN is considered\n * revoked.\n */\nbool rm_is_revoked(RevokeManager *rm, uint64_t block_id, uint64_t write_lsn)\n{\n    int i;\n\n    if (!rm)\n        return false;\n\n    for (i = 0; i < rm->revoke_count; i++) {\n        if (rm->revokes[i].block_id == block_id) {\n            if (write_lsn <= rm->revokes[i].revoke_lsn)\n                return true;\n        }\n    }\n    return false;\n}\n\n/* Replay the log safely, skipping entries that are revoked.  The provided\n * callback is invoked for each entry that survives the check.  The function\n * returns the number of callbacks executed.\n */\nint rm_replay_safe(RevokeManager *rm, void (*callback)(uint64_t, const uint8_t*))\n{\n    int i, replayed = 0;\n\n    if (!rm || !callback)\n        return 0;\n\n    for (i = 0; i < rm->log_count; i++) {\n        LogEntry *le = &rm->log[i];\n        if (le->is_revoke)\n            continue;               /* nothing to replay */\n        if (rm_is_revoked(rm, le->block_id, le->lsn))\n            continue;               /* stale write \u2013 skip */\n        callback(le->block_id, le->data);\n        replayed++;\n    }\n    return replayed;\n}\n\n/* After a successful replay the revoke table can be cleared \u2013 the log itself\n * may still be inspected by the caller if needed.\n */\nvoid rm_clear_revokes(RevokeManager *rm)\n{\n    if (!rm)\n        return;\n    rm->revoke_count = 0;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "passed": 12,
+    "total": 12,
+    "compiled": true,
+    "student_time": 5.3e-05,
+    "reference_time": 5.3e-05,
+    "time_ratio": 1.0,
+    "output": "Test 1: Initialize revoke manager... PASS\nTest 2: Log writes... PASS\nTest 3: Add revoke... PASS\nTest 4: Revoked writes skipped in replay... PASS\nTest 5: Non-revoked writes replayed... PASS\nTest 6: Clear revokes allows replay... PASS\nTest 7: Multiple revokes on same block... PASS\nTest 8: Check revoke status... PASS\nTest 9: Stress test - 100 writes with selective revokes... PASS\nTest 10: LSN ordering - write after revoke still applies... PASS\nTest 11: Multiple blocks with interleaved revokes... PASS\nTest 12: Clear and re-revoke cycle... PASS\n\nScore: 12/12\nPERF_TIME: 0.000053\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,20 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-14T07:24:33.679793",
+  "model": "sglang-deepseek-v3.2",
+  "run_timestamp": "20260114_005633",
+  "question_path": "distributed_fs/debugging/question_02",
+  "input_tokens": 789,
+  "output_tokens": 601,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdbool.h>\n#include <pthread.h>\n#include <unistd.h>\n#include <stdlib.h>\n\n// Called by callback thread when server recalls delegation\nint handle_delegation_recall(nfs_inode_t *inode, uint64_t stateid) {\n    pthread_mutex_lock(&inode->lock);\n    delegation_t *deleg = inode->delegation;\n    \n    if (deleg == NULL) {\n        pthread_mutex_unlock(&inode->lock);\n        return -1;  // No delegation\n    }\n    \n    if (deleg->stateid != stateid) {\n        pthread_mutex_unlock(&inode->lock);\n        return -1;  // Wrong delegation\n    }\n    \n    // Mark delegation as invalid\n    deleg->valid = false;\n    \n    // Wait for all users to release\n    while (deleg->refcount > 0) {\n        pthread_mutex_unlock(&inode->lock);\n        usleep(1000);\n        pthread_mutex_lock(&inode->lock);\n        // Re-check that delegation is still valid and same after reacquiring lock\n        if (inode->delegation != deleg || deleg->valid) {\n            // Delegation was freed or became valid again, exit\n            pthread_mutex_unlock(&inode->lock);\n            return -1;\n        }\n    }\n    \n    // Free the delegation\n    free(deleg);\n    inode->delegation = NULL;\n    pthread_mutex_unlock(&inode->lock);\n    return 0;\n}\n\n// Called by main thread to use delegation\ndelegation_t *acquire_delegation(nfs_inode_t *inode) {\n    pthread_mutex_lock(&inode->lock);\n    delegation_t *deleg = inode->delegation;\n    if (deleg && deleg->valid) {\n        deleg->refcount++;\n        pthread_mutex_unlock(&inode->lock);\n        return deleg;\n    }\n    pthread_mutex_unlock(&inode->lock);\n    return NULL;\n}\n\n// Additional function needed to release delegation after use\nvoid release_delegation(nfs_inode_t *inode, delegation_t *deleg) {\n    pthread_mutex_lock(&inode->lock);\n    if (inode->delegation == deleg) {\n        deleg->refcount--;\n    }\n    pthread_mutex_unlock(&inode->lock);\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0
+  },
+  "error": null,
+  "prompt_length": 2850,
+  "total_tokens": 1390
+}

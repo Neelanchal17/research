@@ -1,0 +1,41 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-16T00:33:27.191668",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_002959",
+  "question_path": "data_integrity/performance_optimizations/question_02",
+  "input_tokens": 810,
+  "output_tokens": 1689,
+  "total_tokens": 2499,
+  "prompt_length": 3098,
+  "llm_response": {
+    "code": "/*\n * Parallel scrub helper implementation for the test harness.\n *\n * The harness provides the following declarations (do NOT redeclare them here):\n *\n *   struct btrfs_fs_info;\n *   struct btrfs_device;\n *   #define MAX_DEVICES   <some positive integer>\n *   struct parallel_scrub_ctx {\n *       struct btrfs_fs_info *fs_info;\n *       struct workqueue_struct *scrub_wq;   // opaque pointer, not used here\n *       atomic_t active_workers;              // opaque, not used here\n *       int max_parallel;\n *       struct list_head disk_list;           // opaque, not used here\n *       spinlock_t lock;                      // opaque, not used here\n *       struct {\n *           struct btrfs_device *dev;\n *           uint32_t error_count;\n *           unsigned long last_error_jiffies;\n *       } device_errors[MAX_DEVICES];\n *   };\n *\n * The test harness expects implementations of the two functions shown in the\n * problem statement and a comparator used by the prioritisation routine.\n * No kernel headers are included \u2013 we rely only on the standard C library.\n */\n\n#include <time.h>\n#include <stddef.h>\n#include <stdlib.h>\n#include <stdint.h>\n\n/* Forward declaration of the struct \u2013 the actual definition lives in the harness */\nstruct parallel_scrub_ctx;\n\n/* Comparator used to sort devices by error count (descending).\n * The harness will call prioritize_disks(), which in turn uses qsort on the\n * device_errors array.  The comparator matches the prototype required by qsort.\n */\nstatic int device_error_cmp(const void *a, const void *b)\n{\n    const struct {\n        struct btrfs_device *dev;\n        uint32_t error_count;\n        unsigned long last_error_jiffies;\n    } *da = a;\n    const struct {\n        struct btrfs_device *dev;\n        uint32_t error_count;\n        unsigned long last_error_jiffies;\n    } *db = b;\n\n    /* Sort in descending order of error_count. */\n    if (da->error_count > db->error_count)\n        return -1;\n    if (da->error_count < db->error_count)\n        return 1;\n    /* Tie\u2011breaker: more recent error first. */\n    if (da->last_error_jiffies > db->last_error_jiffies)\n        return -1;\n    if (da->last_error_jiffies < db->last_error_jiffies)\n        return 1;\n    return 0;\n}\n\n/* ------------------------------------------------------------------------- */\n/* Determine the allowed parallelism based on the current wall\u2011clock time.\n *\n * During typical business hours (08:00\u201318:00) we reduce the number of\n * concurrent workers by half to limit I/O interference.  Outside those hours we\n * allow the full configured parallelism.\n *\n * Parameters\n *   ctx \u2013 pointer to the scrub context (must not be NULL).\n * Returns\n *   The maximum number of workers that may be active right now.\n */\nstatic int get_current_parallelism(struct parallel_scrub_ctx *ctx)\n{\n    time_t now;\n    struct tm tm;\n\n    if (!ctx)\n        return 0;                 /* Defensive: no context \u2192 no workers */\n\n    now = time(NULL);\n    if (now == (time_t)-1)\n        return ctx->max_parallel; /* If time cannot be obtained, fall back */\n\n    /* gmtime_r is thread\u2011safe; if unavailable fall back to localtime */\n    #if defined(_POSIX_THREAD_SAFE_FUNCTIONS) && !defined(__APPLE__)\n        gmtime_r(&now, &tm);\n    #else\n        struct tm *tmp = gmtime(&now);\n        if (!tmp)\n            return ctx->max_parallel;\n        tm = *tmp;\n    #endif\n\n    /* Business hours: 08:00 (inclusive) to 18:00 (exclusive) */\n    if (tm.tm_hour >= 8 && tm.tm_hour < 18) {\n        int half = ctx->max_parallel / 2;\n        return (half > 0) ? half : 1;   /* Ensure at least one worker */\n    }\n\n    return ctx->max_parallel;\n}\n\n/* ------------------------------------------------------------------------- */\n/* Reorder the device_errors array so that devices with the highest error\n * count (and most recent errors) appear first.  The function operates on the\n * pre\u2011allocated array inside the context and does not modify any other fields.\n *\n * Parameters\n *   ctx \u2013 pointer to the scrub context (must not be NULL).\n */\nstatic void prioritize_disks(struct parallel_scrub_ctx *ctx)\n{\n    if (!ctx)\n        return;\n\n    /* Determine how many entries are actually in use.  The harness does not\n     * provide a separate count, but we can stop at the first entry whose\n     * dev pointer is NULL \u2013 that convention is used throughout the kernel.\n     */\n    size_t used = 0;\n    for (size_t i = 0; i < (size_t)MAX_DEVICES; ++i) {\n        if (ctx->device_errors[i].dev == NULL)\n            break;\n        used++;\n    }\n\n    if (used <= 1)\n        return;   /* Nothing to sort */\n\n    qsort(ctx->device_errors, used, sizeof(ctx->device_errors[0]), device_error_cmp);\n}\n\n/* ------------------------------------------------------------------------- */\n/* Exported symbols \u2013 the harness will link against these names. */\n\nint parallel_get_current_parallelism(struct parallel_scrub_ctx *ctx)\n{\n    return get_current_parallelism(ctx);\n}\n\nvoid parallel_prioritize_disks(struct parallel_scrub_ctx *ctx)\n{\n    prioritize_disks(ctx);\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "parallelization_covered": true,
+    "throttling_covered": true,
+    "calculation_covered": true,
+    "parallelization_keywords_found": [
+      "parallel",
+      "concurrent",
+      "thread",
+      "max_parallel",
+      "worker"
+    ],
+    "throttling_keywords_found": [
+      "limit",
+      "reduce",
+      "half",
+      "business hours"
+    ],
+    "calculation_keywords_found": [
+      "priorit",
+      "error"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

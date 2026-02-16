@@ -1,0 +1,3 @@
+# I/O Devices
+
+I/O device drivers bridge the gap between hardware and the operating system, providing software interfaces to interact with physical devices. This topic covers two fundamental approaches: polling-based drivers that repeatedly check device status registers until operations complete, and interrupt-driven handlers that efficiently respond to hardware signals. Students implement device drivers following Linux kernel patterns, manage IRQ registration and dispatch, and debug common pitfalls like infinite polling loops, missing timeout protection, and race conditions in concurrent device access.

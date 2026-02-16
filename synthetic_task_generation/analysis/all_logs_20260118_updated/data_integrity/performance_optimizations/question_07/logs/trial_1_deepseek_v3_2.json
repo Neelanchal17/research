@@ -1,0 +1,48 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-13T01:38:15.442555",
+  "model": "sglang-deepseek-v3.2",
+  "question_path": "data_integrity/performance_optimizations/question_07",
+  "input_tokens": 1090,
+  "output_tokens": 2249,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Pre-declared structs from the test harness */\ntypedef struct btrfs_fs_info btrfs_fs_info;\ntypedef struct rb_node rb_node;\ntypedef struct rb_root rb_root;\ntypedef unsigned long u64;\ntypedef unsigned int u32;\ntypedef long time64_t;\n\n#define HZ 100  /* Simulated kernel HZ value for time calculations */\n\nenum block_temperature {\n    TEMP_HOT,    /* accessed in last 24h - skip (verified on access) */\n    TEMP_WARM,   /* accessed in last week - scrub monthly */\n    TEMP_COLD,   /* not accessed in 30+ days - scrub weekly */\n    TEMP_ERROR,  /* in error zone - scrub daily */\n};\n\nstruct scrub_zone {\n    struct rb_node node;\n    u64 start;\n    u64 end;\n    enum block_temperature temp;\n    unsigned long last_access_jiffies;\n    u32 error_count;\n    unsigned long last_scrub_jiffies;\n};\n\nstruct selective_scrubber {\n    struct btrfs_fs_info *fs_info;\n    struct rb_root zones;\n    spinlock_t lock;\n};\n\ntypedef struct spinlock {\n    int lock; /* Dummy spinlock definition for compatibility */\n} spinlock_t;\n\nstatic void spin_lock(spinlock_t *lock) { (void)lock; }\nstatic void spin_unlock(spinlock_t *lock) { (void)lock; }\n\nstatic enum block_temperature categorize_zone(struct scrub_zone *zone)\n{\n    unsigned long now = jiffies;\n    unsigned long age = now - zone->last_access_jiffies;\n\n    /* Error-prone zones take priority */\n    if (zone->error_count > 0)\n        return TEMP_ERROR;\n\n    /* Hot: accessed within 24 hours */\n    if (age < 24 * 60 * 60 * HZ)\n        return TEMP_HOT;\n\n    /* Warm: accessed within 7 days */\n    if (age < 7 * 24 * 60 * 60 * HZ)\n        return TEMP_WARM;\n\n    /* Cold: not accessed for 30+ days */\n    return TEMP_COLD;\n}\n\nstatic bool should_scrub_now(struct scrub_zone *zone,\n                              enum block_temperature temp)\n{\n    unsigned long now = jiffies;\n    unsigned long since_scrub = now - zone->last_scrub_jiffies;\n\n    switch (temp) {\n    case TEMP_ERROR:\n        return since_scrub > 24 * 60 * 60 * HZ;      /* Daily */\n    case TEMP_COLD:\n        return since_scrub > 7 * 24 * 60 * 60 * HZ;  /* Weekly */\n    case TEMP_WARM:\n        return since_scrub > 30 * 24 * 60 * 60 * HZ; /* Monthly */\n    case TEMP_HOT:\n    default:\n        return false;  /* Skip - verified on access */\n    }\n}\n\n/* Helper to get current jiffies (simplified) */\nstatic unsigned long jiffies = 0;\n\n/* Main selective scrub function to be integrated into scrub.c */\nint selective_scrub_zones(struct selective_scrubber *scrubber)\n{\n    struct rb_node *node;\n    struct scrub_zone *zone;\n    int scrubbed_count = 0;\n    enum block_temperature temp;\n\n    spin_lock(&scrubber->lock);\n    for (node = rb_first(&scrubber->zones); node; node = rb_next(node)) {\n        zone = rb_entry(node, struct scrub_zone, node);\n        \n        /* Update temperature category */\n        zone->temp = categorize_zone(zone);\n        temp = zone->temp;\n        \n        /* Determine if we should scrub this zone now */\n        if (should_scrub_now(zone, temp)) {\n            /* Perform the actual scrub operation (simplified) */\n            printf(\"Scrubbing zone %llu-%llu (temp: %d)\\n\", \n                   (unsigned long long)zone->start, \n                   (unsigned long long)zone->end, \n                   temp);\n            \n            /* Update last scrub time */\n            zone->last_scrub_jiffies = jiffies;\n            \n            /* Reset error count after successful scrub */\n            if (zone->error_count > 0 && temp == TEMP_ERROR) {\n                zone->error_count = 0;\n            }\n            \n            scrubbed_count++;\n        }\n    }\n    spin_unlock(&scrubber->lock);\n    \n    return scrubbed_count;\n}\n\n/* Function to update zone access time (to be called on data access) */\nvoid update_zone_access_time(struct selective_scrubber *scrubber, u64 offset)\n{\n    struct rb_node *node;\n    struct scrub_zone *zone;\n    \n    spin_lock(&scrubber->lock);\n    for (node = rb_first(&scrubber->zones); node; node = rb_next(node)) {\n        zone = rb_entry(node, struct scrub_zone, node);\n        if (offset >= zone->start && offset < zone->end) {\n            zone->last_access_jiffies = jiffies;\n            break;\n        }\n    }\n    spin_unlock(&scrubber->lock);\n}\n\n/* Function to increment error count for a zone */\nvoid increment_zone_error(struct selective_scrubber *scrubber, u64 offset)\n{\n    struct rb_node *node;\n    struct scrub_zone *zone;\n    \n    spin_lock(&scrubber->lock);\n    for (node = rb_first(&scrubber->zones); node; node = rb_next(node)) {\n        zone = rb_entry(node, struct scrub_zone, node);\n        if (offset >= zone->start && offset < zone->end) {\n            zone->error_count++;\n            zone->last_access_jiffies = jiffies; /* Mark as recently \"accessed\" due to error */\n            break;\n        }\n    }\n    spin_unlock(&scrubber->lock);\n}\n\n/* Initialize a selective scrubber */\nstruct selective_scrubber *init_selective_scrubber(btrfs_fs_info *fs_info)\n{\n    struct selective_scrubber *scrubber = malloc(sizeof(struct selective_scrubber));\n    if (!scrubber)\n        return NULL;\n    \n    scrubber->fs_info = fs_info;\n    scrubber->zones = (struct rb_root){ NULL };\n    scrubber->lock = (spinlock_t){ 0 };\n    \n    return scrubber;\n}\n\n/* Cleanup scrubber resources */\nvoid free_selective_scrubber(struct selective_scrubber *scrubber)\n{\n    if (!scrubber)\n        return;\n        \n    /* Free all zones (simplified - would need proper RB tree cleanup) */\n    free(scrubber);\n}\n\n/* Calculate expected I/O savings */\ndouble calculate_expected_savings(struct selective_scrubber *scrubber)\n{\n    struct rb_node *node;\n    struct scrub_zone *zone;\n    int hot_count = 0, warm_count = 0, cold_count = 0, error_count = 0;\n    int total_zones = 0;\n    \n    spin_lock(&scrubber->lock);\n    for (node = rb_first(&scrubber->zones); node; node = rb_next(node)) {\n        zone = rb_entry(node, struct scrub_zone, node);\n        zone->temp = categorize_zone(zone);\n        \n        switch (zone->temp) {\n            case TEMP_HOT: hot_count++; break;\n            case TEMP_WARM: warm_count++; break;\n            case TEMP_COLD: cold_count++; break;\n            case TEMP_ERROR: error_count++; break;\n        }\n        total_zones++;\n    }\n    spin_unlock(&scrubber->lock);\n    \n    if (total_zones == 0)\n        return 0.0;\n    \n    /* Savings calculation:\n     * - Hot zones: 100% reduction (not scrubbed)\n     * - Warm zones: ~75% reduction (monthly vs weekly)\n     * - Cold zones: 0% reduction (same weekly schedule)\n     * - Error zones: -200% increase (daily vs weekly)\n     * \n     * With 90% cold data assumption from problem statement,\n     * we expect ~30% overall reduction */\n    double hot_savings = hot_count * 1.0;\n    double warm_savings = warm_count * 0.75;\n    double cold_savings = cold_count * 0.0;\n    double error_penalty = error_count * -2.0;\n    \n    double total_savings = hot_savings + warm_savings + cold_savings + error_penalty;\n    \n    return (total_savings / total_zones) * 100.0; /* Return as percentage */\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "categorization_covered": true,
+    "scheduling_covered": true,
+    "savings_covered": true,
+    "categorization_keywords_found": [
+      "hot",
+      "warm",
+      "cold",
+      "temperature",
+      "access",
+      "recent",
+      "category",
+      "priority"
+    ],
+    "scheduling_keywords_found": [
+      "schedule",
+      "daily",
+      "weekly",
+      "monthly",
+      "skip",
+      "error-prone",
+      "error zone"
+    ],
+    "savings_keywords_found": [
+      "30%",
+      "reduction",
+      "savings",
+      "hour",
+      "i/o"
+    ]
+  },
+  "error": null,
+  "prompt_length": 3789,
+  "total_tokens": 3339
+}

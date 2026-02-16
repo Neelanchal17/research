@@ -1,0 +1,221 @@
+# Basic Implementation Question 5: I/O Request Queue
+**Type:** UNIT_TEST
+**Difficulty:** Medium
+**Topics:** I/O Devices, Request Queue
+**Language:** C
+
+**Task:**
+Implement an I/O request queue that manages pending device operations.
+
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#define REQ_STATUS_PENDING     0
+#define REQ_STATUS_IN_PROGRESS 1
+#define REQ_STATUS_COMPLETED   2
+#define REQ_STATUS_ERROR       3
+#define REQ_STATUS_CANCELLED   4
+
+#define REQ_OP_READ  0
+#define REQ_OP_WRITE 1
+
+struct io_request {
+    uint32_t request_id;
+    int operation;         /* REQ_OP_READ or REQ_OP_WRITE */
+    uint32_t block;
+    uint8_t *data;
+    size_t data_len;
+    int status;
+};
+
+struct io_request_queue {
+    struct io_request **requests;
+    int max_size;
+    int head;
+    int tail;
+    int count;
+    struct io_request **all_requests;  /* Track all requests for status lookup */
+    int all_count;
+};
+
+/* Initialize queue with maximum size */
+void queue_init(struct io_request_queue *q, int max_size);
+
+/* Free queue resources */
+void queue_destroy(struct io_request_queue *q);
+
+/* Submit a request to the queue.
+ * Returns 0 if accepted, -1 if queue is full.
+ */
+int queue_submit(struct io_request_queue *q, struct io_request *req);
+
+/* Get the next request to process (FIFO order).
+ * Marks it as IN_PROGRESS.
+ * Returns NULL if queue is empty.
+ */
+struct io_request *queue_get_next(struct io_request_queue *q);
+
+/* Mark a request as completed or failed */
+int queue_complete(struct io_request_queue *q, uint32_t request_id, bool success);
+
+/* Get the status of a request. Returns -1 if not found. */
+int queue_get_status(struct io_request_queue *q, uint32_t request_id);
+
+/* Return number of pending requests */
+int queue_pending_count(struct io_request_queue *q);
+
+/* Cancel a pending request. Cannot cancel in-progress requests.
+ * Returns 0 on success, -1 on failure.
+ */
+int queue_cancel(struct io_request_queue *q, uint32_t request_id);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+
+#define REQ_STATUS_PENDING     0
+#define REQ_STATUS_IN_PROGRESS 1
+#define REQ_STATUS_COMPLETED   2
+#define REQ_STATUS_ERROR       3
+#define REQ_STATUS_CANCELLED   4
+
+#define REQ_OP_READ  0
+#define REQ_OP_WRITE 1
+
+struct io_request {
+    uint32_t request_id;
+    int operation;
+    uint32_t block;
+    uint8_t *data;
+    size_t data_len;
+    int status;
+};
+
+struct io_request_queue {
+    struct io_request **requests;
+    int max_size;
+    int head;
+    int tail;
+    int count;
+    struct io_request **all_requests;
+    int all_count;
+};
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct io_request_queue q;
+
+    queue_init(&q, 10);
+
+    /* Test 1: Submit requests */
+    struct io_request req1 = {1, REQ_OP_READ, 0, NULL, 0, REQ_STATUS_PENDING};
+    struct io_request req2 = {2, REQ_OP_WRITE, 1, (uint8_t*)"data", 4, REQ_STATUS_PENDING};
+    if (queue_submit(&q, &req1) == 0 && queue_submit(&q, &req2) == 0) {
+        printf("Test 1 (submit requests): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (submit requests): FAIL\n");
+    }
+
+    /* Test 2: Check pending count */
+    if (queue_pending_count(&q) == 2) {
+        printf("Test 2 (pending count): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (pending count): FAIL (count=%d)\n", queue_pending_count(&q));
+    }
+
+    /* Test 3: Get next request */
+    struct io_request *next = queue_get_next(&q);
+    if (next && next->request_id == 1) {
+        printf("Test 3 (get next): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (get next): FAIL\n");
+    }
+
+    /* Test 4: Check status */
+    if (queue_get_status(&q, 1) == REQ_STATUS_IN_PROGRESS) {
+        printf("Test 4 (status in_progress): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (status in_progress): FAIL\n");
+    }
+
+    /* Test 5: Pending request status */
+    if (queue_get_status(&q, 2) == REQ_STATUS_PENDING) {
+        printf("Test 5 (status pending): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (status pending): FAIL\n");
+    }
+
+    /* Test 6: Complete request */
+    queue_complete(&q, 1, true);
+    if (queue_get_status(&q, 1) == REQ_STATUS_COMPLETED) {
+        printf("Test 6 (complete request): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (complete request): FAIL\n");
+    }
+
+    /* Test 7: Cancel pending request */
+    if (queue_cancel(&q, 2) == 0) {
+        printf("Test 7 (cancel pending): PASS\n");
+        passed++;
+    } else {
+        printf("Test 7 (cancel pending): FAIL\n");
+    }
+
+    /* Test 8: Queue should be empty */
+    if (queue_pending_count(&q) == 0) {
+        printf("Test 8 (empty queue): PASS\n");
+        passed++;
+    } else {
+        printf("Test 8 (empty queue): FAIL (count=%d)\n", queue_pending_count(&q));
+    }
+
+    /* Test 9: Queue full handling */
+    queue_destroy(&q);
+    queue_init(&q, 2);
+    struct io_request req3 = {3, REQ_OP_READ, 0, NULL, 0, REQ_STATUS_PENDING};
+    struct io_request req4 = {4, REQ_OP_READ, 0, NULL, 0, REQ_STATUS_PENDING};
+    struct io_request req5 = {5, REQ_OP_READ, 0, NULL, 0, REQ_STATUS_PENDING};
+    queue_submit(&q, &req3);
+    queue_submit(&q, &req4);
+    if (queue_submit(&q, &req5) == -1) {
+        printf("Test 9 (queue full): PASS\n");
+        passed++;
+    } else {
+        printf("Test 9 (queue full): FAIL\n");
+    }
+
+    queue_destroy(&q);
+
+    printf("Score: %d/9\n", passed);
+    return passed == 9 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 9, "passed": result.passed, "total": 9}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 9 points
+- Pass threshold: 9/9 (100%)

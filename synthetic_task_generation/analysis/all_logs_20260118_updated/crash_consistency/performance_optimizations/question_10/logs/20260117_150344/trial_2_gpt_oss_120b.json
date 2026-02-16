@@ -1,0 +1,30 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T15:48:14.756578",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "crash_consistency/performance_optimizations/question_10",
+  "input_tokens": 1171,
+  "output_tokens": 1687,
+  "total_tokens": 2858,
+  "prompt_length": 4743,
+  "llm_response": {
+    "code": "/*\n * Lazy Writeback Manager implementation\n *\n * This file provides the implementation of the functions declared in the test harness\n * for managing a simple lazy write\u2011back buffer. The implementation follows a\n * straightforward kernel\u2011style approach using an in\u2011memory array of dirty blocks.\n */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <time.h>\n#include <errno.h>\n\n/* The structs and prototypes are defined by the test harness.  We only implement\n * the function bodies here.\n */\n\n/* Helper: remove a dirty block at the given index by shifting the tail of the\n * array left.  The caller must ensure that idx is within the current dirty count.\n */\nstatic void remove_block_at(LazyWriteback *lw, int idx)\n{\n    if (idx < 0 || idx >= lw->dirty_count)\n        return;\n    /* Shift remaining entries left */\n    memmove(&lw->dirty[idx], &lw->dirty[idx + 1],\n            (lw->dirty_count - idx - 1) * sizeof(DirtyBlock));\n    lw->dirty_count--;\n}\n\n/* Helper: perform the actual write\u2011back of a block located at \"idx\".  It updates\n * statistics, marks the block as synced and removes it from the dirty list.\n */\nstatic void write_back_block(LazyWriteback *lw, int idx)\n{\n    /* Simulate a write of BLOCK_SIZE bytes */\n    lw->writebacks_performed++;\n    lw->bytes_written += BLOCK_SIZE;\n    /* In a real system the block would be written to storage here. */\n    remove_block_at(lw, idx);\n}\n\nvoid lw_destroy(LazyWriteback *lw)\n{\n    if (!lw)\n        return;\n    /* Reset all fields \u2013 the array itself does not own heap memory. */\n    memset(lw, 0, sizeof(*lw));\n}\n\nvoid lw_get_stats(LazyWriteback *lw, int *dirty_count, int *writebacks, uint64_t *bytes)\n{\n    if (!lw)\n        return;\n    if (dirty_count)\n        *dirty_count = lw->dirty_count;\n    if (writebacks)\n        *writebacks = lw->writebacks_performed;\n    if (bytes)\n        *bytes = lw->bytes_written;\n}\n\nvoid lw_init(LazyWriteback *lw, double max_age_ms, int max_blocks)\n{\n    if (!lw)\n        return;\n    memset(lw, 0, sizeof(*lw));\n    /* Clamp max_blocks to the compile\u2011time limit */\n    if (max_blocks < 0)\n        max_blocks = 0;\n    if (max_blocks > MAX_DIRTY)\n        max_blocks = MAX_DIRTY;\n    lw->max_dirty_blocks = max_blocks;\n    lw->max_dirty_age_ms = max_age_ms;\n    lw->dirty_count = 0;\n    lw->writebacks_performed = 0;\n    lw->bytes_written = 0;\n}\n\nbool lw_mark_dirty(LazyWriteback *lw, uint64_t block_id, const uint8_t *data)\n{\n    if (!lw || !data)\n        return false;\n\n    /* Check capacity limits */\n    if (lw->dirty_count >= lw->max_dirty_blocks ||\n        lw->dirty_count >= MAX_DIRTY)\n        return false;\n\n    /* Record the dirty block */\n    DirtyBlock *blk = &lw->dirty[lw->dirty_count];\n    blk->block_id = block_id;\n    memcpy(blk->data, data, BLOCK_SIZE);\n    blk->dirty_time = time(NULL);   /* seconds precision */\n    blk->synced = false;\n    lw->dirty_count++;\n    return true;\n}\n\nbool lw_sync_block(LazyWriteback *lw, uint64_t block_id)\n{\n    if (!lw)\n        return false;\n\n    for (int i = 0; i < lw->dirty_count; ++i) {\n        if (lw->dirty[i].block_id == block_id) {\n            /* Perform immediate write\u2011back */\n            write_back_block(lw, i);\n            return true;\n        }\n    }\n    return false; /* Not found */\n}\n\nint lw_writeback_all(LazyWriteback *lw)\n{\n    if (!lw)\n        return 0;\n\n    int written = 0;\n    time_t now = time(NULL);\n    int i = 0;\n    while (i < lw->dirty_count) {\n        double age_ms = difftime(now, lw->dirty[i].dirty_time) * 1000.0;\n        if (age_ms >= lw->max_dirty_age_ms) {\n            write_back_block(lw, i);\n            written++;\n            /* No increment \u2013 the block at index i is now the next one */\n        } else {\n            i++;\n        }\n    }\n    return written;\n}\n"
+  },
+  "score": 0.72,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.72,
+    "correctness_score": 0.6,
+    "performance_score": 1.0,
+    "passed": 3,
+    "total": 5,
+    "compiled": true,
+    "student_time": 5e-05,
+    "reference_time": 5.3e-05,
+    "time_ratio": 0.9433962264150944,
+    "output": "Test 1: Initialize lazy writeback... PASS\nTest 2: Mark blocks dirty... PASS\nTest 3: Writeback all forces sync... FAIL\nTest 4: Sync specific block... PASS\nTest 5: Stats tracking... FAIL\n\nScore: 3/5\nPERF_TIME: 0.000050\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

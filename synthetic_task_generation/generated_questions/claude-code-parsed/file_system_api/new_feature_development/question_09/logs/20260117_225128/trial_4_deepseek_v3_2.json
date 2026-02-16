@@ -1,0 +1,45 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T22:58:08.327289",
+  "model": "deepseek_v3",
+  "run_timestamp": "20260117_225128",
+  "question_path": "file_system_api/new_feature_development/question_09",
+  "input_tokens": 1429,
+  "output_tokens": 2255,
+  "total_tokens": 3684,
+  "llm_response": {
+    "code": "#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\nvoid atomic_init(atomic_fs_t *fs, const char *backup_suffix) {\n    if (!fs || !backup_suffix) return;\n    \n    size_t len = strlen(backup_suffix);\n    if (len > 31) len = 31;\n    \n    strncpy(fs->backup_suffix, backup_suffix, len);\n    fs->backup_suffix[len] = '\\0';\n    fs->file_count = 0;\n    \n    for (int i = 0; i < MAX_FILES; i++) {\n        fs->files[i].path[0] = '\\0';\n        fs->files[i].backup_path[0] = '\\0';\n        fs->files[i].size = 0;\n        fs->files[i].exists = false;\n        fs->files[i].has_backup = false;\n    }\n}\n\nstatic int find_file_entry(atomic_fs_t *fs, const char *path) {\n    for (int i = 0; i < fs->file_count; i++) {\n        if (strcmp(fs->files[i].path, path) == 0) {\n            return i;\n        }\n    }\n    return -1;\n}\n\nstatic int find_free_slot(atomic_fs_t *fs) {\n    for (int i = 0; i < MAX_FILES; i++) {\n        if (!fs->files[i].exists) {\n            return i;\n        }\n    }\n    return -1;\n}\n\nstatic void create_backup_path(atomic_fs_t *fs, const char *path, char *backup_path) {\n    strncpy(backup_path, path, MAX_PATH - 1);\n    backup_path[MAX_PATH - 1] = '\\0';\n    strncat(backup_path, fs->backup_suffix, MAX_PATH - strlen(backup_path) - 1);\n}\n\nint atomic_write(atomic_fs_t *fs, const char *path, const char *data, size_t size) {\n    if (!fs || !path || !data || size > 4096) {\n        errno = EINVAL;\n        return -1;\n    }\n    \n    if (strlen(path) >= MAX_PATH) {\n        errno = ENAMETOOLONG;\n        return -1;\n    }\n    \n    int idx = find_file_entry(fs, path);\n    if (idx == -1) {\n        idx = find_free_slot(fs);\n        if (idx == -1) {\n            errno = ENOSPC;\n            return -1;\n        }\n        \n        strncpy(fs->files[idx].path, path, MAX_PATH - 1);\n        fs->files[idx].path[MAX_PATH - 1] = '\\0';\n        \n        create_backup_path(fs, path, fs->files[idx].backup_path);\n        \n        if (!fs->files[idx].exists) {\n            fs->file_count++;\n        }\n        fs->files[idx].exists = true;\n    }\n    \n    memcpy(fs->files[idx].data, data, size);\n    fs->files[idx].size = size;\n    \n    return 0;\n}\n\nint atomic_rename(atomic_fs_t *fs, const char *old_path, const char *new_path) {\n    if (!fs || !old_path || !new_path) {\n        errno = EINVAL;\n        return -1;\n    }\n    \n    if (strlen(old_path) >= MAX_PATH || strlen(new_path) >= MAX_PATH) {\n        errno = ENAMETOOLONG;\n        return -1;\n    }\n    \n    int old_idx = find_file_entry(fs, old_path);\n    if (old_idx == -1) {\n        errno = ENOENT;\n        return -1;\n    }\n    \n    int new_idx = find_file_entry(fs, new_path);\n    \n    if (new_idx != -1) {\n        if (!fs->files[new_idx].has_backup) {\n            int backup_idx = find_free_slot(fs);\n            if (backup_idx == -1) {\n                errno = ENOSPC;\n                return -1;\n            }\n            \n            strncpy(fs->files[backup_idx].path, fs->files[new_idx].backup_path, MAX_PATH - 1);\n            fs->files[backup_idx].path[MAX_PATH - 1] = '\\0';\n            \n            char new_backup_path[MAX_PATH];\n            create_backup_path(fs, new_path, new_backup_path);\n            strncpy(fs->files[backup_idx].backup_path, new_backup_path, MAX_PATH - 1);\n            fs->files[backup_idx].backup_path[MAX_PATH - 1] = '\\0';\n            \n            memcpy(fs->files[backup_idx].data, fs->files[new_idx].data, fs->files[new_idx].size);\n            fs->files[backup_idx].size = fs->files[new_idx].size;\n            fs->files[backup_idx].exists = true;\n            fs->files[backup_idx].has_backup = false;\n            \n            fs->files[new_idx].has_backup = true;\n            fs->file_count++;\n        }\n        \n        fs->files[new_idx].exists = false;\n        fs->file_count--;\n    }\n    \n    strncpy(fs->files[old_idx].path, new_path, MAX_PATH - 1);\n    fs->files[old_idx].path[MAX_PATH - 1] = '\\0';\n    \n    create_backup_path(fs, new_path, fs->files[old_idx].backup_path);\n    \n    return 0;\n}\n\nint atomic_restore(atomic_fs_t *fs, const char *path) {\n    if (!fs || !path) {\n        errno = EINVAL;\n        return -1;\n    }\n    \n    int idx = find_file_entry(fs, path);\n    if (idx == -1) {\n        errno = ENOENT;\n        return -1;\n    }\n    \n    if (!fs->files[idx].has_backup) {\n        errno = ENOENT;\n        return -1;\n    }\n    \n    char backup_path[MAX_PATH];\n    create_backup_path(fs, path, backup_path);\n    \n    int backup_idx = find_file_entry(fs, backup_path);\n    if (backup_idx == -1) {\n        errno = ENOENT;\n        return -1;\n    }\n    \n    memcpy(fs->files[idx].data, fs->files[backup_idx].data, fs->files[backup_idx].size);\n    fs->files[idx].size = fs->files[backup_idx].size;\n    \n    fs->files[backup_idx].exists = false;\n    fs->files[idx].has_backup = false;\n    fs->file_count--;\n    \n    return 0;\n}\n\nbool atomic_has_backup(atomic_fs_t *fs, const char *path) {\n    if (!fs || !path) return false;\n    \n    int idx = find_file_entry(fs, path);\n    if (idx == -1) return false;\n    \n    return fs->files[idx].has_backup;\n}\n\nint atomic_delete_backup(atomic_fs_t *fs, const char *path) {\n    if (!fs || !path) {\n        errno = EINVAL;\n        return -1;\n    }\n    \n    int idx = find_file_entry(fs, path);\n    if (idx == -1) {\n        errno = ENOENT;\n        return -1;\n    }\n    \n    if (!fs->files[idx].has_backup) {\n        errno = ENOENT;\n        return -1;\n    }\n    \n    char backup_path[MAX_PATH];\n    create_backup_path(fs, path, backup_path);\n    \n    int backup_idx = find_file_entry(fs, backup_path);\n    if (backup_idx == -1) {\n        errno = ENOENT;\n        return -1;\n    }\n    \n    fs->files[backup_idx].exists = false;\n    fs->files[idx].has_backup = false;\n    fs->file_count--;\n    \n    return 0;\n}\n\nssize_t atomic_read(atomic_fs_t *fs, const char *path, char *buf, size_t size) {\n    if (!fs || !path || !buf) {\n        errno = EINVAL;\n        return -1;\n    }\n    \n    int idx = find_file_entry(fs, path);\n    if (idx == -1) {\n        errno = ENOENT;\n        return -1;\n    }\n    \n    size_t copy_size = fs->files[idx].size;\n    if (size < copy_size) {\n        copy_size = size;\n    }\n    \n    memcpy(buf, fs->files[idx].data, copy_size);\n    return copy_size;\n}\n"
+  },
+  "score": 0.7083333333333333,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7083333333333333,
+    "compiled": true,
+    "tests_passed": 7,
+    "tests_total": 12,
+    "passed_tests": [
+      "create file",
+      "rename with backup",
+      "delete backup",
+      "no backup",
+      "backup restore",
+      "read non-existent",
+      "rename non-existent src"
+    ],
+    "failed_tests": [
+      "new content",
+      "restore",
+      "rename no backup",
+      "stress 500 ops",
+      "write after rename"
+    ],
+    "correctness_score": 0.5833333333333334,
+    "performance_score": 1.0,
+    "student_time": 0.010566,
+    "reference_time": 0.181096,
+    "performance_ratio": 0.05834474532844458,
+    "output": "Test 1 (create file): PASS\nTest 2 (rename with backup): PASS\nTest 3 (new content): FAIL\nTest 4 (restore): FAIL\nTest 5 (rename no backup): FAIL\nTest 6 (delete backup): PASS\nTest 7 (no backup): PASS\nTest 8 (stress 500 ops): FAIL\nTest 9 (backup restore): PASS\nTest 10 (write after rename): FAIL\nTest 11 (read non-existent): PASS\nTest 12 (rename non-existent src): PASS\nScore: 7/12\nPERF_TIME: 0.010566\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

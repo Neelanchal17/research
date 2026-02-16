@@ -1,0 +1,147 @@
+# Debugging Question 12: Path Component Length Not Checked
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** File System Implementation, Path Parsing, Buffer Overflow
+**Language:** C
+
+**Context:**
+File system crashes when users try to create files with very long names.
+The crash occurs during path parsing.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3  #include <string.h>
+  4
+  5  #define MAX_NAME_LEN 32
+  6  #define MAX_PATH_COMPONENTS 16
+  7
+  8  struct path_component {
+  9      char name[MAX_NAME_LEN];
+ 10  };
+ 11
+ 12  struct parsed_path {
+ 13      struct path_component components[MAX_PATH_COMPONENTS];
+ 14      int count;
+ 15  };
+ 16
+ 17  int parse_path(const char *path, struct parsed_path *pp) {
+ 18      pp->count = 0;
+ 19      const char *p = path;
+ 20
+ 21      if (*p == '/') p++;
+ 22
+ 23      while (*p && pp->count < MAX_PATH_COMPONENTS) {
+ 24          const char *start = p;
+ 25          while (*p && *p != '/') p++;
+ 26
+ 27          int len = p - start;
+ 28          if (len > 0) {
+ 29              /* Bug: No length check before strcpy */
+ 30              strncpy(pp->components[pp->count].name, start, len);
+ 31              pp->components[pp->count].name[len] = '\0';
+ 32              pp->count++;
+ 33          }
+ 34
+ 35          if (*p == '/') p++;
+ 36      }
+ 37
+ 38      return pp->count;
+ 39  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 30-31 (len can exceed MAX_NAME_LEN, causing buffer overflow)
+
+**Question 2:** Provide the corrected code.
+
+**Expected Fix:**
+```c
+ 17  int parse_path(const char *path, struct parsed_path *pp) {
+ 18      pp->count = 0;
+ 19      const char *p = path;
+ 20
+ 21      if (*p == '/') p++;
+ 22
+ 23      while (*p && pp->count < MAX_PATH_COMPONENTS) {
+ 24          const char *start = p;
+ 25          while (*p && *p != '/') p++;
+ 26
+ 27          int len = p - start;
+ 28          if (len > 0) {
+ 29              /* Fix: Check length and truncate if needed */
+ 30              if (len >= MAX_NAME_LEN) {
+ 31                  len = MAX_NAME_LEN - 1;
+ 32              }
+ 33              strncpy(pp->components[pp->count].name, start, len);
+ 34              pp->components[pp->count].name[len] = '\0';
+ 35              pp->count++;
+ 36          }
+ 37
+ 38          if (*p == '/') p++;
+ 39      }
+ 40
+ 41      return pp->count;
+ 42  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_NAME_LEN 16
+#define MAX_PATH_COMPONENTS 8
+
+struct path_component {
+    char name[MAX_NAME_LEN];
+};
+
+struct parsed_path {
+    struct path_component components[MAX_PATH_COMPONENTS];
+    int count;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct parsed_path pp;
+    int passed = 0;
+
+    /* Test 1: Normal path parsing */
+    parse_path("/home/user/file.txt", &pp);
+    if (pp.count == 3 && strcmp(pp.components[0].name, "home") == 0) {
+        printf("Test 1 (normal path): PASS\n"); passed++;
+    } else { printf("Test 1 (normal path): FAIL\n"); }
+
+    /* Test 2: Long name is truncated */
+    parse_path("/verylongfilenamethatexceeds/short", &pp);
+    if (strlen(pp.components[0].name) < MAX_NAME_LEN) {
+        printf("Test 2 (truncate): PASS\n"); passed++;
+    } else { printf("Test 2 (truncate len %zu): FAIL\n", strlen(pp.components[0].name)); }
+
+    /* Test 3: Name is null-terminated */
+    parse_path("/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/b", &pp);
+    if (pp.components[0].name[MAX_NAME_LEN - 1] == '\0') {
+        printf("Test 3 (null term): PASS\n"); passed++;
+    } else { printf("Test 3 (null term): FAIL\n"); }
+
+    /* Test 4: Subsequent components still parsed */
+    parse_path("/verylongpathcomponentname/short", &pp);
+    if (pp.count == 2 && strcmp(pp.components[1].name, "short") == 0) {
+        printf("Test 4 (next component): PASS\n"); passed++;
+    } else { printf("Test 4 (next component): FAIL\n"); }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

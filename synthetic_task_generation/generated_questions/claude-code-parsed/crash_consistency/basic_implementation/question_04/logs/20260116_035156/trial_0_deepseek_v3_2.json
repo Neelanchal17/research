@@ -1,0 +1,25 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-16T08:43:39.732656",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "crash_consistency/basic_implementation/question_04",
+  "input_tokens": 838,
+  "output_tokens": 3002,
+  "total_tokens": 3840,
+  "prompt_length": 3349,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\nvoid recovery_init(RecoveryManager *rm) {\n    rm->record_count = 0;\n    rm->committed_count = 0;\n    rm->aborted_count = 0;\n}\n\nvoid recovery_add_record(RecoveryManager *rm, RecordType type, int txn_id, int block_id, const uint8_t *data, size_t len) {\n    if (rm->record_count >= MAX_LOG_RECORDS) return;\n    if (len > MAX_DATA_SIZE) len = MAX_DATA_SIZE;\n    \n    rm->records[rm->record_count].type = type;\n    rm->records[rm->record_count].txn_id = txn_id;\n    rm->records[rm->record_count].block_id = block_id;\n    memcpy(rm->records[rm->record_count].data, data, len);\n    rm->records[rm->record_count].data_len = len;\n    rm->record_count++;\n}\n\nbool recovery_is_aborted(RecoveryManager *rm, int txn_id) {\n    for (int i = 0; i < rm->aborted_count; i++) {\n        if (rm->aborted_txns[i] == txn_id) return true;\n    }\n    return false;\n}\n\nbool recovery_is_committed(RecoveryManager *rm, int txn_id) {\n    for (int i = 0; i < rm->committed_count; i++) {\n        if (rm->committed_txns[i] == txn_id) return true;\n    }\n    return false;\n}\n\nint recovery_recover(RecoveryManager *rm, ReplayWrite *out_writes, int max_writes) {\n    int write_count = 0;\n    \n    rm->committed_count = 0;\n    rm->aborted_count = 0;\n    \n    for (int i = 0; i < rm->record_count; i++) {\n        if (rm->records[i].type == REC_COMMIT) {\n            bool found = false;\n            for (int j = 0; j < rm->committed_count; j++) {\n                if (rm->committed_txns[j] == rm->records[i].txn_id) {\n                    found = true;\n                    break;\n                }\n            }\n            if (!found) {\n                rm->committed_txns[rm->committed_count++] = rm->records[i].txn_id;\n            }\n        }\n        else if (rm->records[i].type == REC_ABORT) {\n            bool found = false;\n            for (int j = 0; j < rm->aborted_count; j++) {\n                if (rm->aborted_txns[j] == rm->records[i].txn_id) {\n                    found = true;\n                    break;\n                }\n            }\n            if (!found) {\n                rm->aborted_txns[rm->aborted_count++] = rm->records[i].txn_id;\n            }\n        }\n    }\n    \n    for (int i = 0; i < rm->record_count; i++) {\n        if (rm->records[i].type == REC_WRITE) {\n            int txn_id = rm->records[i].txn_id;\n            bool committed = false;\n            bool aborted = false;\n            \n            for (int j = 0; j < rm->committed_count; j++) {\n                if (rm->committed_txns[j] == txn_id) {\n                    committed = true;\n                    break;\n                }\n            }\n            for (int j = 0; j < rm->aborted_count; j++) {\n                if (rm->aborted_txns[j] == txn_id) {\n                    aborted = true;\n                    break;\n                }\n            }\n            \n            if (committed && !aborted) {\n                if (write_count >= max_writes) {\n                    errno = ERANGE;\n                    return -1;\n                }\n                out_writes[write_count].block_id = rm->records[i].block_id;\n                memcpy(out_writes[write_count].data, rm->records[i].data, rm->records[i].data_len);\n                out_writes[write_count].data_len = rm->records[i].data_len;\n                write_count++;\n            }\n        }\n    }\n    \n    return write_count;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Committed transaction replayed... PASS\nTest 2: Committed txn in set... PASS\nTest 3: Aborted not replayed... PASS\nTest 4: Aborted in set... PASS\nTest 5: Uncommitted not replayed... PASS\n\nScore: 5/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

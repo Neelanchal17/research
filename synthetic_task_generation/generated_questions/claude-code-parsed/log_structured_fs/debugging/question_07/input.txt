@@ -1,0 +1,116 @@
+Debugging Question 7: Log-Structured File System Segment Flush Issue
+
+## Background
+When a log-structured file system segment is full or a flush is triggered, all buffered blocks must be written to disk. The flush operation must correctly iterate over all used blocks in the segment buffer. The number of blocks written should exactly match the number of blocks that were added to the buffer. Incorrect loop bounds can cause blocks to be silently dropped, leading to data loss.
+
+**Language:** C (Linux Kernel)
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** Log-Structured FS, Segment Flush, Loop Bounds
+
+## Linux Source Files Reference
+```
+fs/f2fs/segment.c  - Segment flush operations
+fs/f2fs/data.c     - Block write path
+fs/f2fs/f2fs.h     - Segment constants
+```
+
+## Context
+A file's metadata shows it should be 10MiB but reading past 4MiB returns zeros. The actual data exists on disk but is inaccessible.
+
+
+## Buggy Code
+
+```c
+ 1  #include <linux/types.h>
+ 2  #include <linux/slab.h>
+ 3  #include <linux/string.h>
+ 4  #define BLOCK_SIZE 512
+ 5  #define BLOCKS_PER_SEG 8
+ 6  struct segment {
+ 7      u8 blocks[BLOCKS_PER_SEG][BLOCK_SIZE];
+ 8      int used_blocks;
+ 9  };
+10  void seg_init(struct segment *seg) {
+11      seg->used_blocks = 0;
+12  }
+13  int seg_add_block(struct segment *seg, const u8 *data) {
+14      if (seg->used_blocks >= BLOCKS_PER_SEG) return -1;
+15      memcpy(seg->blocks[seg->used_blocks], data, BLOCK_SIZE);
+16      return seg->used_blocks++;
+17  }
+18  int seg_flush(struct segment *seg, u8 *disk, int disk_offset) {
+19      int blocks_written = 0;
+20      for (int i = 0; i < seg->used_blocks - 1; i++) {
+21          memcpy(disk + disk_offset + i * BLOCK_SIZE, seg->blocks[i], BLOCK_SIZE);
+22          blocks_written++;
+23      }
+24      seg->used_blocks = 0;
+25      return blocks_written;
+26  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) File size field overflow at line 11
+B) Loop bound error at lines 18-26
+C) Block count mismatch at line 14
+D) Extent tree corruption at line 24
+
+## Part 2 - FIX_IMPLEMENTATION
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define BLOCK_SIZE 512
+#define BLOCKS_PER_SEG 8
+
+struct segment {
+uint8_t blocks[BLOCKS_PER_SEG][BLOCK_SIZE];
+    int used_blocks;
+};
+
+/**
+ * Initializes the segment to an empty state.
+ * @param seg Pointer to the segment structure to initialize
+ */
+void seg_init(struct segment *seg);
+
+/**
+ * Adds a block of data to the segment buffer.
+ * @param seg Pointer to the segment structure
+ * @param data Pointer to the block data (BLOCK_SIZE bytes)
+ * @return Block index where data was stored, or -1 if segment is full
+ */
+int seg_add_block(struct segment *seg, const uint8_t *data);
+
+/**
+ * Flushes all blocks in the segment to disk.
+ * @param seg Pointer to the segment structure
+ * @param disk Pointer to the disk buffer
+ * @param disk_offset Starting offset on disk to write to
+ * @return Number of blocks successfully written to disk
+ */
+int seg_flush(struct segment *seg, uint8_t *disk, int disk_offset);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.

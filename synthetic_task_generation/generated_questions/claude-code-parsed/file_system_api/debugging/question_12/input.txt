@@ -1,0 +1,110 @@
+# Debugging Question 12: Link Count Management Issue (Linux VFS Compatible)
+
+## Background
+The Linux kernel tracks hard link counts in `inode->i_nlink`. The `inc_nlink()` and `drop_nlink()` functions in `fs/inode.c` manage link counts safely. When `i_nlink` reaches zero and no processes have the file open, the inode is freed. Decrementing below zero is a serious bug that can cause use-after-free. The kernel uses `clear_nlink()` to set the count to zero atomically. The `set_nlink()` function validates the count before setting. Underflow protection is critical for filesystem integrity.
+
+## Linux Source Files Reference
+- `fs/inode.c` - inc_nlink, drop_nlink, clear_nlink
+- `include/linux/fs.h` - struct inode with i_nlink
+- `fs/namei.c` - vfs_unlink, vfs_link
+- `fs/libfs.c` - simple_unlink with link count handling
+
+## Context
+A file truncation function appears to succeed but the file size remains unchanged. No error is returned, but subsequent reads show the original data.
+
+
+## Buggy Code
+
+```c
+ 1  #include <stdint.h>
+ 2  #include <stdbool.h>
+ 3
+ 4  struct inode {
+ 5      int nlink;
+ 6      bool in_use;
+ 7      uint8_t data[256];
+ 8  };
+ 9
+10  void inode_init(struct inode *inode) {
+11      inode->nlink = 1;
+12      inode->in_use = true;
+13  }
+14
+15  void inode_link(struct inode *inode) {
+16      inode->nlink++;
+17  }
+18
+19  int inode_unlink(struct inode *inode) {
+20      inode->nlink--;
+21      return inode->nlink;
+22  }
+23
+24  bool inode_should_free(struct inode *inode) {
+25      return inode->nlink == 0;
+26  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Wrong file mode at line 12
+B) Missing underflow check at lines 19-22 in inode_unlink() - can decrement below zero
+C) Buffer cache not flushed at line 20
+D) File descriptor invalid at line 15
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+struct inode {
+    int nlink;
+    bool in_use;
+    uint8_t data[256];
+};
+
+/**
+ * Decrements the inode's hard link count, preventing underflow below zero.
+ * @param inode Pointer to the inode structure (must not be NULL)
+ * @return New link count after decrementing (minimum 0)
+ */
+int inode_unlink(struct inode *inode);
+
+/**
+ * Checks if an inode should be freed based on its link count.
+ * @param inode Pointer to the inode structure (must not be NULL)
+ * @return true if nlink is 0 and inode should be freed, false otherwise
+ */
+bool inode_should_free(struct inode *inode);
+
+/**
+ * Increments the inode's hard link count by one.
+ * @param inode Pointer to the inode structure (must not be NULL)
+ */
+void inode_link(struct inode *inode);
+
+/**
+ * Initializes an inode with nlink=1 and in_use=true.
+ * @param inode Pointer to the inode structure (must not be NULL)
+ */
+void inode_init(struct inode *inode);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

@@ -1,0 +1,23 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T03:24:01.354900",
+  "model": "qwen3-coder-480b",
+  "question_path": "crash_consistency/performance_optimizations/question_08",
+  "input_tokens": 841,
+  "output_tokens": 918,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n#include <math.h>\n\ndouble ct_estimate_recovery_time(CheckpointTuner *ct) {\n    if (ct->history_count == 0) {\n        return ct->current_interval_ms;\n    }\n    \n    WorkloadSample latest = ct->history[ct->history_count - 1];\n    \n    if (latest.write_rate_mbps <= 0) {\n        return ct->current_interval_ms;\n    }\n    \n    double data_to_recover_mb = (latest.write_rate_mbps * ct->current_interval_ms) / 1000.0;\n    double estimated_time_ms = (data_to_recover_mb / latest.write_rate_mbps) * 1000.0;\n    \n    if (estimated_time_ms < 1.0) {\n        estimated_time_ms = 1.0;\n    }\n    \n    return estimated_time_ms;\n}\n\ndouble ct_get_optimal_interval(CheckpointTuner *ct) {\n    if (ct->history_count < 3) {\n        return ct->current_interval_ms;\n    }\n    \n    double avg_recovery_time = 0;\n    int samples = (ct->history_count < 10) ? ct->history_count : 10;\n    \n    for (int i = 0; i < samples; i++) {\n        int idx = ct->history_count - 1 - i;\n        if (idx >= 0) {\n            avg_recovery_time += ct->history[idx].recovery_time_ms;\n        }\n    }\n    avg_recovery_time /= samples;\n    \n    double ratio = ct->target_recovery_ms / avg_recovery_time;\n    double new_interval = ct->current_interval_ms * ratio;\n    \n    if (new_interval < ct->min_interval_ms) {\n        new_interval = ct->min_interval_ms;\n    }\n    \n    if (new_interval > ct->max_interval_ms) {\n        new_interval = ct->max_interval_ms;\n    }\n    \n    ct->current_interval_ms = new_interval;\n    \n    return ct->current_interval_ms;\n}\n\nvoid ct_init(CheckpointTuner *ct, double min_ms, double max_ms, double target_recovery_ms, uint64_t journal_mb) {\n    memset(ct, 0, sizeof(CheckpointTuner));\n    \n    ct->min_interval_ms = min_ms;\n    ct->max_interval_ms = max_ms;\n    ct->target_recovery_ms = target_recovery_ms;\n    ct->journal_size_mb = journal_mb;\n    \n    ct->current_interval_ms = (min_ms + max_ms) / 2.0;\n    \n    if (ct->current_interval_ms < ct->min_interval_ms) {\n        ct->current_interval_ms = ct->min_interval_ms;\n    }\n    \n    if (ct->current_interval_ms > ct->max_interval_ms) {\n        ct->current_interval_ms = ct->max_interval_ms;\n    }\n}\n\nvoid ct_record_sample(CheckpointTuner *ct, double write_rate, uint64_t journal_pct) {\n    if (ct->history_count >= HISTORY_SIZE) {\n        for (int i = 0; i < HISTORY_SIZE - 1; i++) {\n            ct->history[i] = ct->history[i + 1];\n        }\n        ct->history_count = HISTORY_SIZE - 1;\n    }\n    \n    int idx = ct->history_count;\n    ct->history[idx].write_rate_mbps = write_rate;\n    ct->history[idx].journal_usage_pct = journal_pct;\n    \n    double estimated_recovery = ct_estimate_recovery_time(ct);\n    ct->history[idx].recovery_time_ms = estimated_recovery;\n    \n    ct->history_count++;\n    \n    ct_get_optimal_interval(ct);\n}"
+  },
+  "score": 0.8,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8,
+    "passed": 4,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Initialize checkpoint tuner... PASS\nTest 2: Record workload samples... PASS\nTest 3: High write rate -> shorter interval... PASS\nTest 4: Low write rate -> longer interval... FAIL\nTest 5: Recovery time estimation... PASS\n\nScore: 4/5\n"
+  },
+  "error": null,
+  "prompt_length": 3240,
+  "total_tokens": 1759
+}

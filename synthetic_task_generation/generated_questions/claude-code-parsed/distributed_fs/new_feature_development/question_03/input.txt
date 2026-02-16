@@ -1,0 +1,222 @@
+# Lease-Based Locking for Distributed Coordination
+
+## Background
+Lease-based locking is a distributed coordination mechanism where locks have an associated time-to-live (TTL). If a client fails to renew its lease before expiration, the lock is automatically released. This prevents deadlocks caused by client failures and provides bounded wait times. Modern distributed file systems like NFSv4 use lease-based mechanisms for delegation and locking.
+
+## Required Implementation
+
+Implement the following functions for a lease-based distributed locking system:
+
+```c
+/**
+ * Initialize the lease manager with default TTL and grace period.
+ * @param mgr Pointer to the lease manager structure to initialize; must not be NULL
+ * @param default_ttl Default time-to-live in seconds for new leases
+ * @param grace_period Grace period in seconds after expiration before lease is fully released
+ */
+void lease_manager_init(lease_manager_t *mgr, double default_ttl, double grace_period);
+
+/**
+ * Attempt to acquire a lease on a file for a client.
+ * @param mgr Pointer to the initialized lease manager
+ * @param client_id Unique identifier for the client requesting the lease
+ * @param inode_num Inode number of the file to lock
+ * @param mode Lock mode: LOCK_MODE_SHARED or LOCK_MODE_EXCLUSIVE
+ * @param ttl Time-to-live for the lease in seconds; -1 to use manager's default_ttl
+ * @param wait If true, queue the request if lock not immediately available
+ * @param lease_out Output parameter that receives the lease info on success; must not be NULL
+ * @return 0 on success with lease_out populated, -1 if cannot acquire and wait=false
+ */
+int acquire_lease(lease_manager_t *mgr, const char *client_id, uint32_t inode_num,
+                  int mode, double ttl, bool wait, lease_t *lease_out);
+
+/**
+ * Renew an existing lease by extending its expiration time.
+ * @param mgr Pointer to the initialized lease manager
+ * @param lease_id The ID of the lease to renew
+ * @param ttl New time-to-live in seconds; -1 to use manager's default_ttl
+ * @return 0 on success, -1 if lease not found or expired
+ */
+int renew_lease(lease_manager_t *mgr, const char *lease_id, double ttl);
+
+/**
+ * Explicitly release a lease.
+ * @param mgr Pointer to the initialized lease manager
+ * @param lease_id The ID of the lease to release
+ * @return 0 on success, -1 if lease not found
+ */
+int release_lease(lease_manager_t *mgr, const char *lease_id);
+
+/**
+ * Get information about a specific lease.
+ * @param mgr Pointer to the initialized lease manager
+ * @param lease_id The ID of the lease to query
+ * @param lease_out Output parameter that receives the lease info; must not be NULL
+ * @return 0 on success with lease_out populated, -1 if lease not found
+ */
+int get_lease(lease_manager_t *mgr, const char *lease_id, lease_t *lease_out);
+
+/**
+ * Get all active leases for a file.
+ * @param mgr Pointer to the initialized lease manager
+ * @param inode_num Inode number of the file to query
+ * @param leases Output array to receive copies of the leases
+ * @return Count of leases found
+ */
+int get_leases_for_file(lease_manager_t *mgr, uint32_t inode_num, lease_t leases[]);
+
+/**
+ * Get all leases held by a client.
+ * @param mgr Pointer to the initialized lease manager
+ * @param client_id The client ID to query
+ * @param leases Output array to receive copies of the leases
+ * @return Count of leases found
+ */
+int get_client_leases(lease_manager_t *mgr, const char *client_id, lease_t leases[]);
+
+/**
+ * Process expired leases, moving them to grace period or fully releasing them.
+ * @param mgr Pointer to the initialized lease manager
+ * @param expired_ids Output array to receive IDs of fully expired leases; each entry is MAX_LEASE_ID bytes
+ * @return Count of fully expired leases
+ */
+int process_expirations(lease_manager_t *mgr, char expired_ids[][MAX_LEASE_ID]);
+
+/**
+ * Get queued lock requests for a file.
+ * @param mgr Pointer to the initialized lease manager
+ * @param inode_num Inode number of the file to query
+ * @param client_ids Output array to receive client IDs; each entry is MAX_CLIENT_ID bytes
+ * @param modes Output array to receive the requested lock modes
+ * @return Count of queued requests
+ */
+int get_queued_requests(lease_manager_t *mgr, uint32_t inode_num,
+                        char client_ids[][MAX_CLIENT_ID], int modes[]);
+
+/**
+ * Check if acquiring a lock of the given mode would be blocked.
+ * @param mgr Pointer to the initialized lease manager
+ * @param inode_num Inode number of the file to check
+ * @param mode Lock mode to check: LOCK_MODE_SHARED or LOCK_MODE_EXCLUSIVE
+ * @return 1 if acquiring this mode would be blocked, 0 otherwise
+ */
+int is_lock_held(lease_manager_t *mgr, uint32_t inode_num, int mode);
+```
+
+## Requirements
+1. `lease_manager_init`: Initialize with default TTL and grace period, set lease_count to 0
+2. `acquire_lease`: Create new lease with ACTIVE state if lock compatible, otherwise queue if wait=true
+3. `renew_lease`: Update expires_at time for active or grace_period lease
+4. `release_lease`: Remove lease and process any queued requests
+5. `get_lease`: Return lease info for given lease_id
+6. `get_leases_for_file`: Return all ACTIVE leases for a file
+7. `get_client_leases`: Return all ACTIVE leases held by a client
+8. `process_expirations`: Move expired ACTIVE leases to GRACE_PERIOD, remove fully expired leases
+9. `get_queued_requests`: Return queued requests for a file
+10. `is_lock_held`: Return whether acquiring the mode would be blocked (exclusive blocks all, shared blocks exclusive)
+
+## Lock Compatibility Rules
+- SHARED locks are compatible with other SHARED locks
+- EXCLUSIVE locks are not compatible with any other locks
+- If an EXCLUSIVE lock is held, no other locks can be acquired
+- If any locks are held, an EXCLUSIVE lock cannot be acquired
+
+## Scoring
+
+Total 10 points, Pass threshold 5/10 (50%)
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define MAX_LEASES 256
+#define MAX_QUEUED 64
+#define MAX_CLIENT_ID 64
+#define MAX_LEASE_ID 64
+
+/* Lock modes */
+#define LOCK_MODE_SHARED    0
+#define LOCK_MODE_EXCLUSIVE 1
+
+/* Lease states */
+#define LEASE_STATE_ACTIVE       0
+#define LEASE_STATE_EXPIRED      1
+#define LEASE_STATE_GRACE_PERIOD 2
+#define LEASE_STATE_RELEASED     3
+
+typedef struct {
+    char lease_id[MAX_LEASE_ID];
+    char client_id[MAX_CLIENT_ID];
+    uint32_t inode_num;
+    int mode;  /* LOCK_MODE_SHARED or LOCK_MODE_EXCLUSIVE */
+    double acquired_at;
+    double expires_at;
+    int state;  /* LEASE_STATE_* */
+    bool in_use;
+} lease_t;
+
+typedef struct {
+    char client_id[MAX_CLIENT_ID];
+    int mode;
+    bool in_use;
+} queued_request_t;
+
+typedef struct {
+    uint32_t inode_num;
+    queued_request_t requests[MAX_QUEUED];
+    int request_count;
+    bool in_use;
+} file_queue_t;
+
+typedef struct {
+    double default_ttl;
+    double grace_period;
+    int lease_count;
+    lease_t leases[MAX_LEASES];
+    file_queue_t queues[MAX_LEASES];  /* Per-file queues */
+    int next_lease_id;
+} lease_manager_t;
+
+/* Helper function to get current time as double */
+static inline double get_current_time(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, consistency maintained
+2. **Performance (30%)**: Latency, throughput
+3. **Fault Tolerance (30%)**: Handles failures gracefully
+
+Different distributed system approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

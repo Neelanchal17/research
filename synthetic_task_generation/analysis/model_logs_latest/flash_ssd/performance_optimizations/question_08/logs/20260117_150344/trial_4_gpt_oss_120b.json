@@ -1,0 +1,30 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T15:33:57.224092",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "flash_ssd/performance_optimizations/question_08",
+  "input_tokens": 975,
+  "output_tokens": 2389,
+  "total_tokens": 3364,
+  "prompt_length": 3981,
+  "llm_response": {
+    "code": "/*\n * TRIM buffer implementation for SSD discard batching.\n * Uses standard C library functions (malloc/free) as a stand\u2011in for\n * kernel kmalloc/kfree.\n */\n\n#include <stdlib.h>\n#include <string.h>\n\n/* Pre\u2011declared struct (do not modify) */\n/*\ntypedef struct {\n    int *pending;\n    int *timestamps;\n    int pending_count;\n    int batch_size;\n    int timeout_ms;\n    int batches_sent;\n    int total_trims;\n} TRIMBuffer;\n*/\n\n/* Internal statistics for latency calculation */\nstatic long long cum_latency_us = 0;   /* cumulative latency in microseconds */\nstatic int processed_trims = 0;       /* number of trims that have been processed */\n\nvoid tbuf_init(TRIMBuffer *tb, int batch_size, int timeout_ms)\n{\n    if (!tb)\n        return;\n\n    tb->batch_size = batch_size;\n    tb->timeout_ms = timeout_ms;\n    tb->pending_count = 0;\n    tb->batches_sent = 0;\n    tb->total_trims = 0;\n\n    tb->pending = (int *)malloc(sizeof(int) * batch_size);\n    tb->timestamps = (int *)malloc(sizeof(int) * batch_size);\n    if (!tb->pending || !tb->timestamps) {\n        free(tb->pending);\n        free(tb->timestamps);\n        tb->pending = NULL;\n        tb->timestamps = NULL;\n        tb->batch_size = 0;\n        return;\n    }\n}\n\nvoid tbuf_destroy(TRIMBuffer *tb)\n{\n    if (!tb)\n        return;\n    free(tb->pending);\n    free(tb->timestamps);\n    tb->pending = NULL;\n    tb->timestamps = NULL;\n    tb->pending_count = 0;\n    tb->batch_size = 0;\n    tb->timeout_ms = 0;\n    tb->batches_sent = 0;\n    tb->total_trims = 0;\n}\n\nvoid tbuf_submit(TRIMBuffer *tb, int lba, int timestamp)\n{\n    if (!tb || !tb->pending)\n        return;\n\n    /* If buffer is full, process it first */\n    if (tb->pending_count >= tb->batch_size) {\n        tbuf_process(tb, timestamp);\n    }\n\n    if (tb->pending_count < tb->batch_size) {\n        tb->pending[tb->pending_count] = lba;\n        tb->timestamps[tb->pending_count] = timestamp;\n        tb->pending_count++;\n        tb->total_trims++;\n    }\n}\n\nstatic int earliest_timestamp(TRIMBuffer *tb)\n{\n    int i, earliest = tb->timestamps[0];\n    for (i = 1; i < tb->pending_count; ++i) {\n        if (tb->timestamps[i] < earliest)\n            earliest = tb->timestamps[i];\n    }\n    return earliest;\n}\n\nvoid tbuf_process(TRIMBuffer *tb, int timestamp)\n{\n    if (!tb || tb->pending_count == 0)\n        return;\n\n    int flush = 0;\n    if (tb->pending_count >= tb->batch_size)\n        flush = 1; /* batch full */\n    else {\n        int age = timestamp - earliest_timestamp(tb);\n        if (age >= tb->timeout_ms)\n            flush = 1; /* timeout reached */\n    }\n\n    if (!flush)\n        return;\n\n    /* Simulate sending a batch \u2013 accumulate latency for each entry */\n    for (int i = 0; i < tb->pending_count; ++i) {\n        int delta_ms = timestamp - tb->timestamps[i];\n        if (delta_ms < 0)\n            delta_ms = 0;\n        cum_latency_us += (long long)delta_ms * 1000LL;\n        processed_trims++;\n    }\n\n    tb->batches_sent++;\n    tb->pending_count = 0; /* buffer is now empty */\n}\n\nint tbuf_get_avg_latency(TRIMBuffer *tb)\n{\n    (void)tb; /* unused parameter */\n    if (processed_trims == 0)\n        return 0;\n    return (int)(cum_latency_us / processed_trims);\n}\n\nint tbuf_get_efficiency(TRIMBuffer *tb)\n{\n    if (!tb || tb->total_trims == 0 || tb->batches_sent == 0)\n        return 0;\n\n    /* Average number of trims per batch */\n    long long avg_batch = (long long)tb->total_trims / tb->batches_sent;\n    /* Efficiency as percentage of the maximum batch size */\n    int efficiency = (int)((avg_batch * 100) / tb->batch_size);\n    if (efficiency > 100)\n        efficiency = 100;\n    return efficiency;\n}\n"
+  },
+  "score": 0.35,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.35,
+    "correctness_score": 0.5,
+    "performance_score": 0.0,
+    "passed": 1,
+    "total": 2,
+    "compiled": true,
+    "output": "Test 1 (efficiency > 60%): PASS (78.00)\nTest 2 (latency < 100ms): FAIL (25500.00)\nScore: 1/2\nPERF_TIME: 0.028590\n",
+    "student_time": 0.02859,
+    "ref_time": 0.007275,
+    "time_ratio": 3.9298969072164947
+  },
+  "error": null,
+  "error_traceback": null
+}

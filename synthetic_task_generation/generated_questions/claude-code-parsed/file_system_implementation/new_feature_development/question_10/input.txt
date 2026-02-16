@@ -1,0 +1,142 @@
+# New Feature Development Question 10: File Versioning (Linux Kernel Compatible)
+
+## Background
+While Linux doesn't have built-in file versioning, concepts from copy-on-write filesystems (like Btrfs snapshots) apply. Version storage can use reference counting on shared blocks. The `struct inode` would need extensions for version tracking. Each version snapshot preserves the file state at a point in time. This is similar to how jbd2 handles transactions for crash recovery.
+
+**Linux Source Files Reference:**
+- `fs/btrfs/inode.c` - Snapshot-like semantics
+- `fs/jbd2/journal.c` - Transaction ordering concepts
+- `fs/ext4/inode.c` - Inode structure base
+
+## Task
+
+Add file versioning support that maintains a history of file modifications.
+
+## Required Implementation
+
+You must implement the following functions in C using kernel-compatible types:
+
+```c
+#include <linux/types.h>
+
+#define EXT4_MAX_VERSIONS 10
+#define EXT4_VERSION_DATA_SIZE 256
+
+struct ext4_file_version {
+    u8 data[EXT4_VERSION_DATA_SIZE];
+    __le32 size;
+    __le64 timestamp;   /* Seconds since epoch */
+    bool valid;
+};
+
+struct ext4_versioned_inode {
+    struct ext4_file_version versions[EXT4_MAX_VERSIONS];
+    u32 version_count;
+    u32 current_version;
+    u32 i_ino;
+};
+
+/**
+ * Initialize the versioned file structure to an empty state.
+ * @param vf Pointer to the versioned_file structure to initialize
+ */
+void version_init(struct versioned_file *vf);
+
+/**
+ * Save a new version of the file data.
+ * @param vf Pointer to the versioned_file structure
+ * @param data Pointer to the data to save
+ * @param size Size of the data in bytes
+ * @param timestamp Timestamp for this version (seconds since epoch)
+ * @return 0 on success (oldest version may be discarded if at MAX_VERSIONS)
+ */
+int version_save(struct versioned_file *vf, const void *data, uint32_t size, uint32_t timestamp);
+
+/**
+ * Restore data from a specific version.
+ * @param vf Pointer to the versioned_file structure
+ * @param version Version index to restore (0 = oldest)
+ * @param data Buffer to store the restored data
+ * @param max_size Maximum size of the buffer
+ * @return Size of restored data on success, -1 if version is invalid
+ */
+int version_restore(struct versioned_file *vf, int version, void *data, uint32_t max_size);
+
+/**
+ * Get the number of versions stored.
+ * @param vf Pointer to the versioned_file structure
+ * @return Number of versions stored
+ */
+int version_count(struct versioned_file *vf);
+
+/**
+ * Get the index of the current (latest) version.
+ * @param vf Pointer to the versioned_file structure
+ * @return Index of current (latest) version
+ */
+int version_get_current(struct versioned_file *vf);
+
+/**
+ * Delete a specific version.
+ * @param vf Pointer to the versioned_file structure
+ * @param version Version index to delete
+ * @return 0 on success, -1 if version is invalid
+ */
+int version_delete(struct versioned_file *vf, int version);
+```
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define MAX_VERSIONS 5
+#define MAX_FILES 16
+#define DATA_SIZE 64
+
+struct file_version {
+    uint8_t data[DATA_SIZE];
+    uint32_t size;
+    uint32_t timestamp;
+    bool valid;
+};
+
+struct versioned_file {
+    struct file_version versions[MAX_VERSIONS];
+    int version_count;
+    int current_version;
+};
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, file operations work correctly
+2. **Space Efficiency (30%)**: Fragmentation, utilization
+3. **Performance (30%)**: Read/write/seek times
+
+Different allocation and indexing algorithms may achieve different efficiency scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

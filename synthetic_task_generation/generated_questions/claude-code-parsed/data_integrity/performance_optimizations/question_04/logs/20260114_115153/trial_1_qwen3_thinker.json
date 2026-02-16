@@ -1,0 +1,34 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-14T12:08:13.721145",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "data_integrity/performance_optimizations/question_04",
+  "input_tokens": 810,
+  "output_tokens": 1037,
+  "total_tokens": 1847,
+  "prompt_length": 3264,
+  "llm_response": {
+    "code": "/* dm-integrity.c modifications for inline checksum storage */\n\n#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n\n#define SB_FLAG_INLINE 0x20\n#define SECTOR_SIZE 512\n\nstruct dm_integrity_c {\n    bool inline_mode;\n    unsigned int tag_size;\n    uint32_t flags;\n    unsigned int sectors_per_block;\n    unsigned int log2_sectors_per_block;\n    struct dm_integrity_range *metadata_run;\n    struct dm_integrity_range *metadata;\n    struct dm_integrity_superblock *sb;\n};\n\nstruct dm_integrity_superblock {\n    uint32_t flags;\n};\n\nstruct dm_integrity_range {\n    sector_t sector;\n};\n\nstatic int verify_tag_inline(struct dm_integrity_c *ic, struct bio *bio, sector_t sector);\n\nstatic int integrity_read_inline(struct dm_integrity_c *ic, struct bio *bio)\n{\n    sector_t sector = bio->bi_iter.bi_sector;\n    unsigned int tag_size = ic->tag_size;\n    unsigned int sectors_per_block = 1 << ic->log2_sectors_per_block;\n    unsigned int data_size = sectors_per_block * SECTOR_SIZE;\n    struct bio *new_bio;\n    struct bio_vec bv;\n    char *data;\n    int ret;\n\n    /* Allocate new bio for combined data + tag */\n    new_bio = bio_alloc(GFP_NOIO, 1);\n    if (!new_bio)\n        return -ENOMEM;\n\n    /* Calculate sector where tag is stored (immediately after data) */\n    sector_t tag_sector = sector + sectors_per_block;\n\n    /* Set up bio to read data + tag in single I/O */\n    bio_set_dev(new_bio, bio->bi_disk);\n    new_bio->bi_iter.bi_sector = sector;\n    new_bio->bi_iter.bi_size = data_size + tag_size;\n\n    /* Allocate buffer for combined data + tag */\n    data = kmalloc(data_size + tag_size, GFP_NOIO);\n    if (!data) {\n        bio_put(new_bio);\n        return -ENOMEM;\n    }\n\n    /* Set up bio vector */\n    bv.bv_page = virt_to_page(data);\n    bv.bv_offset = offset_in_page(data);\n    bv.bv_len = data_size + tag_size;\n    bio_add_page(new_bio, bv.bv_page, bv.bv_len, bv.bv_offset);\n\n    /* Submit I/O for data + tag */\n    ret = submit_bio_wait(READ, new_bio);\n    if (ret < 0) {\n        kfree(data);\n        bio_put(new_bio);\n        return ret;\n    }\n\n    /* Copy data to original bio */\n    memcpy(page_address(bio_first_page(bio)), data, data_size);\n\n    /* Verify integrity inline */\n    ret = verify_tag_inline(ic, bio, sector);\n\n    kfree(data);\n    bio_put(new_bio);\n    return ret;\n}\n\nstatic int verify_tag_inline(struct dm_integrity_c *ic, struct bio *bio, sector_t sector)\n{\n    unsigned int tag_size = ic->tag_size;\n    unsigned int sectors_per_block = 1 << ic->log2_sectors_per_block;\n    unsigned int data_size = sectors_per_block * SECTOR_SIZE;\n    char *data = page_address(bio_first_page(bio));\n    char *tag = data + data_size;\n    char computed_tag[64];\n    int ret;\n\n    /* Compute tag for data */\n    ret = crypto_shash_digest(ic->internal_hash, data, data_size, computed_tag);\n    if (ret)\n        return ret;\n\n    /* Compare computed tag with stored tag */\n    return memcmp(tag, computed_tag, tag_size) ? -EILSEQ : 0;\n}\n\nstatic int configure_inline_mode(struct dm_integrity_c *ic)\n{\n    if (ic->sb->flags & cpu_to_le32(SB_FLAG_INLINE)) {\n        ic->inline_mode = true;\n        ic->tag_size = 8;  /* 64-bit tag */\n        ic->metadata_run = NULL;  /* No separate metadata */\n        /* Ensure block size aligns with sectors_per_block */\n        if (ic->sectors_per_block != 8)  /* 4096 data + 512 tag = 4608 (9 sectors) */\n            return -EINVAL;\n    }\n    return 0;\n}"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "layout_covered": true,
+    "io_reduction_covered": true,
+    "tradeoff_covered": false,
+    "layout_keywords_found": [
+      "inline",
+      "4096",
+      "sector"
+    ],
+    "io_keywords_found": [
+      "single i/o",
+      "combined"
+    ],
+    "tradeoff_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

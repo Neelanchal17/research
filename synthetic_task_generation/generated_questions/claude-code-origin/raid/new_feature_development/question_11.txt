@@ -1,0 +1,266 @@
+# New Feature Development Question 11: RAID Adaptive Stripe Size
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Medium
+**Topics:** RAID, Stripe Size, Adaptive Configuration, Workload Optimization
+**Language:** C
+
+**Task:**
+Implement adaptive stripe size selection for a RAID array that chooses optimal
+stripe size based on I/O workload characteristics. Small random I/Os benefit
+from smaller stripes, while large sequential I/Os benefit from larger stripes.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MIN_STRIPE_SIZE 4
+#define MAX_STRIPE_SIZE 128
+#define DEFAULT_STRIPE_SIZE 16
+#define HISTORY_SIZE 32
+
+typedef struct {
+    int size;
+    bool sequential;
+    int last_block;
+} IORecord;
+
+typedef struct {
+    int current_stripe_size;
+    IORecord history[HISTORY_SIZE];
+    int history_count;
+    int sequential_count;
+    int random_count;
+    int total_ios;
+    int size_changes;
+} AdaptiveRAID;
+
+/* Initialize with default stripe size */
+void adaptive_init(AdaptiveRAID *array);
+
+/* Record an I/O operation */
+void adaptive_record_io(AdaptiveRAID *array, int block, int size);
+
+/* Get recommended stripe size based on workload */
+int adaptive_recommend_size(AdaptiveRAID *array);
+
+/* Apply the recommended stripe size */
+int adaptive_apply_size(AdaptiveRAID *array);
+
+/* Get current stripe size */
+int adaptive_current_size(AdaptiveRAID *array);
+
+/* Get sequential vs random ratio (0-100, 100 = all sequential) */
+int adaptive_seq_ratio(AdaptiveRAID *array);
+
+/* Reset statistics */
+void adaptive_reset_stats(AdaptiveRAID *array);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MIN_STRIPE_SIZE 4
+#define MAX_STRIPE_SIZE 64
+#define DEFAULT_STRIPE_SIZE 16
+#define HISTORY_SIZE 16
+
+typedef struct {
+    int size;
+    bool sequential;
+    int last_block;
+} IORecord;
+
+typedef struct {
+    int current_stripe_size;
+    IORecord history[HISTORY_SIZE];
+    int history_count;
+    int sequential_count;
+    int random_count;
+    int total_ios;
+    int size_changes;
+} AdaptiveRAID;
+
+__STUDENT_CODE__
+
+int main() {
+    AdaptiveRAID array;
+    int passed = 0;
+
+    /* Test 1: Default initialization */
+    adaptive_init(&array);
+    if (adaptive_current_size(&array) == DEFAULT_STRIPE_SIZE) {
+        printf("Test 1 (init): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (init): FAIL\n");
+    }
+
+    /* Test 2: Sequential workload recommends larger stripes */
+    adaptive_init(&array);
+    for (int i = 0; i < 10; i++) {
+        adaptive_record_io(&array, i * 8, 8);  /* Sequential, large */
+    }
+
+    int rec = adaptive_recommend_size(&array);
+    if (rec > DEFAULT_STRIPE_SIZE) {
+        printf("Test 2 (seq -> larger stripe %d): PASS\n", rec);
+        passed++;
+    } else {
+        printf("Test 2 (seq -> larger stripe %d): FAIL\n", rec);
+    }
+
+    /* Test 3: Random workload recommends smaller stripes */
+    adaptive_init(&array);
+    int blocks[] = {100, 5, 200, 10, 150, 25, 300, 8, 400, 2};
+    for (int i = 0; i < 10; i++) {
+        adaptive_record_io(&array, blocks[i], 1);  /* Random, small */
+    }
+
+    rec = adaptive_recommend_size(&array);
+    if (rec < DEFAULT_STRIPE_SIZE) {
+        printf("Test 3 (random -> smaller stripe %d): PASS\n", rec);
+        passed++;
+    } else {
+        printf("Test 3 (random -> smaller stripe %d): FAIL\n", rec);
+    }
+
+    /* Test 4: Apply size changes current */
+    adaptive_init(&array);
+    for (int i = 0; i < 10; i++) {
+        adaptive_record_io(&array, i * 8, 8);
+    }
+    adaptive_apply_size(&array);
+
+    if (adaptive_current_size(&array) > DEFAULT_STRIPE_SIZE) {
+        printf("Test 4 (apply size): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (apply size): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void adaptive_init(AdaptiveRAID *array) {
+    memset(array, 0, sizeof(AdaptiveRAID));
+    array->current_stripe_size = DEFAULT_STRIPE_SIZE;
+    array->history_count = 0;
+    array->sequential_count = 0;
+    array->random_count = 0;
+    array->total_ios = 0;
+    array->size_changes = 0;
+}
+
+void adaptive_record_io(AdaptiveRAID *array, int block, int size) {
+    bool is_sequential = false;
+
+    if (array->history_count > 0) {
+        IORecord *last = &array->history[(array->history_count - 1) % HISTORY_SIZE];
+        /* Sequential if within expected range of last I/O */
+        if (block >= last->last_block &&
+            block <= last->last_block + last->size + 4) {
+            is_sequential = true;
+        }
+    }
+
+    /* Add to history */
+    int idx = array->history_count % HISTORY_SIZE;
+    array->history[idx].size = size;
+    array->history[idx].sequential = is_sequential;
+    array->history[idx].last_block = block;
+    array->history_count++;
+
+    if (is_sequential) {
+        array->sequential_count++;
+    } else {
+        array->random_count++;
+    }
+    array->total_ios++;
+}
+
+int adaptive_recommend_size(AdaptiveRAID *array) {
+    if (array->total_ios == 0) {
+        return DEFAULT_STRIPE_SIZE;
+    }
+
+    int seq_ratio = adaptive_seq_ratio(array);
+
+    /* Calculate average I/O size from history */
+    int total_size = 0;
+    int count = array->history_count < HISTORY_SIZE ?
+                array->history_count : HISTORY_SIZE;
+
+    for (int i = 0; i < count; i++) {
+        total_size += array->history[i].size;
+    }
+    int avg_size = count > 0 ? total_size / count : DEFAULT_STRIPE_SIZE;
+
+    int recommended;
+
+    if (seq_ratio > 70) {
+        /* Mostly sequential: use larger stripes */
+        recommended = avg_size * 4;
+        if (recommended < DEFAULT_STRIPE_SIZE * 2) {
+            recommended = DEFAULT_STRIPE_SIZE * 2;
+        }
+    } else if (seq_ratio < 30) {
+        /* Mostly random: use smaller stripes */
+        recommended = avg_size;
+        if (recommended > DEFAULT_STRIPE_SIZE / 2) {
+            recommended = DEFAULT_STRIPE_SIZE / 2;
+        }
+    } else {
+        /* Mixed: use default */
+        recommended = DEFAULT_STRIPE_SIZE;
+    }
+
+    /* Clamp to valid range */
+    if (recommended < MIN_STRIPE_SIZE) recommended = MIN_STRIPE_SIZE;
+    if (recommended > MAX_STRIPE_SIZE) recommended = MAX_STRIPE_SIZE;
+
+    return recommended;
+}
+
+int adaptive_apply_size(AdaptiveRAID *array) {
+    int new_size = adaptive_recommend_size(array);
+    if (new_size != array->current_stripe_size) {
+        array->current_stripe_size = new_size;
+        array->size_changes++;
+        return 1;
+    }
+    return 0;
+}
+
+int adaptive_current_size(AdaptiveRAID *array) {
+    return array->current_stripe_size;
+}
+
+int adaptive_seq_ratio(AdaptiveRAID *array) {
+    if (array->total_ios == 0) {
+        return 50;  /* Unknown, assume mixed */
+    }
+    return (array->sequential_count * 100) / array->total_ios;
+}
+
+void adaptive_reset_stats(AdaptiveRAID *array) {
+    array->history_count = 0;
+    array->sequential_count = 0;
+    array->random_count = 0;
+    array->total_ios = 0;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 4 points
+- Pass threshold: 4/4 (100%)

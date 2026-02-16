@@ -1,0 +1,108 @@
+# Debugging Question 5: XOR Checksum Collision
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** XOR Checksum, Collision
+**Language:** C
+
+**Context:**
+A system using XOR checksum reports data as valid, but the file content is obviously corrupted.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stddef.h>
+  3  #include <stdbool.h>
+  4
+  5  uint32_t xor_checksum(const uint8_t *data, size_t len) {
+  6      uint32_t cs = 0;
+  7      for (size_t i = 0; i < len; i += 4) {
+  8          uint32_t word = *(uint32_t*)(data + i);
+  9          cs ^= word;
+ 10      }
+ 11      return cs;  /* BUG: XOR cannot detect swapped bits in same positions */
+ 12  }
+ 13
+ 14  bool verify_data(const uint8_t *data, size_t len, uint32_t expected) {
+ 15      return xor_checksum(data, len) == expected;
+ 16  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 9-11 (XOR checksum weakness - symmetric bit flips cancel out)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+/* Use CRC32 instead of XOR for better collision resistance */
+uint32_t better_checksum(const uint8_t *data, size_t len) {
+    uint32_t crc = 0xFFFFFFFF;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= data[i];
+        for (int j = 0; j < 8; j++) {
+            crc = (crc >> 1) ^ (0xEDB88320 & -(crc & 1));
+        }
+    }
+    return ~crc;
+}
+
+bool verify_data(const uint8_t *data, size_t len, uint32_t expected) {
+    return better_checksum(data, len) == expected;
+}
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include <string.h>
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+
+    /* Test 1: Normal verification */
+    uint8_t data1[] = "Hello World!";
+    uint32_t cs1 = better_checksum(data1, 12);
+    if (verify_data(data1, 12, cs1)) {
+        printf("Test 1 (normal verify): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (normal verify): FAIL\n");
+    }
+
+    /* Test 2: Detect single bit flip */
+    uint8_t data2[] = "Hello World!";
+    data2[0] ^= 1;  /* Flip one bit */
+    if (!verify_data(data2, 12, cs1)) {
+        printf("Test 2 (bit flip detected): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (bit flip detected): FAIL\n");
+    }
+
+    /* Test 3: Detect swapped bytes */
+    uint8_t data3[] = "Hello World!";
+    uint8_t tmp = data3[0];
+    data3[0] = data3[4];
+    data3[4] = tmp;
+    if (!verify_data(data3, 12, cs1)) {
+        printf("Test 3 (swap detected): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (swap detected): FAIL\n");
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed == 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

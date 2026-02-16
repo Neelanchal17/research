@@ -1,0 +1,88 @@
+## Interrupt Coalescing
+
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** File System, Security, Linux VFS
+**Language:** C (Linux kernel)
+
+**Context:**
+Interrupt coalescing batches multiple completions into single interrupt to
+reduce CPU overhead. Too aggressive coalescing increases latency; too little
+causes interrupt storms. Modern NICs/NVMe support adaptive coalescing.
+
+**Buggy Code:**
+```c
+ 1: #define COALESCE_TIMEOUT_US  1000000
+ 2: #define COALESCE_MAX_FRAMES  1000
+ 3:
+ 4: struct nvme_queue {
+ 5:     volatile uint32_t *doorbell;
+ 6:     uint16_t head;
+ 7:     uint16_t tail;
+ 8:     uint32_t irq_count;
+ 9:     uint32_t poll_count;
+10: };
+11:
+12: int configure_interrupt_coalescing(struct nvme_ctrl *ctrl) {
+13:     uint32_t config = 0;
+14:     config |= (COALESCE_TIMEOUT_US / 100) << 8;
+15:     config |= COALESCE_MAX_FRAMES;
+16:
+17:     writel(config, ctrl->reg + NVME_REG_INTMC);
+18:     return 0;
+19: }
+20:
+21: irqreturn_t nvme_irq_handler(int irq, void *data) {
+22:     struct nvme_queue *q = data;
+23:     int processed = 0;
+24:
+25:     while (has_completion(q)) {
+26:         process_completion(q);
+27:         processed++;
+28:     }
+29:
+30:     return IRQ_HANDLED;
+31: }
+```
+
+## Part 1 - LINE_IDENTIFICATION
+
+Which of the following bugs is MOST CRITICAL for preventing interrupt livelock?
+
+A) Line 1 - Coalescing timeout of 1 second is too long
+B) Line 2 - Max frames of 1000 is too high
+C) Line 12 - Not checking device capability before configuration
+D) Lines 25-28 - Unbounded interrupt processing loop without budget limit
+
+## Part 2 - FIX_IMPLEMENTATION
+
+Provide a corrected implementation of the `nvme_irq_handler` function that:
+1. Uses reasonable coalescing parameters (timeout ~100us, max frames ~64)
+2. Implements bounded interrupt processing with NAPI-like budget
+3. Returns appropriate IRQ status (IRQ_NONE if no completions processed)
+
+## Important Implementation Guidelines
+
+1. **DO NOT REDEFINE** the structs `nvme_queue` or `nvme_ctrl` - they are pre-defined
+2. Provide a COMPLETE implementation of the corrected handler
+3. Use `has_completion()`, `process_completion()` as provided mock functions
+4. Use `IRQ_BUDGET` constant (pre-defined as 64) for processing limit
+
+## Required API
+
+**Pre-defined (DO NOT REDEFINE):**
+```c
+typedef enum { IRQ_NONE, IRQ_HANDLED } irqreturn_t;
+struct nvme_queue {
+    volatile uint32_t *doorbell;
+    uint16_t head;
+    uint16_t tail;
+    uint32_t irq_count;
+    uint32_t poll_count;
+};
+#define IRQ_BUDGET 64
+```
+
+**Mock functions available:**
+- `int has_completion(struct nvme_queue *q)` - returns 1 if completion pending
+- `void process_completion(struct nvme_queue *q)` - processes one completion

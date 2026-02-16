@@ -1,0 +1,25 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T22:44:22.593184",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "crash_consistency/basic_implementation/question_03",
+  "input_tokens": 860,
+  "output_tokens": 2093,
+  "total_tokens": 2953,
+  "prompt_length": 3437,
+  "llm_response": {
+    "code": "/*\n * Circular journal buffer implementation.\n * Functions operate on the pre\u2011declared CircularLog and LogEntry structs.\n */\n\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Initialise a circular log with the given capacity. */\nvoid circular_log_init(CircularLog *log, int capacity)\n{\n    if (!log || capacity <= 0) {\n        if (log) {\n            log->entries = NULL;\n            log->capacity = 0;\n            log->head = log->tail = log->count = 0;\n        }\n        return;\n    }\n    log->entries = (LogEntry *)malloc(sizeof(LogEntry) * capacity);\n    if (!log->entries) {\n        log->capacity = 0;\n        log->head = log->tail = log->count = 0;\n        return; /* allocation failure \u2013 caller must handle */\n    }\n    for (int i = 0; i < capacity; ++i) {\n        log->entries[i].data_len = 0;\n        log->entries[i].checkpointed = false;\n    }\n    log->capacity = capacity;\n    log->head = 0;\n    log->tail = 0;\n    log->count = 0;\n}\n\n/* Destroy a circular log, freeing allocated memory. */\nvoid circular_log_destroy(CircularLog *log)\n{\n    if (!log)\n        return;\n    if (log->entries) {\n        free(log->entries);\n        log->entries = NULL;\n    }\n    log->capacity = 0;\n    log->head = log->tail = log->count = 0;\n}\n\n/* Return true if the log is full. */\nbool circular_log_is_full(CircularLog *log)\n{\n    if (!log)\n        return false;\n    return log->count == log->capacity;\n}\n\n/* Return the amount of free slots available. */\nint circular_log_space_available(CircularLog *log)\n{\n    if (!log)\n        return 0;\n    return log->capacity - log->count;\n}\n\n/* Append a new entry to the log. */\nint circular_log_append(CircularLog *log, const uint8_t *entry, size_t len)\n{\n    if (!log || !log->entries)\n        return -EINVAL;\n    if (len == 0 || len > MAX_ENTRY_SIZE)\n        return -EINVAL;\n    if (circular_log_is_full(log))\n        return -ENOSPC;\n\n    LogEntry *slot = &log->entries[log->head];\n    memcpy(slot->data, entry, len);\n    slot->data_len = len;\n    slot->checkpointed = false;\n\n    log->head = (log->head + 1) % log->capacity;\n    log->count++;\n    return 0;\n}\n\n/* Helper: check whether a logical position lies inside the current window. */\nstatic bool position_in_window(const CircularLog *log, int pos)\n{\n    if (!log || log->count == 0)\n        return false;\n    /* distance from tail to pos (mod capacity) */\n    int dist = (pos - log->tail + log->capacity) % log->capacity;\n    return dist < log->count;\n}\n\n/* Mark a specific entry as checkpointed and reclaim space if possible. */\nbool circular_log_checkpoint(CircularLog *log, int position)\n{\n    if (!log || !log->entries)\n        return false;\n    if (position < 0 || position >= log->capacity)\n        return false;\n    if (!position_in_window(log, position))\n        return false;\n\n    LogEntry *entry = &log->entries[position];\n    entry->checkpointed = true;\n\n    /* Reclaim any leading checkpointed entries starting from tail. */\n    while (log->count > 0) {\n        LogEntry *tail_entry = &log->entries[log->tail];\n        if (!tail_entry->checkpointed)\n            break;\n        /* Reset tail slot for cleanliness. */\n        tail_entry->data_len = 0;\n        tail_entry->checkpointed = false;\n        log->tail = (log->tail + 1) % log->capacity;\n        log->count--;\n    }\n    return true;\n}\n\n/* Read an entry from the log. Returns true on success. */\nbool circular_log_read(CircularLog *log, int position, uint8_t *out_data, size_t *out_len)\n{\n    if (!log || !log->entries || !out_data || !out_len)\n        return false;\n    if (position < 0 || position >= log->capacity)\n        return false;\n    if (!position_in_window(log, position))\n        return false;\n\n    LogEntry *entry = &log->entries[position];\n    if (entry->data_len == 0)\n        return false;\n    memcpy(out_data, entry->data, entry->data_len);\n    *out_len = entry->data_len;\n    return true;\n}\n\n/* Return the number of active (unreclaimed) entries currently stored. */\nint circular_log_get_active_count(CircularLog *log)\n{\n    if (!log)\n        return 0;\n    return log->count;\n}\n"
+  },
+  "score": 0.8333333333333334,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8333333333333334,
+    "passed": 5,
+    "total": 6,
+    "compiled": true,
+    "output": "Test 1: Basic append and read... PASS\nTest 2: Second entry... PASS\nTest 3: Space tracking... PASS\nTest 4: Checkpoint frees space... PASS\nTest 5: Full detection... PASS\nTest 6: Wrap around... FAIL\n\nScore: 5/6\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

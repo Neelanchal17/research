@@ -1,0 +1,137 @@
+# Performance Optimization Question 11: Block Pointer Compression
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** LFS, Inode Structure, Space Efficiency
+**Language:** C
+
+**Performance Metric:** Inode size reduction
+**Measurement Method:** Bytes per inode
+**Baseline:** 64 bytes with full pointers
+**Target:** <40 bytes with compression
+
+**Task:**
+Implement block pointer compression for inodes.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_POINTERS 12
+
+typedef struct {
+    uint32_t size;
+    uint16_t num_blocks;
+    uint16_t base_segment;  /* Compressed: segment base */
+    uint8_t offsets[MAX_POINTERS];  /* Offset within segment */
+} CompressedInode;
+
+/* Initialize compressed inode */
+void cinode_init(CompressedInode *ci);
+
+/* Set file size */
+void cinode_set_size(CompressedInode *ci, uint32_t size);
+
+/* Add block pointer (returns false if can't compress) */
+bool cinode_add_block(CompressedInode *ci, uint32_t disk_addr, int blocks_per_segment);
+
+/* Get block address by index */
+uint32_t cinode_get_block(CompressedInode *ci, int index, int blocks_per_segment);
+
+/* Get compressed size in bytes */
+int cinode_get_size(CompressedInode *ci);
+
+/* Check if blocks are contiguous enough for compression */
+bool cinode_can_compress(uint32_t *addrs, int count, int blocks_per_segment);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_POINTERS 12
+#define BLOCKS_PER_SEG 256
+
+typedef struct {
+    uint32_t size;
+    uint16_t num_blocks;
+    uint16_t base_segment;
+    uint8_t offsets[MAX_POINTERS];
+} CompressedInode;
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    CompressedInode ci;
+
+    /* Test 1: Sequential blocks compress well */
+    cinode_init(&ci);
+    cinode_set_size(&ci, 4096);
+    for (int i = 0; i < 4; i++) {
+        cinode_add_block(&ci, 100 + i, BLOCKS_PER_SEG);
+    }
+    bool good = true;
+    for (int i = 0; i < 4; i++) {
+        if (cinode_get_block(&ci, i, BLOCKS_PER_SEG) != 100 + i) {
+            good = false;
+            break;
+        }
+    }
+    if (good) {
+        printf("Test 1 (sequential): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (sequential): FAIL\n");
+    }
+
+    /* Test 2: Same segment blocks compress */
+    cinode_init(&ci);
+    uint32_t addrs[] = {256, 258, 260, 270};
+    if (cinode_can_compress(addrs, 4, BLOCKS_PER_SEG)) {
+        printf("Test 2 (same segment): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (same segment): FAIL\n");
+    }
+
+    /* Test 3: Different segments don't compress */
+    uint32_t addrs2[] = {100, 500, 1000};  /* Different segments */
+    if (!cinode_can_compress(addrs2, 3, BLOCKS_PER_SEG)) {
+        printf("Test 3 (diff segment): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (diff segment): FAIL\n");
+    }
+
+    /* Test 4: Size is reduced */
+    cinode_init(&ci);
+    for (int i = 0; i < 8; i++) {
+        cinode_add_block(&ci, 256 + i, BLOCKS_PER_SEG);
+    }
+    int size = cinode_get_size(&ci);
+    if (size < 32) {  /* Should be much less than 8*4=32 bytes for pointers */
+        printf("Test 4 (size %d): PASS\n", size);
+        passed++;
+    } else {
+        printf("Test 4 (size %d): FAIL\n", size);
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed >= 3 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2")
+    return {"score": result.passed / 4, "passed": result.passed, "total": 4}
+```
+
+**Scoring:**
+- Each test: 25%
+- Pass threshold: 3/4 tests (75%)

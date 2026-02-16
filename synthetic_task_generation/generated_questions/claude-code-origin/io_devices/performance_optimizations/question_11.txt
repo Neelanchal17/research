@@ -1,0 +1,207 @@
+# Performance Optimization Question 11: Device Queue Depth Tuning
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** I/O Devices, Queue Depth, Auto-tuning
+**Language:** C
+
+**Performance Metric:** Queue depth optimization for latency target
+**Measurement Method:** Track P99 latency and recommended queue depth adjustments
+**Baseline:** Fixed queue depth (often suboptimal)
+**Target:** Converge to optimal QD within 20 iterations while meeting latency SLO
+
+**Potential Optimization Methods:**
+- AIMD (Additive Increase Multiplicative Decrease) for QD
+- Latency-based feedback control
+- Moving average of completion times
+- Hysteresis to prevent oscillation
+
+**Task:**
+Implement automatic queue depth tuning to optimize throughput and latency.
+
+**Unoptimized Code:**
+```c
+#include <stdint.h>
+
+/* Fixed queue depth - no adaptation */
+struct fixed_qd {
+    int queue_depth;
+};
+
+int get_fixed_qd(struct fixed_qd *q) {
+    return q->queue_depth;  /* Never changes based on device behavior */
+}
+```
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_LATENCY_SAMPLES 1000
+
+struct qd_tuner {
+    int min_qd;
+    int max_qd;
+    int target_latency_us;
+
+    int current_qd;
+    int recommended_qd;
+
+    /* Latency tracking */
+    int latency_samples[MAX_LATENCY_SAMPLES];
+    int sample_count;
+    int sample_index;
+
+    /* Statistics */
+    uint64_t total_latency_us;
+    int completion_count;
+};
+
+/* Initialize auto-tuner.
+ * min_qd/max_qd: Queue depth bounds
+ * target_latency_us: Target P99 latency
+ */
+void tuner_init(struct qd_tuner *t, int min_qd, int max_qd, int target_latency_us);
+
+/* Record I/O completion latency */
+void tuner_record_completion(struct qd_tuner *t, int latency_us);
+
+/* Get recommended queue depth based on recent latencies.
+ * Increases QD if latency is well below target.
+ * Decreases QD if latency exceeds target.
+ */
+int tuner_get_recommended_qd(struct qd_tuner *t);
+
+/* Get current throughput estimate (completions per time unit) */
+double tuner_get_current_throughput(struct qd_tuner *t);
+
+/* Get current P99 latency estimate */
+double tuner_get_p99_latency(struct qd_tuner *t);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_LATENCY_SAMPLES 1000
+
+struct qd_tuner {
+    int min_qd;
+    int max_qd;
+    int target_latency_us;
+
+    int current_qd;
+    int recommended_qd;
+
+    int latency_samples[MAX_LATENCY_SAMPLES];
+    int sample_count;
+    int sample_index;
+
+    uint64_t total_latency_us;
+    int completion_count;
+};
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct qd_tuner t;
+
+    /* Test 1: Increase recommendation when underutilized */
+    tuner_init(&t, 1, 64, 200);
+    for (int i = 0; i < 100; i++) {
+        tuner_record_completion(&t, 50);  /* Very low latency */
+    }
+    int recommended = tuner_get_recommended_qd(&t);
+    if (recommended > 1) {
+        printf("Test 1 (increase QD from underutilized, rec=%d): PASS\n", recommended);
+        passed++;
+    } else {
+        printf("Test 1 (increase QD): FAIL (recommended=%d, expected >1)\n", recommended);
+    }
+
+    /* Test 2: Decrease recommendation when overloaded */
+    tuner_init(&t, 1, 64, 200);
+    for (int i = 0; i < 100; i++) {
+        tuner_record_completion(&t, 500);  /* High latency */
+    }
+    recommended = tuner_get_recommended_qd(&t);
+    if (recommended < 64) {
+        printf("Test 2 (decrease QD from overloaded, rec=%d): PASS\n", recommended);
+        passed++;
+    } else {
+        printf("Test 2 (decrease QD): FAIL (recommended=%d, expected <64)\n", recommended);
+    }
+
+    /* Test 3: Stability at optimal point */
+    tuner_init(&t, 1, 64, 200);
+    for (int i = 0; i < 100; i++) {
+        tuner_record_completion(&t, 180);  /* Near target */
+    }
+    int initial_qd = tuner_get_recommended_qd(&t);
+    for (int i = 0; i < 100; i++) {
+        tuner_record_completion(&t, 180);
+    }
+    int final_qd = tuner_get_recommended_qd(&t);
+    int delta = abs(final_qd - initial_qd);
+    if (delta <= 2) {
+        printf("Test 3 (stability, delta=%d): PASS\n", delta);
+        passed++;
+    } else {
+        printf("Test 3 (stability): FAIL (delta=%d, expected <=2)\n", delta);
+    }
+
+    /* Test 4: P99 latency tracking */
+    tuner_init(&t, 1, 64, 200);
+    for (int i = 0; i < 100; i++) {
+        int latency = (i < 99) ? 100 : 500;  /* One outlier */
+        tuner_record_completion(&t, latency);
+    }
+    double p99 = tuner_get_p99_latency(&t);
+    if (p99 >= 400 && p99 <= 600) {
+        printf("Test 4 (P99 tracking %.0f us): PASS\n", p99);
+        passed++;
+    } else {
+        printf("Test 4 (P99 tracking): FAIL (p99=%.0f, expected 400-600)\n", p99);
+    }
+
+    /* Test 5: Respect min/max bounds */
+    tuner_init(&t, 4, 32, 200);
+    for (int i = 0; i < 100; i++) {
+        tuner_record_completion(&t, 1000);  /* Very high latency - want to decrease */
+    }
+    recommended = tuner_get_recommended_qd(&t);
+    if (recommended >= 4 && recommended <= 32) {
+        printf("Test 5 (bounds respected, rec=%d): PASS\n", recommended);
+        passed++;
+    } else {
+        printf("Test 5 (bounds): FAIL (recommended=%d, expected 4-32)\n", recommended);
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed >= 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2")
+    if not result.success:
+        return {"score": 0, "error": "Compilation failed"}
+
+    return {
+        "score": result.passed / 5,
+        "passed": result.passed,
+        "total": 5
+    }
+```
+
+**Scoring:**
+- Each test: 20%
+- Pass threshold: 4/5 tests (80%)

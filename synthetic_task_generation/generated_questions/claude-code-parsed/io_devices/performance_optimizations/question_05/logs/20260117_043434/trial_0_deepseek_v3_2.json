@@ -1,0 +1,23 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-17T08:10:32.404449",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "io_devices/performance_optimizations/question_05",
+  "input_tokens": 1201,
+  "output_tokens": 6128,
+  "total_tokens": 7329,
+  "prompt_length": 5090,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <time.h>\n\nstatic uint64_t get_current_time_us(void) {\n    struct timespec ts;\n    clock_gettime(CLOCK_MONOTONIC, &ts);\n    return (uint64_t)ts.tv_sec * 1000000 + (uint64_t)ts.tv_nsec / 1000;\n}\n\nvoid hybrid_init(struct hybrid_strategy *s, int poll_threshold_us, int switch_threshold) {\n    if (!s) return;\n    \n    s->poll_threshold_us = poll_threshold_us;\n    s->switch_threshold = switch_threshold;\n    s->total_completions = 0;\n    s->poll_completions = 0;\n    s->fast_completions = 0;\n    s->total_latency_us = 0;\n    s->total_poll_time_us = 0;\n    s->total_wait_time_us = 0;\n    s->prefer_polling = true;\n}\n\nstatic uint64_t io_start_time = 0;\n\nvoid hybrid_start_io(struct hybrid_strategy *s) {\n    if (!s) return;\n    io_start_time = get_current_time_us();\n}\n\nvoid hybrid_wait_completion(struct hybrid_strategy *s, void *fast_dev) {\n    if (!s || !fast_dev) return;\n    \n    struct device *dev = (struct device *)fast_dev;\n    uint64_t start_time = io_start_time;\n    uint64_t poll_start = start_time;\n    uint64_t poll_time = 0;\n    uint64_t wait_time = 0;\n    bool completed_in_poll = false;\n    \n    if (s->prefer_polling) {\n        while (1) {\n            if (*dev->status_reg != 0) {\n                completed_in_poll = true;\n                poll_time = get_current_time_us() - poll_start;\n                break;\n            }\n            \n            uint64_t current_time = get_current_time_us();\n            if (current_time - start_time > (uint64_t)s->poll_threshold_us) {\n                poll_time = s->poll_threshold_us;\n                break;\n            }\n        }\n    }\n    \n    if (!completed_in_poll) {\n        uint64_t elapsed = get_current_time_us() - start_time;\n        if (elapsed < (uint64_t)dev->completion_time_us) {\n            uint64_t remaining = dev->completion_time_us - elapsed;\n            struct timespec sleep_time = {\n                .tv_sec = remaining / 1000000,\n                .tv_nsec = (remaining % 1000000) * 1000\n            };\n            nanosleep(&sleep_time, NULL);\n        }\n        \n        while (*dev->status_reg == 0) {\n            struct timespec short_sleep = {.tv_sec = 0, .tv_nsec = 1000};\n            nanosleep(&short_sleep, NULL);\n        }\n    }\n    \n    uint64_t completion_time = get_current_time_us();\n    uint64_t latency = completion_time - start_time;\n    wait_time = latency;\n    \n    s->total_completions++;\n    s->total_latency_us += latency;\n    s->total_wait_time_us += wait_time;\n    \n    if (completed_in_poll) {\n        s->poll_completions++;\n        s->total_poll_time_us += poll_time;\n        \n        if (latency <= (uint64_t)s->poll_threshold_us) {\n            s->fast_completions++;\n            if (s->fast_completions >= s->switch_threshold) {\n                s->prefer_polling = true;\n                s->fast_completions = 0;\n            }\n        } else {\n            s->fast_completions = 0;\n            if (s->prefer_polling) {\n                s->prefer_polling = false;\n            }\n        }\n    } else {\n        s->fast_completions = 0;\n        if (latency > (uint64_t)s->poll_threshold_us * 2) {\n            if (s->prefer_polling) {\n                s->prefer_polling = false;\n            }\n        }\n    }\n}\n\nint hybrid_get_poll_ratio(struct hybrid_strategy *s) {\n    if (!s || s->total_completions == 0) return 0;\n    return (s->poll_completions * 100) / s->total_completions;\n}\n\nint hybrid_get_avg_latency(struct hybrid_strategy *s) {\n    if (!s || s->total_completions == 0) return 0;\n    return (int)(s->total_latency_us / s->total_completions);\n}\n\nint hybrid_get_cpu_efficiency(struct hybrid_strategy *s) {\n    if (!s || s->total_wait_time_us == 0) return 100;\n    \n    uint64_t non_poll_time = s->total_wait_time_us - s->total_poll_time_us;\n    int efficiency = (int)((non_poll_time * 100) / s->total_wait_time_us);\n    return (efficiency < 0) ? 0 : (efficiency > 100) ? 100 : efficiency;\n}"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0,
+    "compiled": false,
+    "error": "Execution timed out"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,37 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-17T15:27:24.167751",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "file_system_api/performance_optimizations/question_06",
+  "input_tokens": 1359,
+  "output_tokens": 2630,
+  "total_tokens": 3989,
+  "prompt_length": 5220,
+  "llm_response": {
+    "code": "/*\n * Path Component Cache implementation (Linux VFS compatible style)\n *\n * The cache stores up to MAX_CACHE_ENTRIES entries mapping a full path\n * string to an inode number.  Positive entries have inode >= 0 and\n * negative entries represent a known non\u2011existent path (inode = -1).\n *\n * The implementation follows the specification:\n *   - Linear scan for lookups (strcmp/strncmp)\n *   - Simple replacement policy when cache is full (replace first entry)\n *   - Prefix invalidation removes any entry whose path begins with the\n *     supplied prefix (and the next character is '/' or NUL).\n */\n\n#include <stdbool.h>\n#include <string.h>\n#include <stddef.h>\n\n/* Types and structures are provided by the test harness; do not redefine them. */\n/*\ntypedef uint8_t u8;\ntypedef uint16_t u16;\ntypedef uint32_t u32;\ntypedef uint64_t u64;\ntypedef int8_t s8;\ntypedef int16_t s16;\ntypedef int32_t s32;\ntypedef int64_t s64;\n*/\n\n/* Forward declarations (provided by harness) */\nstruct path_entry;\nstruct path_cache;\n\n/* --------------------------------------------------------------------- */\n/* Initialise an empty cache.                                            */\nvoid pc_init(struct path_cache *pc)\n{\n    size_t i;\n\n    if (!pc)\n        return; /* Defensive \u2013 caller guarantees non\u2011NULL */\n\n    pc->count = 0;\n    pc->hits = 0;\n    pc->misses = 0;\n\n    for (i = 0; i < MAX_CACHE_ENTRIES; ++i) {\n        pc->entries[i].valid = 0;\n        pc->entries[i].negative = 0;\n        pc->entries[i].inode = 0;\n        pc->entries[i].path[0] = '\\0';\n    }\n}\n\n/* --------------------------------------------------------------------- */\n/* Resolve a path using the cache. Returns:\n *   > 0  \u2013 inode number (positive entry)\n *   -1   \u2013 negative cached entry (path known not to exist)\n *    0   \u2013 not present in cache (miss)\n */\ns32 pc_resolve(struct path_cache *pc, const char *path)\n{\n    size_t i;\n\n    if (!pc || !path)\n        return 0; /* Defensive \u2013 caller guarantees non\u2011NULL */\n\n    for (i = 0; i < MAX_CACHE_ENTRIES; ++i) {\n        struct path_entry *e = &pc->entries[i];\n        if (!e->valid)\n            continue;\n        if (strcmp(e->path, path) == 0) {\n            pc->hits++;\n            if (e->negative)\n                return -1;\n            else\n                return e->inode;\n        }\n    }\n    pc->misses++;\n    return 0;\n}\n\n/* --------------------------------------------------------------------- */\n/* Helper: find an existing entry for a path. Returns pointer or NULL. */\nstatic struct path_entry *pc_find_entry(struct path_cache *pc, const char *path)\n{\n    size_t i;\n    for (i = 0; i < MAX_CACHE_ENTRIES; ++i) {\n        struct path_entry *e = &pc->entries[i];\n        if (e->valid && strcmp(e->path, path) == 0)\n            return e;\n    }\n    return NULL;\n}\n\n/* --------------------------------------------------------------------- */\n/* Insert or update a positive entry (path exists). */\nvoid pc_insert(struct path_cache *pc, const char *path, s32 inode)\n{\n    struct path_entry *e;\n    size_t i;\n\n    if (!pc || !path)\n        return;\n\n    /* Update if already present */\n    e = pc_find_entry(pc, path);\n    if (e) {\n        e->inode = inode;\n        e->negative = 0;\n        /* valid already true */\n        return;\n    }\n\n    /* Find a free slot */\n    for (i = 0; i < MAX_CACHE_ENTRIES; ++i) {\n        e = &pc->entries[i];\n        if (!e->valid)\n            break;\n    }\n    if (i == MAX_CACHE_ENTRIES) {\n        /* Cache full \u2013 simple replacement of the first entry */\n        i = 0;\n        e = &pc->entries[0];\n    }\n\n    /* Fill the entry */\n    strncpy(e->path, path, MAX_PATH_LEN - 1);\n    e->path[MAX_PATH_LEN - 1] = '\\0';\n    e->inode = inode;\n    e->negative = 0;\n    e->valid = 1;\n\n    /* Update count of valid entries (cap at MAX_CACHE_ENTRIES) */\n    if (pc->count < (int)MAX_CACHE_ENTRIES)\n        pc->count++;\n}\n\n/* --------------------------------------------------------------------- */\n/* Insert a negative cache entry (path does NOT exist). */\nvoid pc_insert_negative(struct path_cache *pc, const char *path)\n{\n    struct path_entry *e;\n    size_t i;\n\n    if (!pc || !path)\n        return;\n\n    e = pc_find_entry(pc, path);\n    if (e) {\n        e->inode = -1;\n        e->negative = 1;\n        /* valid already true */\n        return;\n    }\n\n    for (i = 0; i < MAX_CACHE_ENTRIES; ++i) {\n        e = &pc->entries[i];\n        if (!e->valid)\n            break;\n    }\n    if (i == MAX_CACHE_ENTRIES) {\n        i = 0;           /* replace first entry if full */\n        e = &pc->entries[0];\n    }\n\n    strncpy(e->path, path, MAX_PATH_LEN - 1);\n    e->path[MAX_PATH_LEN - 1] = '\\0';\n    e->inode = -1;\n    e->negative = 1;\n    e->valid = 1;\n\n    if (pc->count < (int)MAX_CACHE_ENTRIES)\n        pc->count++;\n}\n\n/* --------------------------------------------------------------------- */\n/* Invalidate all entries whose path begins with the given prefix. */\nvoid pc_invalidate_prefix(struct path_cache *pc, const char *prefix)\n{\n    size_t i, plen;\n    bool any_invalidated = false;\n\n    if (!pc || !prefix)\n        return;\n\n    plen = strlen(prefix);\n\n    for (i = 0; i < MAX_CACHE_ENTRIES; ++i) {\n        struct path_entry *e = &pc->entries[i];\n        if (!e->valid)\n            continue;\n        if (strncmp(e->path, prefix, plen) == 0) {\n            /* Ensure match is on a component boundary: either exact\n             * match or the next character is '/' . */\n            if (e->path[plen] == '\\0' || e->path[plen] == '/') {\n                e->valid = 0;\n                any_invalidated = true;\n            }\n        }\n    }\n\n    if (any_invalidated) {\n        /* Re\u2011compute the count of valid entries */\n        int newcnt = 0;\n        for (i = 0; i < MAX_CACHE_ENTRIES; ++i) {\n            if (pc->entries[i].valid)\n                newcnt++;\n        }\n        pc->count = newcnt;\n    }\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "tests_passed": 4,
+    "tests_total": 4,
+    "passed_tests": [
+      "cached lookup",
+      "cache hits",
+      "negative cache",
+      "prefix invalidate"
+    ],
+    "failed_tests": [],
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "student_time": 0.003969,
+    "reference_time": 0.01004,
+    "performance_ratio": 0.3953187250996016,
+    "output": "Test 1 (cached lookup): PASS\nTest 2 (cache hits): PASS\nTest 3 (negative cache): PASS\nTest 4 (prefix invalidate): PASS\nScore: 4/4\nPERF_TIME: 0.003969\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,28 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-17T15:40:17.485821",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "io_devices/performance_optimizations/question_11",
+  "input_tokens": 886,
+  "output_tokens": 1691,
+  "total_tokens": 2577,
+  "prompt_length": 3453,
+  "llm_response": {
+    "code": "/*\n * Queue Depth Tuner implementation\n *\n * Implements initialization, latency recording, 99th percentile latency\n * calculation, and a simple recommendation algorithm to keep latency\n * around the target while maximizing throughput.\n */\n\n#include <stdlib.h>\n#include <string.h>\n#include <stdint.h>\n\n/* Forward declaration of comparison function for qsort */\nstatic int cmp_int(const void *a, const void *b);\n\nvoid tuner_init(struct qd_tuner *t, int min_qd, int max_qd, int target_latency_us)\n{\n    if (!t)\n        return;\n\n    /* Clamp min/max to sensible values */\n    if (min_qd < 1)\n        min_qd = 1;\n    if (max_qd < min_qd)\n        max_qd = min_qd;\n\n    t->min_qd = min_qd;\n    t->max_qd = max_qd;\n    t->target_latency_us = target_latency_us;\n    t->current_qd = min_qd;\n    t->recommended_qd = min_qd;\n    t->sample_count = 0;\n    t->sample_index = 0;\n    t->total_latency_us = 0ULL;\n    t->completion_count = 0;\n    memset(t->latency_samples, 0, sizeof(t->latency_samples));\n}\n\nvoid tuner_record_completion(struct qd_tuner *t, int latency_us)\n{\n    if (!t || latency_us < 0)\n        return;\n\n    /* Store the sample in a circular buffer */\n    t->latency_samples[t->sample_index] = latency_us;\n    t->sample_index = (t->sample_index + 1) % MAX_LATENCY_SAMPLES;\n    if (t->sample_count < MAX_LATENCY_SAMPLES)\n        t->sample_count++;\n\n    t->total_latency_us += (uint64_t)latency_us;\n    t->completion_count++;\n}\n\nint tuner_get_p99_latency(struct qd_tuner *t)\n{\n    if (!t || t->sample_count == 0)\n        return 0;\n\n    /* Copy samples to a temporary array for sorting */\n    int *tmp = malloc(t->sample_count * sizeof(int));\n    if (!tmp)\n        return 0; /* allocation failure \u2013 fail safe */\n\n    memcpy(tmp, t->latency_samples, t->sample_count * sizeof(int));\n    qsort(tmp, t->sample_count, sizeof(int), cmp_int);\n\n    /* 99th percentile index: ceil(0.99 * N) - 1 */\n    size_t idx = (size_t)((0.99 * t->sample_count));\n    if (idx == 0)\n        idx = 0;\n    else if (idx > t->sample_count - 1)\n        idx = t->sample_count - 1;\n    else\n        idx = idx - 1; /* convert to zero\u2011based */\n\n    int p99 = tmp[idx];\n    free(tmp);\n    return p99;\n}\n\nint tuner_get_recommended_qd(struct qd_tuner *t)\n{\n    if (!t)\n        return 0;\n\n    /* If we have no latency information, stay at the minimum */\n    if (t->completion_count == 0) {\n        t->recommended_qd = t->min_qd;\n        t->current_qd = t->recommended_qd;\n        return t->recommended_qd;\n    }\n\n    /* Compute average latency */\n    double avg_latency = (double)t->total_latency_us / (double)t->completion_count;\n    int p99_latency = tuner_get_p99_latency(t);\n\n    /* Simple heuristic:\n     *   - If 99th\u2011percentile latency exceeds the target, reduce depth.\n     *   - Else if average latency is comfortably below target, increase depth.\n     *   - Clamp between min_qd and max_qd.\n     */\n    if (p99_latency > t->target_latency_us) {\n        if (t->recommended_qd > t->min_qd)\n            t->recommended_qd--;\n    } else {\n        if (avg_latency < (t->target_latency_us * 0.5) &&\n            t->recommended_qd < t->max_qd)\n            t->recommended_qd++;\n        else if (t->recommended_qd < t->max_qd)\n            t->recommended_qd++; /* gentle increase when we are near target */\n    }\n\n    /* Ensure limits */\n    if (t->recommended_qd < t->min_qd)\n        t->recommended_qd = t->min_qd;\n    if (t->recommended_qd > t->max_qd)\n        t->recommended_qd = t->max_qd;\n\n    t->current_qd = t->recommended_qd;\n    return t->recommended_qd;\n}\n\nstatic int cmp_int(const void *a, const void *b)\n{\n    int A = *(const int *)a;\n    int B = *(const int *)b;\n    return (A > B) - (A < B);\n}\n"
+  },
+  "score": 0.8599999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8599999999999999,
+    "correctness_score": 0.8,
+    "performance_score": 1.0,
+    "student_time": 0.060782,
+    "reference_time": 0.277334,
+    "time_ratio": 0.21916533854485926,
+    "compiled": true,
+    "output": "Test 1 (increase QD from underutilized, rec=2): PASS\nTest 2 (decrease QD from overloaded, rec=1): PASS\nTest 3 (stability, delta=1): PASS\nTest 4 (P99 tracking): FAIL (p99=100, expected 400-600)\nTest 5 (bounds respected, rec=4): PASS\nScore: 4/5\nPERF_TIME: 0.060782\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

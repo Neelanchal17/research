@@ -1,0 +1,46 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T15:26:34.781968",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "file_system_api/new_feature_development/question_11",
+  "input_tokens": 1541,
+  "output_tokens": 2636,
+  "total_tokens": 4177,
+  "prompt_length": 5825,
+  "llm_response": {
+    "code": "/*\n * Asynchronous I/O queue implementation compatible with the provided test harness.\n * The implementation maintains a fixed\u2011size array of request descriptors, assigns\n * sequential request IDs, supports priority ordering, and simulates I/O completion\n * synchronously when aio_process_one() is called.\n *\n * All functions operate on the pre\u2011declared structures and types. No kernel\n * headers are used; only standard C library headers are included for definitions\n * of error codes and memory operations.\n */\n\n#include <stddef.h>   // for size_t\n#include <stdbool.h>  // for bool\n#include <string.h>   // for memcpy\n#include <errno.h>    // for ENOSPC, EINVAL, ECANCELED\n\n/* Forward declaration of internal helper used by several APIs */\nstatic aio_request_t *find_request_by_id(aio_queue_t *q, int req_id)\n{\n    if (!q)\n        return NULL;\n    for (int i = 0; i < MAX_REQUESTS; ++i) {\n        if (q->requests[i].in_use && q->requests[i].id == req_id)\n            return &q->requests[i];\n    }\n    return NULL;\n}\n\n/**\n * Initializes the asynchronous I/O queue to an empty state.\n */\nvoid aio_init(aio_queue_t *q)\n{\n    if (!q)\n        return;\n    for (int i = 0; i < MAX_REQUESTS; ++i) {\n        q->requests[i].in_use = false;\n        q->requests[i].status = AIO_PENDING; // default, not really used until in_use\n    }\n    q->next_id = 0;\n    q->pending_count = 0;\n    q->completed_count = 0;\n}\n\n/**\n * Internal helper to allocate a free request slot.\n * Returns pointer to the slot or NULL if the queue is full.\n */\nstatic aio_request_t *allocate_slot(aio_queue_t *q)\n{\n    for (int i = 0; i < MAX_REQUESTS; ++i) {\n        if (!q->requests[i].in_use) {\n            q->requests[i].in_use = true;\n            return &q->requests[i];\n        }\n    }\n    return NULL; // queue full\n}\n\n/**\n * Submits an asynchronous read request.\n */\ns32 aio_submit_read(aio_queue_t *q, int fd, size_t offset,\n                    size_t length, int priority)\n{\n    if (!q)\n        return -EINVAL;\n    if (length > MAX_DATA)\n        length = MAX_DATA;\n\n    aio_request_t *req = allocate_slot(q);\n    if (!req)\n        return -ENOSPC;\n\n    req->id = q->next_id++;\n    req->fd = fd;\n    req->op = AIO_READ;\n    req->offset = offset;\n    req->length = length;\n    req->priority = priority;\n    req->status = AIO_PENDING;\n    req->result = 0;\n    /* data buffer left untouched for reads \u2013 will be filled on completion */\n\n    q->pending_count++;\n    return req->id;\n}\n\n/**\n * Submits an asynchronous write request.\n */\ns32 aio_submit_write(aio_queue_t *q, int fd, size_t offset,\n                     const char *data, size_t length, int priority)\n{\n    if (!q || !data)\n        return -EINVAL;\n    if (length > MAX_DATA)\n        length = MAX_DATA;\n\n    aio_request_t *req = allocate_slot(q);\n    if (!req)\n        return -ENOSPC;\n\n    req->id = q->next_id++;\n    req->fd = fd;\n    req->op = AIO_WRITE;\n    req->offset = offset;\n    req->length = length;\n    req->priority = priority;\n    req->status = AIO_PENDING;\n    req->result = 0;\n    memcpy(req->data, data, length);\n\n    q->pending_count++;\n    return req->id;\n}\n\n/**\n * Returns the status of a request.\n */\naio_status_t aio_get_status(aio_queue_t *q, s32 req_id)\n{\n    aio_request_t *req = find_request_by_id(q, req_id);\n    if (!req)\n        return AIO_ERROR;\n    return req->status;\n}\n\n/**\n * Waits for a request to complete and returns the result.\n * In this simulated environment we simply keep processing pending requests\n * until the target request reaches COMPLETED or ERROR.\n */\nssize_t aio_wait(aio_queue_t *q, s32 req_id)\n{\n    if (!q)\n        return -EINVAL;\n\n    while (1) {\n        aio_request_t *req = find_request_by_id(q, req_id);\n        if (!req)\n            return -EINVAL; // unknown request\n        if (req->status == AIO_COMPLETED || req->status == AIO_ERROR)\n            return req->result;\n        /* No progress yet \u2013 try to advance the queue */\n        if (aio_process_one(q) == -1) {\n            /* No pending work; break to avoid infinite loop */\n            return -EAGAIN;\n        }\n    }\n}\n\n/**\n * Processes one pending request, respecting priority order.\n * The chosen request is moved from PENDING -> IN_PROGRESS -> COMPLETED.\n */\ns32 aio_process_one(aio_queue_t *q)\n{\n    if (!q)\n        return -1;\n\n    aio_request_t *selected = NULL;\n    for (int i = 0; i < MAX_REQUESTS; ++i) {\n        aio_request_t *r = &q->requests[i];\n        if (r->in_use && r->status == AIO_PENDING) {\n            if (!selected || r->priority > selected->priority ||\n               (r->priority == selected->priority && r->id < selected->id)) {\n                selected = r;\n            }\n        }\n    }\n    if (!selected)\n        return -1; // nothing to process\n\n    /* Simulate the I/O operation */\n    selected->status = AIO_IN_PROGRESS;\n\n    /* In a real kernel you would invoke the block layer. Here we simply assume\n       success and report the requested byte count. For reads we also fill the\n       buffer with a deterministic pattern so that the content is defined. */\n    if (selected->op == AIO_READ) {\n        for (size_t i = 0; i < selected->length; ++i) {\n            selected->data[i] = (uint8_t)(i & 0xFF);\n        }\n        selected->result = (ssize_t)selected->length;\n    } else if (selected->op == AIO_WRITE) {\n        /* write is considered successful \u2013 result is byte count */\n        selected->result = (ssize_t)selected->length;\n    } else {\n        selected->result = -EINVAL;\n        selected->status = AIO_ERROR;\n        q->pending_count--;\n        return selected->id;\n    }\n\n    selected->status = AIO_COMPLETED;\n    q->pending_count--;\n    q->completed_count++;\n    return selected->id;\n}\n\n/**\n * Cancels a pending request.\n */\nint aio_cancel(aio_queue_t *q, s32 req_id)\n{\n    if (!q)\n        return -EINVAL;\n    aio_request_t *req = find_request_by_id(q, req_id);\n    if (!req)\n        return -EINVAL;\n    if (req->status != AIO_PENDING)\n        return -EINVAL;\n\n    req->status = AIO_ERROR;\n    req->result = -ECANCELED;\n    req->in_use = false; // free the slot\n    q->pending_count--;\n    return 0;\n}\n\n/**\n * Returns the count of pending (not yet completed) requests.\n */\nu32 aio_pending_count(aio_queue_t *q)\n{\n    if (!q)\n        return 0;\n    return (u32)q->pending_count;\n}\n"
+  },
+  "score": 0.9416666666666667,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.9416666666666667,
+    "compiled": true,
+    "tests_passed": 11,
+    "tests_total": 12,
+    "passed_tests": [
+      "submit read",
+      "submit write",
+      "pending status",
+      "process one",
+      "completed status",
+      "cancel",
+      "stress 500 ops",
+      "cancel+process",
+      "write request",
+      "unique IDs",
+      "cancel completed"
+    ],
+    "failed_tests": [
+      "priority"
+    ],
+    "correctness_score": 0.9166666666666666,
+    "performance_score": 1.0,
+    "student_time": 0.118839,
+    "reference_time": 0.387056,
+    "performance_ratio": 0.30703309081889957,
+    "output": "Test 1 (submit read): PASS\nTest 2 (submit write): PASS\nTest 3 (pending status): PASS\nTest 4 (process one): PASS\nTest 5 (completed status): PASS\nTest 6 (cancel): PASS\nTest 7 (priority): FAIL (processed=0, expected=1)\nTest 8 (stress 500 ops): PASS\nTest 9 (cancel+process): PASS\nTest 10 (write request): PASS\nTest 11 (unique IDs): PASS\nTest 12 (cancel completed): PASS\nScore: 11/12\nPERF_TIME: 0.118839\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

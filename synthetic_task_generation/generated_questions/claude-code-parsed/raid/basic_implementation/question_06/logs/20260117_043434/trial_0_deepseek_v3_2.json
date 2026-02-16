@@ -1,0 +1,25 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-17T05:39:45.505221",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "raid/basic_implementation/question_06",
+  "input_tokens": 1385,
+  "output_tokens": 4394,
+  "total_tokens": 5779,
+  "prompt_length": 5653,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\nvoid raid_fail_disk(RAIDArray *array, int disk_id) {\n    if (disk_id < 0 || disk_id >= NUM_DISKS) {\n        return;\n    }\n    array->disk_failed[disk_id] = true;\n    array->failed_disk = disk_id;\n}\n\nvoid raid_init_test_data(RAIDArray *array) {\n    memset(array->data, 0, sizeof(array->data));\n    memset(array->disk_failed, 0, sizeof(array->disk_failed));\n    array->failed_disk = -1;\n    \n    for (int stripe = 0; stripe < BLOCKS_PER_DISK; stripe++) {\n        for (int disk = 0; disk < NUM_DISKS - 1; disk++) {\n            for (int byte = 0; byte < BLOCK_SIZE; byte++) {\n                array->data[disk][stripe][byte] = (uint8_t)((stripe * 31 + disk * 17 + byte * 7) & 0xFF);\n            }\n        }\n        \n        uint8_t parity[BLOCK_SIZE];\n        memset(parity, 0, BLOCK_SIZE);\n        \n        for (int disk = 0; disk < NUM_DISKS - 1; disk++) {\n            for (int byte = 0; byte < BLOCK_SIZE; byte++) {\n                parity[byte] ^= array->data[disk][stripe][byte];\n            }\n        }\n        \n        memcpy(array->data[NUM_DISKS - 1][stripe], parity, BLOCK_SIZE);\n    }\n}\n\nint raid_rebuild_stripe(RAIDArray *array, int stripe, int target_disk) {\n    if (stripe < 0 || stripe >= BLOCKS_PER_DISK || target_disk < 0 || target_disk >= NUM_DISKS) {\n        return -EINVAL;\n    }\n    if (!array->disk_failed[target_disk]) {\n        return -EINVAL;\n    }\n    \n    uint8_t reconstructed[BLOCK_SIZE];\n    memset(reconstructed, 0, BLOCK_SIZE);\n    \n    for (int disk = 0; disk < NUM_DISKS; disk++) {\n        if (disk == target_disk) {\n            continue;\n        }\n        if (array->disk_failed[disk]) {\n            return -EIO;\n        }\n        for (int byte = 0; byte < BLOCK_SIZE; byte++) {\n            reconstructed[byte] ^= array->data[disk][stripe][byte];\n        }\n    }\n    \n    memcpy(array->data[target_disk][stripe], reconstructed, BLOCK_SIZE);\n    return 0;\n}\n\nint raid_start_rebuild(RAIDArray *array, int target_disk, RebuildStatus *status) {\n    if (target_disk < 0 || target_disk >= NUM_DISKS) {\n        return -EINVAL;\n    }\n    if (array->failed_disk == -1) {\n        return -ENODEV;\n    }\n    if (!array->disk_failed[target_disk]) {\n        return -EINVAL;\n    }\n    \n    status->stripes_total = BLOCKS_PER_DISK;\n    status->stripes_rebuilt = 0;\n    status->complete = false;\n    status->target_disk = target_disk;\n    \n    return 0;\n}\n\nint raid_rebuild_all(RAIDArray *array, int target_disk, RebuildStatus *status) {\n    int ret = raid_start_rebuild(array, target_disk, status);\n    if (ret != 0) {\n        return ret;\n    }\n    \n    for (int stripe = 0; stripe < BLOCKS_PER_DISK; stripe++) {\n        ret = raid_rebuild_stripe(array, stripe, target_disk);\n        if (ret != 0) {\n            return ret;\n        }\n        status->stripes_rebuilt++;\n    }\n    \n    array->disk_failed[target_disk] = false;\n    array->failed_disk = -1;\n    status->complete = true;\n    \n    return 0;\n}\n\nint raid_verify_integrity(RAIDArray *array) {\n    for (int stripe = 0; stripe < BLOCKS_PER_DISK; stripe++) {\n        uint8_t xor_result[BLOCK_SIZE];\n        memset(xor_result, 0, BLOCK_SIZE);\n        \n        int active_disks = 0;\n        for (int disk = 0; disk < NUM_DISKS; disk++) {\n            if (array->disk_failed[disk]) {\n                continue;\n            }\n            active_disks++;\n            for (int byte = 0; byte < BLOCK_SIZE; byte++) {\n                xor_result[byte] ^= array->data[disk][stripe][byte];\n            }\n        }\n        \n        if (active_disks < NUM_DISKS - 1) {\n            return 0;\n        }\n        \n        for (int byte = 0; byte < BLOCK_SIZE; byte++) {\n            if (xor_result[byte] != 0) {\n                return 0;\n            }\n        }\n    }\n    \n    return 1;\n}\n"
+  },
+  "score": 0.8333333333333334,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8333333333333334,
+    "passed": 5,
+    "total": 6,
+    "compiled": true,
+    "output": "Test 1 (initial integrity): PASS\nTest 2 (single stripe rebuild): PASS\nTest 3 (full rebuild): PASS\nTest 4 (integrity after rebuild): PASS\nTest 5 (rebuild status): PASS\nTest 6 (double failure detection): FAIL\nScore: 5/6\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,34 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T03:30:22.790956",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_003558",
+  "question_path": "fast_file_system/new_feature_development/question_03",
+  "input_tokens": 945,
+  "output_tokens": 6843,
+  "total_tokens": 7788,
+  "prompt_length": 3777,
+  "llm_response": {
+    "design": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\ntypedef unsigned char u8;\ntypedef unsigned int u32;\n\ntypedef struct ext4_locality_hint {\n    u8 hint_type;\n    u32 target_inode;\n    u32 preferred_group;\n} ext4_locality_hint;\n\ntypedef struct ext4_multi_level_hints {\n    ext4_locality_hint file_hints[256];\n    ext4_locality_hint dir_hints[64];\n    ext4_locality_hint fs_hint;\n    u32 file_hint_count;\n    u32 dir_hint_count;\n} ext4_multi_level_hints;\n\n#define EXT4_HINT_COLOCATE   0x01\n#define EXT4_HINT_SEQUENTIAL 0x02\n#define EXT4_HINT_RANDOM     0x04\n#define EXT4_HINT_ISOLATE    0x08\n\nstatic int find_file_hint_slot(ext4_multi_level_hints *mlh, u32 inode)\n{\n    for (u32 i = 0; i < mlh->file_hint_count; i++) {\n        if (mlh->file_hints[i].target_inode == inode) {\n            return i;\n        }\n    }\n    return -1;\n}\n\nstatic int find_dir_hint_slot(ext4_multi_level_hints *mlh, u32 dir_inode)\n{\n    for (u32 i = 0; i < mlh->dir_hint_count; i++) {\n        if (mlh->dir_hints[i].target_inode == dir_inode) {\n            return i;\n        }\n    }\n    return -1;\n}\n\nvoid ext4_set_file_hint(ext4_multi_level_hints *mlh, u32 inode,\n                        ext4_locality_hint *hint)\n{\n    if (!mlh || !hint) return;\n    \n    int slot = find_file_hint_slot(mlh, inode);\n    if (slot >= 0) {\n        memcpy(&mlh->file_hints[slot], hint, sizeof(ext4_locality_hint));\n        mlh->file_hints[slot].target_inode = inode;\n    } else if (mlh->file_hint_count < 256) {\n        memcpy(&mlh->file_hints[mlh->file_hint_count], hint, sizeof(ext4_locality_hint));\n        mlh->file_hints[mlh->file_hint_count].target_inode = inode;\n        mlh->file_hint_count++;\n    }\n}\n\nvoid ext4_set_dir_hint(ext4_multi_level_hints *mlh, u32 dir_inode,\n                       ext4_locality_hint *hint)\n{\n    if (!mlh || !hint) return;\n    \n    int slot = find_dir_hint_slot(mlh, dir_inode);\n    if (slot >= 0) {\n        memcpy(&mlh->dir_hints[slot], hint, sizeof(ext4_locality_hint));\n        mlh->dir_hints[slot].target_inode = dir_inode;\n    } else if (mlh->dir_hint_count < 64) {\n        memcpy(&mlh->dir_hints[mlh->dir_hint_count], hint, sizeof(ext4_locality_hint));\n        mlh->dir_hints[mlh->dir_hint_count].target_inode = dir_inode;\n        mlh->dir_hint_count++;\n    }\n}\n\next4_locality_hint *ext4_get_effective_hint(ext4_multi_level_hints *mlh,\n                                             u32 inode, u32 parent_dir)\n{\n    if (!mlh) return NULL;\n    \n    static ext4_locality_hint effective_hint;\n    memset(&effective_hint, 0, sizeof(effective_hint));\n    \n    int file_slot = find_file_hint_slot(mlh, inode);\n    if (file_slot >= 0) {\n        memcpy(&effective_hint, &mlh->file_hints[file_slot], sizeof(ext4_locality_hint));\n        return &effective_hint;\n    }\n    \n    int dir_slot = find_dir_hint_slot(mlh, parent_dir);\n    if (dir_slot >= 0) {\n        memcpy(&effective_hint, &mlh->dir_hints[dir_slot], sizeof(ext4_locality_hint));\n        return &effective_hint;\n    }\n    \n    memcpy(&effective_hint, &mlh->fs_hint, sizeof(ext4_locality_hint));\n    return &effective_hint;\n}\n\nstatic u32 resolve_colocate_group(ext4_multi_level_hints *mlh, u32 target_inode)\n{\n    int file_slot = find_file_hint_slot(mlh, target_inode);\n    if (file_slot >= 0 && mlh->file_hints[file_slot].preferred_group != 0) {\n        return mlh->file_hints[file_slot].preferred_group;\n    }\n    \n    return 0;\n}\n\nstatic u32 resolve_sequential_group(u32 current_group, u32 blocks_needed)\n{\n    return (current_group + 1) % 1024;\n}\n\nstatic u32 resolve_random_group(void)\n{\n    static u32 seed = 0;\n    seed = (seed * 1103515245 + 12345) % (1 << 31);\n    return seed % 1024;\n}\n\nstatic u32 resolve_isolate_group(u32 current_group)\n{\n    return (current_group + 512) % 1024;\n}\n\nu32 ext4_resolve_allocation_target(ext4_multi_level_hints *mlh,\n                                    u32 inode, u32 parent_dir, u32 blocks_needed)\n{\n    if (!mlh) return 0;\n    \n    ext4_locality_hint *hint = ext4_get_effective_hint(mlh, inode, parent_dir);\n    if (!hint) return 0;\n    \n    u32 current_group = 0;\n    if (hint->hint_type & EXT4_HINT_COLOCATE && hint->target_inode != 0) {\n        current_group = resolve_colocate_group(mlh, hint->target_inode);\n    }\n    \n    if (hint->preferred_group != 0) {\n        return hint->preferred_group;\n    }\n    \n    if (hint->hint_type & EXT4_HINT_SEQUENTIAL) {\n        return resolve_sequential_group(current_group, blocks_needed);\n    }\n    \n    if (hint->hint_type & EXT4_HINT_RANDOM) {\n        return resolve_random_group();\n    }\n    \n    if (hint->hint_type & EXT4_HINT_ISOLATE) {\n        return resolve_isolate_group(current_group);\n    }\n    \n    return current_group;\n}\n"
+  },
+  "score": 0.3333333333333333,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.3333333333333333,
+    "concepts_found": [
+      "colocate",
+      "sequential"
+    ],
+    "concepts_expected": [
+      "locality hint",
+      "file level",
+      "directory level",
+      "colocate",
+      "sequential",
+      "precedence"
+    ],
+    "coverage": "2/6"
+  },
+  "error": null,
+  "error_traceback": null
+}

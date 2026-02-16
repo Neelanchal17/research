@@ -1,0 +1,28 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T08:10:17.142457",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "io_devices/performance_optimizations/question_04",
+  "input_tokens": 1289,
+  "output_tokens": 6130,
+  "total_tokens": 7419,
+  "prompt_length": 5300,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n\nstatic int compare_request(const void *a, const void *b) {\n    const struct io_request *req_a = (const struct io_request *)a;\n    const struct io_request *req_b = (const struct io_request *)b;\n    if (req_a->offset < req_b->offset) return -1;\n    if (req_a->offset > req_b->offset) return 1;\n    return 0;\n}\n\nvoid merger_init(struct io_merger *m, uint32_t max_merge_size, uint32_t max_gap) {\n    m->max_merge_size = max_merge_size;\n    m->max_gap = max_gap;\n    m->pending_count = 0;\n    m->next_request_id = 0;\n    m->total_submitted = 0;\n    m->total_merged = 0;\n    m->total_merged_size = 0;\n}\n\nvoid merger_submit(struct io_merger *m, uint64_t offset, uint32_t size, bool is_read) {\n    if (m->pending_count >= MAX_PENDING_REQUESTS) {\n        return;\n    }\n    \n    m->pending[m->pending_count].offset = offset;\n    m->pending[m->pending_count].size = size;\n    m->pending[m->pending_count].is_read = is_read;\n    m->pending[m->pending_count].request_id = m->next_request_id++;\n    m->pending_count++;\n    m->total_submitted++;\n}\n\nint merger_flush(struct io_merger *m, struct merged_request *output, int max_output) {\n    if (m->pending_count == 0 || max_output <= 0) {\n        return 0;\n    }\n    \n    qsort(m->pending, m->pending_count, sizeof(struct io_request), compare_request);\n    \n    int output_count = 0;\n    int i = 0;\n    \n    while (i < m->pending_count && output_count < max_output) {\n        struct merged_request *current = &output[output_count];\n        \n        current->offset = m->pending[i].offset;\n        current->size = m->pending[i].size;\n        current->is_read = m->pending[i].is_read;\n        current->original_count = 0;\n        \n        current->original_ids[current->original_count++] = m->pending[i].request_id;\n        \n        int j = i + 1;\n        while (j < m->pending_count && output_count < max_output) {\n            struct io_request *next = &m->pending[j];\n            \n            if (current->is_read != next->is_read) {\n                break;\n            }\n            \n            uint64_t current_end = current->offset + current->size;\n            uint64_t gap = (next->offset > current_end) ? (next->offset - current_end) : 0;\n            \n            if (gap > m->max_gap) {\n                break;\n            }\n            \n            uint64_t merged_end = (next->offset + next->size > current_end) ? \n                                 (next->offset + next->size) : current_end;\n            uint32_t merged_size = merged_end - current->offset;\n            \n            if (merged_size > m->max_merge_size) {\n                break;\n            }\n            \n            current->size = merged_size;\n            current->original_ids[current->original_count++] = next->request_id;\n            j++;\n        }\n        \n        m->total_merged++;\n        m->total_merged_size += current->size;\n        \n        output_count++;\n        i = j;\n    }\n    \n    m->pending_count = 0;\n    return output_count;\n}\n\ndouble merger_get_merge_ratio(struct io_merger *m) {\n    if (m->total_merged == 0) {\n        return 0.0;\n    }\n    return (double)m->total_submitted / (double)m->total_merged;\n}\n\ndouble merger_get_avg_request_size(struct io_merger *m) {\n    if (m->total_merged == 0) {\n        return 0.0;\n    }\n    return (double)m->total_merged_size / (double)m->total_merged;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "student_time": 0.012264,
+    "reference_time": 0.011327,
+    "time_ratio": 1.082722697978282,
+    "compiled": true,
+    "output": "Test 1 (sequential merge ratio 14.29): PASS\nTest 2 (avg merged size 58514): PASS\nTest 3 (R/W boundary, 2 merged): PASS\nTest 4 (gap tolerance, merged to 1): PASS\nTest 5 (max size limit, 3 merged): PASS\nScore: 5/5\nPERF_TIME: 0.012264\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

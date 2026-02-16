@@ -1,0 +1,114 @@
+# Cache Timeout Initialization Issue
+
+## Background
+NFS clients cache file attributes to reduce server load. The cache has minimum and maximum timeout values (acregmin/acregmax). The timeout increases with each successful validation but resets on changes.
+
+## Problem Description
+File attribute caching is not working correctly - attributes expire too quickly even for stable files. Performance monitoring shows excessive GETATTR calls to the server.
+
+## Context
+Attribute cache returns stale modification times. Files updated on server show old timestamps on client until cache expires.
+
+
+## Buggy Code
+```c
+ 1  #include <time.h>
+ 2  #include <stdint.h>
+ 3  #include <stdbool.h>
+ 4  #define ACREGMIN 3
+ 5  #define ACREGMAX 60
+ 6  typedef struct {
+ 7      uint64_t mtime;
+ 8      uint64_t size;
+ 9      uint32_t mode;
+10      time_t cache_time;
+11      int timeout;
+12  } attr_cache_t;
+13  bool is_cache_valid(attr_cache_t *cache) {
+14      time_t now = time(NULL);
+15      time_t age = now - cache->cache_time;
+16      return age < cache->timeout;
+17  }
+18  void update_cache(attr_cache_t *cache, uint64_t mtime, uint64_t size,
+19                    uint32_t mode, bool changed) {
+20      time_t now = time(NULL);
+21      if (changed) {
+22          cache->timeout = ACREGMIN;
+23      } else {
+24          cache->timeout = cache->timeout * 2;
+25          if (cache->timeout > ACREGMAX) {
+26              cache->timeout = ACREGMAX;
+27          }
+28      }
+29      cache->mtime = mtime;
+30      cache->size = size;
+31      cache->mode = mode;
+32      cache->cache_time = now;
+33  }
+34  void init_cache(attr_cache_t *cache) {
+35      cache->timeout = 0;
+36      cache->cache_time = 0;
+37      cache->mtime = 0;
+38      cache->size = 0;
+39      cache->mode = 0;
+40  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Clock skew compensation wrong at line 15
+B) Timeout initialized to zero at lines 34-40 - cache always invalid initially, and doubling zero stays zero
+C) Nanosecond precision lost at line 20
+D) Timezone conversion error at line 26
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define ACREGMIN 3    // seconds
+#define ACREGMAX 60   // seconds
+
+typedef struct {
+    uint64_t mtime;
+    uint64_t size;
+    uint32_t mode;
+    time_t cache_time;
+    int timeout;       // current timeout value
+} attr_cache_t;
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

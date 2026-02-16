@@ -1,0 +1,25 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-16T06:48:51.356709",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260116_035156",
+  "question_path": "file_system_implementation/performance_optimizations/question_12",
+  "input_tokens": 781,
+  "output_tokens": 1329,
+  "total_tokens": 2110,
+  "prompt_length": 3004,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\nvoid journal_init(struct journal *jnl) {\n    if (!jnl) return;\n    memset(jnl, 0, sizeof(struct journal));\n    jnl->next_tx_id = 1;\n    jnl->checkpoint_tx = 0;\n}\n\nuint32_t journal_begin(struct journal *jnl) {\n    if (!jnl) return 0;\n    return jnl->next_tx_id++;\n}\n\nint journal_write(struct journal *jnl, uint32_t tx_id, uint32_t block, const void *data) {\n    if (!jnl || !tx_id || !data) return -EINVAL;\n    if (jnl->used_entries >= JOURNAL_SIZE) return -ENOSPC;\n    \n    // Find an empty slot or a slot for the same transaction\n    int count = 0;\n    for (int i = 0; i < JOURNAL_SIZE; i++) {\n        if (jnl->entries[i].tx_id == tx_id) {\n            count++;\n        }\n    }\n    \n    if (count >= MAX_TX_SIZE) return -ENOMEM;\n    \n    uint32_t pos = jnl->head;\n    while (jnl->entries[pos].tx_id != 0) {\n        pos = (pos + 1) % JOURNAL_SIZE;\n        if (pos == jnl->head) return -ENOSPC; // Journal is full\n    }\n    \n    jnl->entries[pos].tx_id = tx_id;\n    jnl->entries[pos].block_num = block;\n    memcpy(jnl->entries[pos].data, data, 64);\n    jnl->entries[pos].committed = false;\n    jnl->entries[pos].checkpointed = false;\n    jnl->head = (pos + 1) % JOURNAL_SIZE;\n    jnl->used_entries++;\n    \n    return 0;\n}\n\nint journal_commit(struct journal *jnl, uint32_t tx_id) {\n    if (!jnl || !tx_id) return -EINVAL;\n    \n    bool found = false;\n    for (int i = 0; i < JOURNAL_SIZE; i++) {\n        if (jnl->entries[i].tx_id == tx_id) {\n            jnl->entries[i].committed = true;\n            found = true;\n        }\n    }\n    \n    if (!found) return -ENOENT;\n    return 0;\n}\n\nint journal_checkpoint(struct journal *jnl, uint32_t up_to_tx) {\n    if (!jnl) return -EINVAL;\n    \n    int reclaimed = 0;\n    \n    // Process entries from tail to head\n    uint32_t pos = jnl->tail;\n    while (jnl->used_entries > 0) {\n        struct journal_entry *entry = &jnl->entries[pos];\n        \n        // If entry is not part of a transaction to be checkpointed\n        if (entry->tx_id == 0 || entry->tx_id > up_to_tx) {\n            break;\n        }\n        \n        // Only checkpoint committed transactions\n        if (entry->committed && !entry->checkpointed) {\n            entry->checkpointed = true;\n            reclaimed++;\n        }\n        \n        // If this is the last entry of its transaction, we can advance tail\n        bool is_last_of_tx = true;\n        for (int i = 0; i < JOURNAL_SIZE; i++) {\n            if (jnl->entries[i].tx_id == entry->tx_id && \n                !jnl->entries[i].checkpointed) {\n                is_last_of_tx = false;\n                break;\n            }\n        }\n        \n        if (is_last_of_tx) {\n            entry->tx_id = 0;\n            jnl->used_entries--;\n            jnl->tail = (jnl->tail + 1) % JOURNAL_SIZE;\n        } else {\n            // Move to next position\n            pos = (pos + 1) % JOURNAL_SIZE;\n            if (pos == jnl->head) break;\n        }\n    }\n    \n    // Update checkpoint_tx to the highest transaction that was fully checkpointed\n    if (up_to_tx > jnl->checkpoint_tx) {\n        jnl->checkpoint_tx = up_to_tx;\n    }\n    \n    return reclaimed;\n}\n\nint journal_recover(struct journal *jnl) {\n    if (!jnl) return -EINVAL;\n    \n    // In a real implementation, this would read the journal from disk\n    // and replay uncommitted transactions. For this exercise, we'll just\n    // ensure consistency by resetting uncommitted entries.\n    \n    int recovered = 0;\n    for (int i = 0; i < JOURNAL_SIZE; i++) {\n        if (jnl->entries[i].tx_id != 0 && !jnl->entries[i].committed) {\n            jnl->entries[i].tx_id = 0;\n            jnl->entries[i].block_num = 0;\n            memset(jnl->entries[i].data, 0, 64);\n            jnl->entries[i].committed = false;\n            jnl->entries[i].checkpointed = false;\n            jnl->used_entries--;\n            recovered++;\n        }\n    }\n    \n    // Reset head and tail if journal is empty\n    if (jnl->used_entries == 0) {\n        jnl->head = 0;\n        jnl->tail = 0;\n    }\n    \n    return recovered;\n}\n"
+  },
+  "score": 0.75,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.75,
+    "compiled": true,
+    "passed": 3,
+    "total": 4,
+    "output": "Test 1 (tx write): PASS\nTest 2 (checkpoint): PASS\nTest 3 (uncommitted kept): PASS\nTest 4 (wrap): FAIL\nScore: 3/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

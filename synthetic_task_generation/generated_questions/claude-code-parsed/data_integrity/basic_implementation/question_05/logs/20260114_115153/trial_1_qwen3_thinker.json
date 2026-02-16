@@ -1,0 +1,44 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-14T12:12:01.808149",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "data_integrity/basic_implementation/question_05",
+  "input_tokens": 1411,
+  "output_tokens": 1767,
+  "total_tokens": 3178,
+  "prompt_length": 5902,
+  "llm_response": {
+    "code": "/* Kernel-compatible integrity dashboard via sysfs */\n#include <linux/kobject.h>\n#include <linux/sysfs.h>\n\nstruct integrity_stats {\n    atomic64_t total_blocks_verified;\n    atomic64_t corruptions_detected;\n    atomic64_t corruptions_repaired;\n    atomic64_t lses_detected;\n    unsigned long last_scrub_jiffies;\n    int scrub_progress_percent;\n    int health_score;  /* 0-100 */\n};\n\nstruct integrity_dashboard {\n    struct kobject kobj;\n    struct integrity_stats stats;\n    struct list_head devices;\n    spinlock_t lock;\n};\n\n/* Sysfs attribute for health score */\nstatic ssize_t health_score_show(struct kobject *kobj,\n                                  struct kobj_attribute *attr,\n                                  char *buf)\n{\n    struct integrity_dashboard *dash =\n        container_of(kobj, struct integrity_dashboard, kobj);\n    return sprintf(buf, \"%d\\n\", dash->stats.health_score);\n}\n\n/* Sysfs attribute for corruption count */\nstatic ssize_t corruptions_show(struct kobject *kobj,\n                                 struct kobj_attribute *attr,\n                                 char *buf)\n{\n    struct integrity_dashboard *dash =\n        container_of(kobj, struct integrity_dashboard, kobj);\n    return sprintf(buf, \"%lld\\n\",\n                   atomic64_read(&dash->stats.corruptions_detected));\n}\n\n/* Sysfs attribute for overview */\nstatic ssize_t overview_show(struct kobject *kobj,\n                              struct kobj_attribute *attr,\n                              char *buf)\n{\n    struct integrity_dashboard *dash =\n        container_of(kobj, struct integrity_dashboard, kobj);\n    int len = 0;\n\n    len += sprintf(buf + len, \"health_score: %d\\n\",\n                   dash->stats.health_score);\n    len += sprintf(buf + len, \"blocks_verified: %lld\\n\",\n                   atomic64_read(&dash->stats.total_blocks_verified));\n    len += sprintf(buf + len, \"corruptions_24h: %lld\\n\",\n                   atomic64_read(&dash->stats.corruptions_detected));\n    len += sprintf(buf + len, \"scrub_progress: %d%%\\n\",\n                   dash->stats.scrub_progress_percent);\n\n    return len;\n}\n\nstatic struct kobj_attribute health_attr =\n    __ATTR_RO(health_score);\nstatic struct kobj_attribute corruptions_attr =\n    __ATTR_RO(corruptions);\nstatic struct kobj_attribute overview_attr =\n    __ATTR_RO(overview);\n\nstatic struct attribute *dashboard_attrs[] = {\n    &health_attr.attr,\n    &corruptions_attr.attr,\n    &overview_attr.attr,\n    NULL,\n};\n\nstatic struct attribute_group dashboard_attr_group = {\n    .attrs = dashboard_attrs,\n};\n\n/*\n * dashboard_calculate_health - Calculate health score\n * @dash: dashboard structure\n *\n * Health factors:\n * - Recent corruptions (0-30 points)\n * - Scrub currency (0-25 points)\n * - LSE rate (0-25 points)\n * - SMART status (0-20 points)\n */\nstatic void dashboard_calculate_health(struct integrity_dashboard *dash)\n{\n    int score = 0;\n    s64 corruptions = atomic64_read(&dash->stats.corruptions_detected);\n    s64 lses = atomic64_read(&dash->stats.lses_detected);\n    unsigned long time_since_scrub = jiffies - dash->stats.last_scrub_jiffies;\n    int days_since_scrub = time_since_scrub / (24 * 3600 * HZ);\n\n    /* Recent corruptions factor */\n    if (corruptions > 0) {\n        score += max(0, 30 - (int)(corruptions * 3));\n    } else {\n        score += 30;\n    }\n\n    /* Scrub currency factor */\n    if (dash->stats.scrub_progress_percent == 100) {\n        score += 25;\n    } else if (days_since_scrub <= 7) {\n        score += 25 - (days_since_scrub * 3);\n    }\n\n    /* LSE rate factor */\n    if (lses == 0) {\n        score += 25;\n    } else {\n        score += max(0, 25 - (int)(lses * 4));\n    }\n\n    /* SMART status factor (simplified as base score) */\n    score += 20;\n\n    dash->stats.health_score = min(score, 100);\n}\n\n/*\n * dashboard_init - Initialize integrity dashboard\n * @dash: dashboard structure\n * @parent: parent kobject\n */\nstatic int dashboard_init(struct integrity_dashboard *dash,\n                           struct kobject *parent)\n{\n    int ret;\n\n    memset(&dash->stats, 0, sizeof(dash->stats));\n    dash->stats.health_score = 100;\n    INIT_LIST_HEAD(&dash->devices);\n    spin_lock_init(&dash->lock);\n\n    ret = kobject_init_and_add(&dash->kobj, &ktype_default,\n                                parent, \"integrity_dashboard\");\n    if (ret)\n        return ret;\n\n    ret = sysfs_create_group(&dash->kobj, &dashboard_attr_group);\n    if (ret) {\n        kobject_put(&dash->kobj);\n        return ret;\n    }\n\n    return 0;\n}\n\n/*\n * dashboard_update - Update integrity metrics\n * @dash: dashboard structure\n * @blocks_verified: number of blocks verified\n * @corruptions: number of corruptions detected\n * @repaired: number of corruptions repaired\n * @lses: number of LSEs detected\n * @scrub_progress: scrub progress percentage\n */\nstatic void dashboard_update(struct integrity_dashboard *dash,\n                              u64 blocks_verified, u64 corruptions,\n                              u64 repaired, u64 lses, int scrub_progress)\n{\n    unsigned long flags;\n\n    spin_lock_irqsave(&dash->lock, flags);\n    atomic64_add(blocks_verified, &dash->stats.total_blocks_verified);\n    atomic64_add(corruptions, &dash->stats.corruptions_detected);\n    atomic64_add(repaired, &dash->stats.corruptions_repaired);\n    atomic64_add(lses, &dash->stats.lses_detected);\n    dash->stats.scrub_progress_percent = scrub_progress;\n\n    if (scrub_progress == 100)\n        dash->stats.last_scrub_jiffies = jiffies;\n\n    dashboard_calculate_health(dash);\n    spin_unlock_irqrestore(&dash->lock, flags);\n}\n\n/*\n * dashboard_add_device - Add device to dashboard\n * @dash: dashboard structure\n * @dev: device to add\n */\nstatic void dashboard_add_device(struct integrity_dashboard *dash,\n                                  struct device *dev)\n{\n    unsigned long flags;\n\n    spin_lock_irqsave(&dash->lock, flags);\n    list_add(&dev->integrity_node, &dash->devices);\n    spin_unlock_irqrestore(&dash->lock, flags);\n}\n\n/*\n * dashboard_remove_device - Remove device from dashboard\n * @dash: dashboard structure\n * @dev: device to remove\n */\nstatic void dashboard_remove_device(struct integrity_dashboard *dash,\n                                     struct device *dev)\n{\n    unsigned long flags;\n\n    spin_lock_irqsave(&dash->lock, flags);\n    list_del(&dev->integrity_node);\n    spin_unlock_irqrestore(&dash->lock, flags);\n}"
+  },
+  "score": 0.5,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5,
+    "metrics_covered": true,
+    "insight_covered": false,
+    "health_covered": true,
+    "alert_covered": false,
+    "metrics_keywords_found": [
+      "metric",
+      "corruption",
+      "count",
+      "rate",
+      "overview",
+      "total",
+      "percentage",
+      "scrub"
+    ],
+    "insight_keywords_found": [],
+    "health_keywords_found": [
+      "health",
+      "score",
+      "status",
+      "factor",
+      "calculate"
+    ],
+    "alert_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

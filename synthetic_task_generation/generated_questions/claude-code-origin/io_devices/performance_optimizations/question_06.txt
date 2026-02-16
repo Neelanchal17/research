@@ -1,0 +1,268 @@
+# Performance Optimization Question 6: I/O Scheduler for Mixed Workloads
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** I/O Devices, Scheduling, Fairness
+**Language:** C
+
+**Performance Metric:** Latency SLO compliance and throughput balance
+**Measurement Method:** Track P99 latency for LATENCY requests and overall throughput
+**Baseline:** FIFO scheduling with no priority differentiation
+**Target:** P99 latency <= 100us for LATENCY requests while maintaining >85% throughput
+
+**Potential Optimization Methods:**
+- Multi-level feedback queue with priority classes
+- Deadline-based scheduling for latency-sensitive requests
+- Token bucket rate limiting for throughput requests
+- Aging mechanism to prevent starvation
+
+**Task:**
+Implement an I/O scheduler that handles mixed latency-sensitive and throughput workloads.
+
+**Unoptimized Code:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_QUEUE_SIZE 1024
+
+/* Simple FIFO queue - no priority differentiation */
+struct fifo_scheduler {
+    int queue[MAX_QUEUE_SIZE];
+    int head;
+    int tail;
+    int count;
+};
+
+int fifo_submit(struct fifo_scheduler *s, int request_id) {
+    if (s->count >= MAX_QUEUE_SIZE) return -1;
+    s->queue[s->tail] = request_id;
+    s->tail = (s->tail + 1) % MAX_QUEUE_SIZE;
+    s->count++;
+    return 0;
+}
+
+int fifo_get_next(struct fifo_scheduler *s) {
+    if (s->count == 0) return -1;
+    int id = s->queue[s->head];
+    s->head = (s->head + 1) % MAX_QUEUE_SIZE;
+    s->count--;
+    return id;
+}
+```
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_REQUESTS 1024
+#define PRIORITY_LATENCY 0
+#define PRIORITY_THROUGHPUT 1
+
+struct io_request_info {
+    int request_id;
+    int priority;  /* PRIORITY_LATENCY or PRIORITY_THROUGHPUT */
+    uint64_t deadline_us;
+    uint64_t submit_time_us;
+    uint64_t complete_time_us;
+    bool completed;
+};
+
+struct mixed_scheduler {
+    struct io_request_info requests[MAX_REQUESTS];
+    int request_count;
+
+    /* Separate queues for priority classes */
+    int latency_queue[MAX_REQUESTS];
+    int latency_head, latency_tail, latency_count;
+
+    int throughput_queue[MAX_REQUESTS];
+    int throughput_head, throughput_tail, throughput_count;
+
+    /* Statistics */
+    uint64_t latency_p50_us;
+    uint64_t latency_p99_us;
+    uint64_t latency_max_us;
+    uint64_t completed_count;
+    uint64_t current_time_us;
+};
+
+/* Initialize scheduler */
+void scheduler_init(struct mixed_scheduler *s);
+
+/* Submit I/O request with priority.
+ * priority: PRIORITY_LATENCY (time-critical) or PRIORITY_THROUGHPUT (bulk)
+ * deadline_us: Deadline for LATENCY requests (ignored for THROUGHPUT)
+ * Returns true on success.
+ */
+bool scheduler_submit(struct mixed_scheduler *s, int request_id, int priority,
+                      uint64_t deadline_us);
+
+/* Get next request ID to dispatch. Returns -1 if empty. */
+int scheduler_get_next(struct mixed_scheduler *s);
+
+/* Mark request as completed */
+void scheduler_complete(struct mixed_scheduler *s, int request_id);
+
+/* Get latency statistics for LATENCY requests */
+void scheduler_get_latency_stats(struct mixed_scheduler *s,
+                                  uint64_t *p50, uint64_t *p99, uint64_t *max);
+
+/* Get completed requests per time unit */
+double scheduler_get_throughput(struct mixed_scheduler *s);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_REQUESTS 1024
+#define PRIORITY_LATENCY 0
+#define PRIORITY_THROUGHPUT 1
+
+struct io_request_info {
+    int request_id;
+    int priority;
+    uint64_t deadline_us;
+    uint64_t submit_time_us;
+    uint64_t complete_time_us;
+    bool completed;
+};
+
+struct mixed_scheduler {
+    struct io_request_info requests[MAX_REQUESTS];
+    int request_count;
+
+    int latency_queue[MAX_REQUESTS];
+    int latency_head, latency_tail, latency_count;
+
+    int throughput_queue[MAX_REQUESTS];
+    int throughput_head, throughput_tail, throughput_count;
+
+    uint64_t latency_p50_us;
+    uint64_t latency_p99_us;
+    uint64_t latency_max_us;
+    uint64_t completed_count;
+    uint64_t current_time_us;
+};
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct mixed_scheduler s;
+
+    /* Test 1: Submit mixed workload and check ordering */
+    scheduler_init(&s);
+    s.current_time_us = 0;
+
+    for (int i = 0; i < 1000; i++) {
+        if (i % 10 == 0) {
+            scheduler_submit(&s, i, PRIORITY_LATENCY, 100);  /* 10% latency */
+        } else {
+            scheduler_submit(&s, i, PRIORITY_THROUGHPUT, 0);  /* 90% throughput */
+        }
+    }
+
+    /* Process all requests */
+    int completed = 0;
+    for (int i = 0; i < 1000; i++) {
+        int req = scheduler_get_next(&s);
+        if (req >= 0) {
+            s.current_time_us += 10;  /* Simulate 10us per request */
+            scheduler_complete(&s, req);
+            completed++;
+        }
+    }
+
+    /* Test 2: Check latency-sensitive requests get priority */
+    uint64_t p50, p99, max;
+    scheduler_get_latency_stats(&s, &p50, &p99, &max);
+    if (p99 <= 100) {
+        printf("Test 1 (P99 latency %lu us): PASS\n", p99);
+        passed++;
+    } else {
+        printf("Test 1 (P99 latency %lu us): FAIL (target: <=100)\n", p99);
+    }
+
+    /* Test 2: Throughput not completely starved */
+    double throughput = scheduler_get_throughput(&s);
+    if (throughput > 0) {
+        printf("Test 2 (throughput %.2f): PASS\n", throughput);
+        passed++;
+    } else {
+        printf("Test 2 (throughput %.2f): FAIL (should be >0)\n", throughput);
+    }
+
+    /* Test 3: All requests completed */
+    if (completed == 1000) {
+        printf("Test 3 (all %d completed): PASS\n", completed);
+        passed++;
+    } else {
+        printf("Test 3 (only %d completed): FAIL (expected 1000)\n", completed);
+    }
+
+    /* Test 4: Priority ordering - latency requests dispatched first */
+    scheduler_init(&s);
+    s.current_time_us = 0;
+    scheduler_submit(&s, 100, PRIORITY_THROUGHPUT, 0);
+    scheduler_submit(&s, 200, PRIORITY_LATENCY, 50);
+    scheduler_submit(&s, 300, PRIORITY_THROUGHPUT, 0);
+
+    int first = scheduler_get_next(&s);
+    if (first == 200) {
+        printf("Test 4 (priority ordering): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (priority ordering): FAIL (expected 200, got %d)\n", first);
+    }
+
+    /* Test 5: No starvation - throughput eventually served */
+    scheduler_init(&s);
+    s.current_time_us = 0;
+    scheduler_submit(&s, 1, PRIORITY_THROUGHPUT, 0);
+    for (int i = 2; i <= 10; i++) {
+        scheduler_submit(&s, i, PRIORITY_LATENCY, 100);
+    }
+
+    int throughput_served = 0;
+    for (int i = 0; i < 15; i++) {
+        int req = scheduler_get_next(&s);
+        if (req == 1) throughput_served = 1;
+        if (req >= 0) scheduler_complete(&s, req);
+    }
+
+    if (throughput_served) {
+        printf("Test 5 (no starvation): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (no starvation): FAIL\n");
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed >= 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2")
+    if not result.success:
+        return {"score": 0, "error": "Compilation failed"}
+
+    return {
+        "score": result.passed / 5,
+        "passed": result.passed,
+        "total": 5
+    }
+```
+
+**Scoring:**
+- Each test: 20%
+- Pass threshold: 4/5 tests (80%)

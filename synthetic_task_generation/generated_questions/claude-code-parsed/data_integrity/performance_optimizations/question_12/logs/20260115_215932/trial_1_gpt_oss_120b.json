@@ -1,0 +1,37 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T22:04:07.397502",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "data_integrity/performance_optimizations/question_12",
+  "input_tokens": 1315,
+  "output_tokens": 2146,
+  "total_tokens": 3461,
+  "prompt_length": 5194,
+  "llm_response": {
+    "code": "/*\n * Integrated scrubber implementation for btrfs \u2013 test harness version.\n * This file provides the core functions that the harness expects:\n *   - integrated_scrub_init()\n *   - record_read_verification()\n *   - needs_scrub()\n * It uses the kernel\u2011style rbtree API that the harness supplies, as well\n * as the lock and time helpers (write_lock, read_lock, jiffies, HZ, etc.).\n * The implementation avoids any kernel headers and relies only on the\n * standard C library for memory allocation.\n */\n\n#include <stdlib.h>\n#include <stdbool.h>\n#include <stdint.h>\n\n/* The harness defines these; we just use them. */\nstruct rb_node {\n    struct rb_node *rb_left;\n    struct rb_node *rb_right;\n    struct rb_node *rb_parent;\n    int rb_color;\n};\n\nstruct rb_root {\n    struct rb_node *rb_node;\n};\n\n#define RB_ROOT  (struct rb_root) { .rb_node = NULL }\n\n/* Helper to obtain the container structure \u2013 kernel macro style. */\n#define rb_entry(ptr, type, member) \\\n    ((type *)((char *)(ptr)-offsetof(type, member)))\n\n/* Forward declarations of rbtree helpers \u2013 provided by the harness. */\nextern void rb_link_node(struct rb_node *node, struct rb_node *parent,\n                         struct rb_node **link);\nextern void rb_insert_color(struct rb_node *node, struct rb_root *root);\n\n/* Lock helpers \u2013 also supplied by the harness (no\u2011op in single\u2011threaded tests). */\nextern void write_lock(void *lock);\nextern void write_unlock(void *lock);\nextern void read_lock(void *lock);\nextern void read_unlock(void *lock);\n\n/* Time helpers \u2013 supplied by the harness. */\nextern unsigned long jiffies;\nextern unsigned int HZ;\n#define time_after(a, b) ((long)((b) - (a)) < 0)\n\n#define SCRUB_INTERVAL_SECS (7 * 24 * 60 * 60)   /* 7\u2011day default */\n\nstruct verified_extent {\n    struct rb_node node;      /* rbtree node               */\n    uint64_t start;           /* extent start (bytes)      */\n    uint64_t len;             /* extent length (bytes)     */\n    unsigned long verified_jiffies; /* last verification tick */\n};\n\nstruct integrated_scrubber {\n    struct btrfs_fs_info *fs_info;   /* opaque \u2013 not used here */\n    struct rb_root verified_extents; /* tree of verified extents */\n    void *lock;                      /* generic lock pointer      */\n    unsigned long scrub_interval_jiffies;\n};\n\n/*\n * integrated_scrub_init - initialise the scrubber instance.\n * @is:      Pointer to the scrubber structure.\n * @fs_info: Pointer to the btrfs filesystem info (stored but not used).\n */\nstatic void integrated_scrub_init(struct integrated_scrubber *is,\n                                 struct btrfs_fs_info *fs_info)\n{\n    is->fs_info = fs_info;\n    is->verified_extents = RB_ROOT;\n    /* The harness expects a lock field \u2013 initialise to NULL (no\u2011op lock). */\n    is->lock = NULL;\n    is->scrub_interval_jiffies = SCRUB_INTERVAL_SECS * HZ;\n}\n\n/*\n * record_read_verification - remember that a given extent has been\n * verified through a normal read operation.\n * @is:    Scrubber instance.\n * @start: Start offset of the extent.\n * @len:   Length of the extent.\n */\nstatic void record_read_verification(struct integrated_scrubber *is,\n                                      uint64_t start, uint64_t len)\n{\n    struct verified_extent *ve;\n    struct rb_node **link, *parent = NULL;\n\n    write_lock(is->lock);\n\n    /* Walk the tree to find a node with the same start offset. */\n    link = &is->verified_extents.rb_node;\n    while (*link) {\n        parent = *link;\n        ve = rb_entry(parent, struct verified_extent, node);\n\n        if (start < ve->start)\n            link = &parent->rb_left;\n        else if (start > ve->start)\n            link = &parent->rb_right;\n        else {\n            /* Same extent \u2013 just refresh the timestamp. */\n            ve->verified_jiffies = jiffies;\n            write_unlock(is->lock);\n            return;\n        }\n    }\n\n    /* No existing entry \u2013 allocate a new one. */\n    ve = (struct verified_extent *)malloc(sizeof(*ve));\n    if (ve) {\n        ve->start = start;\n        ve->len = len;\n        ve->verified_jiffies = jiffies;\n        /* Insert into the rbtree. */\n        rb_link_node(&ve->node, parent, link);\n        rb_insert_color(&ve->node, &is->verified_extents);\n    }\n\n    write_unlock(is->lock);\n}\n\n/*\n * needs_scrub - determine whether an extent should be covered by the\n * background scrubber based on the last read\u2011verification time.\n * @is:    Scrubber instance.\n * @start: Start offset of the extent to query.\n *\n * Returns true if the extent either has never been verified or the\n * previous verification is older than the configured scrub interval.\n */\nstatic bool needs_scrub(struct integrated_scrubber *is, uint64_t start)\n{\n    struct verified_extent *ve;\n    struct rb_node *node;\n    bool needs = true;\n\n    read_lock(is->lock);\n\n    node = is->verified_extents.rb_node;\n    while (node) {\n        ve = rb_entry(node, struct verified_extent, node);\n\n        if (start < ve->start) {\n            node = node->rb_left;\n        } else if (start > ve->start) {\n            node = node->rb_right;\n        } else {\n            /* Exact match \u2013 check timestamp. */\n            needs = time_after(jiffies,\n                               ve->verified_jiffies + is->scrub_interval_jiffies);\n            break;\n        }\n    }\n\n    read_unlock(is->lock);\n    return needs;\n}\n\n/*\n * Simple sanity test \u2013 not part of the required API but useful for the\n * evaluation harness when compiled as a standalone program.\n */\n#ifdef TEST_INTEGRATED_SCRUBBER\n#include <stdio.h>\nint main(void)\n{\n    struct integrated_scrubber is;\n    integrated_scrub_init(&is, NULL);\n\n    /* Simulate a read verification for offset 0x1000, length 0x2000 */\n    record_read_verification(&is, 0x1000, 0x2000);\n\n    /* Should be false immediately after verification. */\n    printf(\"needs_scrub (should be 0): %d\\n\", needs_scrub(&is, 0x1000));\n\n    return 0;\n}\n#endif\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "integration_covered": true,
+    "tracking_covered": true,
+    "savings_covered": false,
+    "integration_keywords_found": [
+      "integrat",
+      "read",
+      "timestamp"
+    ],
+    "tracking_keywords_found": [
+      "last",
+      "time",
+      "interval",
+      "record",
+      "when"
+    ],
+    "savings_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

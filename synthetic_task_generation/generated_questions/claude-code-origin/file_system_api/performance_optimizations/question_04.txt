@@ -1,0 +1,159 @@
+# Performance Optimizations Question 4: Read-Ahead Buffering
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** File System API, Optimization, Read Buffering
+**Language:** C
+
+**Performance Metric:** Sequential read throughput (MB/s) and syscall count
+**Measurement Method:** Read 1MB file in 64-byte chunks
+**Baseline:** 2 MB/s with 16,384 syscalls (64 bytes per read)
+**Target:** >100 MB/s with <300 syscalls
+
+**Potential Optimization Methods:**
+- Read larger chunks into application buffer
+- Adaptive read-ahead based on access pattern
+- Use posix_fadvise() hints
+- Double-buffering for overlap
+
+**Scenario:**
+An application reads configuration files in small chunks (64 bytes at a time). This causes excessive system calls for sequential access patterns.
+
+**Unoptimized Code:**
+```c
+#include <unistd.h>
+#include <fcntl.h>
+
+#define SMALL_READ 64
+
+/* Baseline: One syscall per small read */
+ssize_t read_baseline(int fd, void *buf, size_t count) {
+    return read(fd, buf, count);  /* Called many times for small reads */
+}
+```
+
+**Required Implementation:**
+```c
+#define READAHEAD_SIZE 8192
+
+struct buffered_reader {
+    int fd;
+    char buffer[READAHEAD_SIZE];
+    size_t buf_pos;
+    size_t buf_valid;
+    int read_count;
+};
+
+void br_init(struct buffered_reader *br, int fd);
+ssize_t br_read(struct buffered_reader *br, void *buf, size_t count);
+int br_get_read_count(struct buffered_reader *br);
+void br_reset(struct buffered_reader *br);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+#define READAHEAD_SIZE 8192
+#define SMALL_READ 64
+#define TOTAL_SIZE (1024 * 1024)
+
+static int total_reads = 0;
+static size_t file_pos = 0;
+static char file_data[TOTAL_SIZE];
+
+ssize_t mock_read(int fd, void *buf, size_t count) {
+    total_reads++;
+    size_t avail = TOTAL_SIZE - file_pos;
+    size_t to_read = count < avail ? count : avail;
+    memcpy(buf, file_data + file_pos, to_read);
+    file_pos += to_read;
+    return to_read;
+}
+
+#define read mock_read
+
+struct buffered_reader {
+    int fd;
+    char buffer[READAHEAD_SIZE];
+    size_t buf_pos;
+    size_t buf_valid;
+    int read_count;
+};
+
+__STUDENT_CODE__
+
+#undef read
+
+int main() {
+    int passed = 0;
+    struct buffered_reader br;
+    char small_buf[SMALL_READ];
+
+    /* Initialize file data */
+    for (int i = 0; i < TOTAL_SIZE; i++) {
+        file_data[i] = 'A' + (i % 26);
+    }
+
+    /* Test 1: Read-ahead reduces syscalls */
+    total_reads = 0;
+    file_pos = 0;
+    br_init(&br, 1);
+
+    size_t total_read = 0;
+    while (total_read < TOTAL_SIZE) {
+        ssize_t n = br_read(&br, small_buf, SMALL_READ);
+        if (n <= 0) break;
+        total_read += n;
+    }
+
+    int expected_max_reads = TOTAL_SIZE / READAHEAD_SIZE + 10;
+    if (total_reads <= expected_max_reads) {
+        printf("Test 1 (syscall reduction): PASS (reads=%d)\n", total_reads);
+        passed++;
+    } else {
+        printf("Test 1 (syscall reduction): FAIL (reads=%d, expected<=%d)\n",
+               total_reads, expected_max_reads);
+    }
+
+    /* Test 2: All data correctly read */
+    if (total_read == TOTAL_SIZE) {
+        printf("Test 2 (all data): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (all data): FAIL\n");
+    }
+
+    /* Test 3: Data integrity */
+    file_pos = 0;
+    br_init(&br, 1);
+    br_read(&br, small_buf, SMALL_READ);
+    int correct = 1;
+    for (int i = 0; i < SMALL_READ; i++) {
+        if (small_buf[i] != 'A' + (i % 26)) correct = 0;
+    }
+    if (correct) {
+        printf("Test 3 (data integrity): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (data integrity): FAIL\n");
+    }
+
+    /* Test 4: Read count tracking */
+    if (br_get_read_count(&br) > 0) {
+        printf("Test 4 (read count): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (read count): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed >= 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test: 25%
+- Pass threshold: 3/4 tests (75%)

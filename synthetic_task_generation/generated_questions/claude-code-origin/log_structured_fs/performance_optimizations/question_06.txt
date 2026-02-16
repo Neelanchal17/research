@@ -1,0 +1,161 @@
+# Performance Optimization Question 6: Segment Selection for Hot/Cold Data
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** LFS, Data Placement, Hot/Cold Separation
+**Language:** C
+
+**Performance Metric:** Segment cleaning frequency
+**Measurement Method:** Cleans per GB written
+**Baseline:** High cleaning rate with mixed hot/cold
+**Target:** 50% reduction in cleaning with separation
+
+**Potential Optimization Methods:**
+- Separate hot (frequently modified) and cold (stable) data
+- Age-based data classification
+- Different cleaning policies per segment type
+- Adaptive segment allocation
+
+**Task:**
+Implement hot/cold data classification for segment allocation.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_INODES 256
+
+typedef struct {
+    uint32_t update_count;
+    uint32_t last_update;
+    bool is_hot;
+} InodeStats;
+
+typedef struct {
+    InodeStats stats[MAX_INODES];
+    uint32_t current_time;
+    uint32_t hot_threshold;    /* Updates to be considered hot */
+    uint32_t cold_age;         /* Time without update to be cold */
+} HotColdClassifier;
+
+/* Initialize classifier */
+void hc_init(HotColdClassifier *hc, uint32_t hot_thresh, uint32_t cold_age);
+
+/* Record an update to inode */
+void hc_record_update(HotColdClassifier *hc, int inode_num);
+
+/* Advance time */
+void hc_tick(HotColdClassifier *hc);
+
+/* Check if inode is hot */
+bool hc_is_hot(HotColdClassifier *hc, int inode_num);
+
+/* Get segment type for new data */
+int hc_get_segment_type(HotColdClassifier *hc, int inode_num);
+
+/* Get count of hot inodes */
+int hc_count_hot(HotColdClassifier *hc);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_INODES 256
+
+typedef struct {
+    uint32_t update_count;
+    uint32_t last_update;
+    bool is_hot;
+} InodeStats;
+
+typedef struct {
+    InodeStats stats[MAX_INODES];
+    uint32_t current_time;
+    uint32_t hot_threshold;
+    uint32_t cold_age;
+} HotColdClassifier;
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    HotColdClassifier hc;
+
+    /* Test 1: New inode is cold */
+    hc_init(&hc, 5, 10);
+    if (!hc_is_hot(&hc, 0)) {
+        printf("Test 1 (new is cold): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (new is cold): FAIL\n");
+    }
+
+    /* Test 2: Frequent updates make inode hot */
+    for (int i = 0; i < 6; i++) {
+        hc_record_update(&hc, 1);
+    }
+    if (hc_is_hot(&hc, 1)) {
+        printf("Test 2 (hot after updates): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (hot after updates): FAIL\n");
+    }
+
+    /* Test 3: Aging makes inode cold */
+    hc_init(&hc, 5, 10);
+    for (int i = 0; i < 6; i++) {
+        hc_record_update(&hc, 2);
+    }
+    for (int i = 0; i < 15; i++) {
+        hc_tick(&hc);  /* Time passes */
+    }
+    if (!hc_is_hot(&hc, 2)) {
+        printf("Test 3 (cold after aging): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (cold after aging): FAIL\n");
+    }
+
+    /* Test 4: Segment type assignment */
+    hc_init(&hc, 3, 10);
+    for (int i = 0; i < 5; i++) hc_record_update(&hc, 10);
+    int hot_seg = hc_get_segment_type(&hc, 10);
+    int cold_seg = hc_get_segment_type(&hc, 11);
+    if (hot_seg != cold_seg) {
+        printf("Test 4 (different segments): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (different segments): FAIL\n");
+    }
+
+    /* Test 5: Count hot inodes */
+    hc_init(&hc, 3, 10);
+    for (int i = 0; i < 5; i++) {
+        for (int j = 0; j < 4; j++) hc_record_update(&hc, i);
+    }
+    if (hc_count_hot(&hc) == 5) {
+        printf("Test 5 (count hot): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (count hot): FAIL (got %d)\n", hc_count_hot(&hc));
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed >= 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2")
+    return {"score": result.passed / 5, "passed": result.passed, "total": 5}
+```
+
+**Scoring:**
+- Each test: 20%
+- Pass threshold: 4/5 tests (80%)

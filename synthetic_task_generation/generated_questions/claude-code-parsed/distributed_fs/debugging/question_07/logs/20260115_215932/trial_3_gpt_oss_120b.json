@@ -1,0 +1,27 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-15T22:46:02.794755",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "distributed_fs/debugging/question_07",
+  "input_tokens": 991,
+  "output_tokens": 1337,
+  "total_tokens": 2328,
+  "prompt_length": 3484,
+  "llm_response": {
+    "answer": "B",
+    "code": "/*\n * Fixed implementation of calculate_read_size and prepare_read_buffer.\n * The bug was caused by using 32\u2011bit signed integers (int) for values that can be\n * larger than 2^31\u20111, leading to overflow when dealing with files >4\u202fGB.\n * We now perform all arithmetic in 64\u2011bit unsigned types and only truncate to\n * int after limiting the result to MAX_READ_SIZE, which safely fits in an int.\n */\n\n#include <stdlib.h>\n#include <errno.h>\n\n/*\n * Calculate the number of bytes that can be read for a given request.\n *\n * Parameters:\n *   req       - pointer to the read request containing desired size and offset\n *   file_size - total size of the file (uint64_t)\n *\n * Returns:\n *   The number of bytes to read, limited to the request size, the remaining\n *   bytes in the file, and MAX_READ_SIZE. The return value is safe to cast to\n *   int because it never exceeds MAX_READ_SIZE (1\u202fMiB).\n */\nint calculate_read_size(read_request_t *req, uint64_t file_size)\n{\n    if (req == NULL) {\n        errno = EINVAL;\n        return 0;\n    }\n\n    /* Determine how many bytes are left in the file from the requested offset.\n     * Use uint64_t to avoid overflow; if offset is beyond EOF, remaining is 0.\n     */\n    uint64_t remaining = 0;\n    if (file_size > req->offset) {\n        remaining = file_size - req->offset;\n    }\n    if (remaining == 0) {\n        return 0;               /* At or past EOF */\n    }\n\n    /* Start with the smaller of the remaining bytes and the size requested. */\n    uint64_t to_read = remaining;\n    if (to_read > req->size) {\n        to_read = req->size;\n    }\n\n    /* Finally, cap the read size to the hard\u2011coded maximum. */\n    if (to_read > MAX_READ_SIZE) {\n        to_read = MAX_READ_SIZE;\n    }\n\n    /* At this point to_read is guaranteed to be <= MAX_READ_SIZE (<= 1MiB),\n     * which comfortably fits in an int.\n     */\n    return (int)to_read;\n}\n\n/*\n * Allocate a buffer large enough for the calculated read size.\n *\n * Parameters:\n *   req       - pointer to the read request\n *   file_size - total size of the file\n *\n * Returns:\n *   Pointer to a read_result_t structure with an allocated buffer, or NULL on\n *   error / zero\u2011length read.\n */\nread_result_t *prepare_read_buffer(read_request_t *req, uint64_t file_size)\n{\n    if (req == NULL) {\n        errno = EINVAL;\n        return NULL;\n    }\n\n    int read_size = calculate_read_size(req, file_size);\n    if (read_size <= 0) {\n        return NULL;            /* Nothing to read */\n    }\n\n    read_result_t *result = malloc(sizeof(*result));\n    if (result == NULL) {\n        errno = ENOMEM;\n        return NULL;\n    }\n\n    result->allocated = (size_t)read_size;\n    result->buffer = malloc(result->allocated);\n    if (result->buffer == NULL) {\n        free(result);\n        errno = ENOMEM;\n        return NULL;\n    }\n\n    return result;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "mcq_correct": true,
+    "code_compiled": true,
+    "tests_passed": 4,
+    "tests_total": 4,
+    "output": "Test 1 (normal read): PASS\nTest 2 (read at EOF): PASS\nTest 3 (large file): PASS\nTest 4 (prepare buffer): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

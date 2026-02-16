@@ -1,0 +1,25 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T15:49:44.103762",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "crash_consistency/basic_implementation/question_09",
+  "input_tokens": 1268,
+  "output_tokens": 2262,
+  "total_tokens": 3530,
+  "prompt_length": 5086,
+  "llm_response": {
+    "code": "// SPDX-License-Identifier: MIT\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\n\n#define BLOCK_SIZE 4096\n#define MAX_BLOCKS 256\n\n/* The struct COWBlockManager is defined elsewhere as described in the problem statement. */\n\nbool cow_abort(COWBlockManager *mgr)\n{\n    int i;\n    if (!mgr)\n        return false;\n\n    for (i = 0; i < mgr->total_blocks; i++) {\n        if (mgr->has_pending[i]) {\n            /* Free the pending physical block */\n            int phy = mgr->pending_phys[i];\n            if (phy >= 0 && phy < mgr->total_blocks) {\n                mgr->free_count++;\n            }\n            mgr->has_pending[i] = false;\n            mgr->pending_phys[i] = -1;\n        }\n    }\n    return true;\n}\n\nbool cow_commit(COWBlockManager *mgr)\n{\n    int i;\n    if (!mgr)\n        return false;\n\n    for (i = 0; i < mgr->total_blocks; i++) {\n        if (mgr->has_pending[i]) {\n            int old = mgr->logical_to_physical[i];\n            int new = mgr->pending_phys[i];\n\n            mgr->logical_to_physical[i] = new;\n            mgr->has_pending[i] = false;\n            mgr->pending_phys[i] = -1;\n\n            /* Free the old physical block if it existed */\n            if (old >= 0 && old < mgr->total_blocks) {\n                mgr->free_count++;\n            }\n        }\n    }\n    return true;\n}\n\nint cow_get_block_mapping(COWBlockManager *mgr, int logical)\n{\n    if (!mgr)\n        return -1;\n    if (logical < 0 || logical >= mgr->total_blocks)\n        return -1;\n\n    if (mgr->has_pending[logical])\n        return mgr->pending_phys[logical];\n    return mgr->logical_to_physical[logical];\n}\n\nint cow_get_free_count(COWBlockManager *mgr)\n{\n    if (!mgr)\n        return 0;\n    return mgr->free_count;\n}\n\nvoid cow_init(COWBlockManager *mgr, int total_blocks)\n{\n    int i;\n    if (!mgr)\n        return;\n    if (total_blocks < 0)\n        total_blocks = 0;\n    if (total_blocks > MAX_BLOCKS)\n        total_blocks = MAX_BLOCKS;\n\n    memset(mgr, 0, sizeof(*mgr));\n    mgr->total_blocks = total_blocks;\n    mgr->free_count = total_blocks;\n    for (i = 0; i < total_blocks; i++) {\n        mgr->logical_to_physical[i] = -1;\n        mgr->pending_phys[i] = -1;\n        mgr->has_pending[i] = false;\n    }\n}\n\nbool cow_read_block(COWBlockManager *mgr, int block_id, uint8_t *out)\n{\n    int phys;\n    if (!mgr || !out)\n        return false;\n    if (block_id < 0 || block_id >= mgr->total_blocks)\n        return false;\n\n    phys = cow_get_block_mapping(mgr, block_id);\n    if (phys < 0 || phys >= mgr->total_blocks)\n        return false;\n\n    memcpy(out, mgr->blocks[phys], BLOCK_SIZE);\n    return true;\n}\n\nint cow_write_block(COWBlockManager *mgr, int block_id, const uint8_t *data)\n{\n    int i, new_phy = -1;\n    if (!mgr || !data)\n        return -1;\n    if (block_id < 0 || block_id >= mgr->total_blocks)\n        return -1;\n    if (mgr->free_count <= 0)\n        return -1;\n\n    /* Find a free physical block that is not currently used */\n    for (i = 0; i < mgr->total_blocks; i++) {\n        bool used = false;\n        int j;\n        /* Check committed mappings */\n        for (j = 0; j < mgr->total_blocks; j++) {\n            if (mgr->logical_to_physical[j] == i) {\n                used = true;\n                break;\n            }\n        }\n        if (used)\n            continue;\n        /* Check pending mappings */\n        for (j = 0; j < mgr->total_blocks; j++) {\n            if (mgr->has_pending[j] && mgr->pending_phys[j] == i) {\n                used = true;\n                break;\n            }\n        }\n        if (!used) {\n            new_phy = i;\n            break;\n        }\n    }\n\n    if (new_phy == -1)\n        return -1; /* No free physical block found */\n\n    /* Copy data into the new physical block */\n    memcpy(mgr->blocks[new_phy], data, BLOCK_SIZE);\n\n    /* If there is an existing pending block for this logical, free it */\n    if (mgr->has_pending[block_id]) {\n        int old_pending = mgr->pending_phys[block_id];\n        if (old_pending >= 0 && old_pending < mgr->total_blocks) {\n            mgr->free_count++; /* release old pending block */\n        }\n    }\n\n    mgr->pending_phys[block_id] = new_phy;\n    mgr->has_pending[block_id] = true;\n    mgr->free_count--; /* allocate new block */\n\n    return new_phy;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 4,
+    "total": 4,
+    "compiled": true,
+    "output": "Test 1: COW allocates new block... PASS\nTest 2: Commit updates mapping... PASS\nTest 3: Read after commit... PASS\nTest 4: Abort restores free... PASS\n\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

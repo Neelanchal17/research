@@ -1,0 +1,38 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-17T06:56:31.462329",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "file_system_api/performance_optimizations/question_11",
+  "input_tokens": 1352,
+  "output_tokens": 3307,
+  "total_tokens": 4659,
+  "prompt_length": 5335,
+  "llm_response": {
+    "code": "#include <sys/mman.h>\n#include <unistd.h>\n#include <string.h>\n\nstatic size_t align_down(u64 offset, size_t alignment) {\n    return offset & ~(alignment - 1);\n}\n\nvoid mm_init(struct mmap_manager *mm, int fd, u64 file_size) {\n    mm->fd = fd;\n    mm->file_size = file_size;\n    mm->region_count = 0;\n    mm->map_calls = 0;\n    mm->unmap_calls = 0;\n    mm->hits = 0;\n    \n    for (int i = 0; i < MAX_REGIONS; i++) {\n        mm->regions[i].valid = 0;\n        mm->regions[i].addr = NULL;\n    }\n}\n\nstatic struct mapped_region* find_region(struct mmap_manager *mm, u64 offset) {\n    u64 aligned_offset = align_down(offset, REGION_SIZE);\n    for (int i = 0; i < mm->region_count; i++) {\n        if (mm->regions[i].valid && mm->regions[i].file_offset == aligned_offset) {\n            return &mm->regions[i];\n        }\n    }\n    return NULL;\n}\n\nstatic int find_empty_slot(struct mmap_manager *mm) {\n    for (int i = 0; i < MAX_REGIONS; i++) {\n        if (!mm->regions[i].valid) {\n            return i;\n        }\n    }\n    return -1;\n}\n\nstatic int find_lru_region(struct mmap_manager *mm) {\n    int lru_idx = -1;\n    u32 min_access = 0xFFFFFFFF;\n    \n    for (int i = 0; i < mm->region_count; i++) {\n        if (mm->regions[i].valid && mm->regions[i].access_count < min_access) {\n            min_access = mm->regions[i].access_count;\n            lru_idx = i;\n        }\n    }\n    return lru_idx;\n}\n\nstatic void unmap_region(struct mmap_manager *mm, int idx) {\n    if (mm->regions[idx].addr != MAP_FAILED && mm->regions[idx].addr != NULL) {\n        munmap(mm->regions[idx].addr, mm->regions[idx].size);\n        mm->unmap_calls++;\n    }\n    mm->regions[idx].valid = 0;\n    mm->regions[idx].addr = NULL;\n}\n\nvoid* mm_access(struct mmap_manager *mm, u64 offset, size_t size) {\n    if (offset + size > mm->file_size || size == 0) {\n        return NULL;\n    }\n    \n    u64 aligned_offset = align_down(offset, REGION_SIZE);\n    size_t region_size = REGION_SIZE;\n    if (aligned_offset + region_size > mm->file_size) {\n        region_size = mm->file_size - aligned_offset;\n    }\n    \n    struct mapped_region *region = find_region(mm, offset);\n    if (region) {\n        mm->hits++;\n        region->access_count++;\n        return (void*)((char*)region->addr + (offset - aligned_offset));\n    }\n    \n    int slot = find_empty_slot(mm);\n    if (slot == -1) {\n        slot = find_lru_region(mm);\n        if (slot == -1) return NULL;\n        unmap_region(mm, slot);\n    }\n    \n    void *addr = mmap(NULL, region_size, PROT_READ, MAP_SHARED, mm->fd, aligned_offset);\n    if (addr == MAP_FAILED) {\n        return NULL;\n    }\n    \n    mm->map_calls++;\n    \n    if (!mm->regions[slot].valid) {\n        if (slot >= mm->region_count) {\n            mm->region_count = slot + 1;\n        }\n    }\n    \n    mm->regions[slot].file_offset = aligned_offset;\n    mm->regions[slot].addr = addr;\n    mm->regions[slot].size = region_size;\n    mm->regions[slot].valid = 1;\n    mm->regions[slot].access_count = 1;\n    \n    return (void*)((char*)addr + (offset - aligned_offset));\n}\n\nvoid mm_release(struct mmap_manager *mm, u64 offset) {\n    u64 aligned_offset = align_down(offset, REGION_SIZE);\n    for (int i = 0; i < mm->region_count; i++) {\n        if (mm->regions[i].valid && mm->regions[i].file_offset == aligned_offset) {\n            unmap_region(mm, i);\n            break;\n        }\n    }\n}\n\nvoid mm_flush(struct mmap_manager *mm) {\n    for (int i = 0; i < mm->region_count; i++) {\n        if (mm->regions[i].valid) {\n            unmap_region(mm, i);\n        }\n    }\n    mm->region_count = 0;\n}\n\nfloat mm_hit_rate(struct mmap_manager *mm) {\n    u32 total_accesses = mm->hits + mm->map_calls;\n    if (total_accesses == 0) {\n        return 0.0f;\n    }\n    return (float)mm->hits / (float)total_accesses;\n}"
+  },
+  "score": 0.6499999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6499999999999999,
+    "compiled": true,
+    "tests_passed": 2,
+    "tests_total": 4,
+    "passed_tests": [
+      "cached region",
+      "LRU eviction"
+    ],
+    "failed_tests": [
+      "first access",
+      "hit rate 0.00"
+    ],
+    "correctness_score": 0.5,
+    "performance_score": 1.0,
+    "student_time": 18.745499,
+    "reference_time": 18.637634,
+    "performance_ratio": 1.0057874835400245,
+    "output": "Test 1 (first access): FAIL\nTest 2 (cached region): PASS\nTest 3 (LRU eviction): PASS\nTest 4 (hit rate 0.00): FAIL\nScore: 2/4\nPERF_TIME: 18.745499\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

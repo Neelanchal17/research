@@ -1,0 +1,23 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-13T20:40:56.090996",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "crash_consistency/debugging/question_04",
+  "input_tokens": 1215,
+  "output_tokens": 715,
+  "llm_response": {
+    "answer": "B",
+    "code": "// Fixed implementation of jbd2_journal_write with proper wrap\u2011around handling\n#include <stdio.h>\n#include <stdlib.h>\n#include <stdint.h>\n#include <stdbool.h>\n\ntypedef uint32_t u32;\n\n#define JBD2_BLOCK_SIZE 4096\n\n/* Pre\u2011declared in the harness \u2013 duplicated here only for compilation of the\n * standalone example. In the actual test the struct is already available.\n */\nstruct jbd2_journal {\n    u32 j_first;   /* First usable block in journal */\n    u32 j_last;    /* One past last usable block */\n    u32 j_head;    /* Next block to write */\n    u32 j_tail;    /* Oldest un\u2011checkpointed transaction */\n};\n\nextern void submit_bh(u32 addr, void *data);\nextern void jbd2_log_wait_for_space(struct jbd2_journal *j);\n\n/* Helper: distance from head to tail in a circular buffer.\n * Returns the number of blocks that are currently occupied.\n */\nstatic inline u32 occupied_blocks(const struct jbd2_journal *j)\n{\n    if (j->j_head >= j->j_tail)\n        return j->j_head - j->j_tail;\n    else\n        return (j->j_last - j->j_tail) + (j->j_head - j->j_first);\n}\n\n/* Helper: free space (in blocks) that can be written without overwriting\n * un\u2011checkpointed data. The buffer always keeps one block unused so that the\n * full/empty condition can be distinguished.\n */\nstatic inline u32 free_space(const struct jbd2_journal *j)\n{\n    u32 used = occupied_blocks(j);\n    u32 total = j->j_last - j->j_first;          // total usable blocks\n    return (total - used - 1);                    // leave one block gap\n}\n\nint jbd2_journal_write(struct jbd2_journal *j, void *data, size_t size)\n{\n    size_t blocks_needed = (size + JBD2_BLOCK_SIZE - 1) / JBD2_BLOCK_SIZE;\n\n    /* Ensure there is enough free space; if not, wait for checkpoint to free\n     * space and re\u2011evaluate.  The loop protects against spurious wake\u2011ups.\n     */\n    while (blocks_needed > free_space(j)) {\n        jbd2_log_wait_for_space(j);\n        /* After waiting, re\u2011check \u2013 the checkpoint routine will have advanced\n         * j_tail, increasing free space.\n         */\n    }\n\n    /* Write blocks, handling wrap\u2011around correctly. */\n    for (size_t i = 0; i < blocks_needed; ++i) {\n        submit_bh(j->j_head, (char *)data + i * JBD2_BLOCK_SIZE);\n        j->j_head++;\n        if (j->j_head == j->j_last)               // reached end of log area\n            j->j_head = j->j_first;               // wrap to start\n    }\n    return 0;\n}\n"
+  },
+  "score": 0.5,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5,
+    "mcq_correct": true,
+    "compiled": false,
+    "error": "/tmp/tmpkzupr5tn/solution.c:23:2: error: expected \u2018;\u2019 before \u2018typedef\u2019\n   23 | B\n      |  ^\n      |  ;\n......\n   30 | typedef uint32_t u32;\n      | ~~~~~~~\n/tmp/tmpkzupr5tn/solution.c: In function \u2018main\u2019:\n/tmp/tmpkzupr5tn/solution.c:100:9: warning: implicit declaration of function \u2018journal_init\u2019 [-Wimplicit-function-declaration]\n  100 |         journal_init(&j, 0, 10);\n      |         ^~~~~~~~~~~~\n/tmp/tmpkzupr5tn/solution.c:101:13: warning: implicit declaration of function \u2018journal_space_available\u2019 [-Wimplicit-function-declaration]\n  101 |         if (journal_space_available(&j) == 10) { printf(\"PASS\\n\"); passed++; }\n      |             ^~~~~~~~~~~~~~~~~~~~~~~\n/tmp/tmpkzupr5tn/solution.c:110:9: warning: implicit declaration of function \u2018journal_write\u2019; did you mean \u2018jbd2_journal_write\u2019? [-Wimplicit-function-declaration]\n  110 |         journal_write(&j, data, BLOCK_SIZE);\n      |         ^~~~~~~~~~~~~\n      |         jbd2_journal_write\n/tmp/tmpkzupr5tn/solution.c:123:14: warning: implicit declaration of function \u2018journal_can_write\u2019 [-Wimplicit-function-declaration]\n  123 |         if (!journal_can_write(&j, 1)) { printf(\"PASS\\n\"); passed++; }\n      |              ^~~~~~~~~~~~~~~~~\n/tmp/tmpkzupr5tn/solution.c:134:9: warning: implicit declaration of function \u2018journal_checkpoint\u2019 [-Wimplicit-function-declaration]\n  134 |         journal_checkpoint(&j, 2);\n      |         ^~~~~~~~~~~~~~~~~~\n"
+  },
+  "error": null,
+  "prompt_length": 3973,
+  "total_tokens": 1930
+}

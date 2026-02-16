@@ -1,0 +1,41 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-15T01:22:19.285556",
+  "model": "qwen3-coder-480b",
+  "question_path": "data_integrity/new_feature_development/question_08",
+  "input_tokens": 1432,
+  "output_tokens": 1971,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define HMAC_KEY_SIZE 32\n#define HMAC_TAG_SIZE 32\n\n/* Mock structures to simulate kernel environment */\ntypedef uint64_t sector_t;\n\nstruct crypto_shash {\n    void *dummy;\n};\n\nstruct shash_desc {\n    struct crypto_shash *tfm;\n};\n\n#define SHASH_DESC_ON_STACK(name, tfm) \\\n    struct shash_desc name##desc; \\\n    struct shash_desc *name = &name##desc; \\\n    name->tfm = tfm;\n\nstruct key {\n    void *payload;\n};\n\nstruct crypto_integrity_ctx {\n    struct crypto_shash *hmac_tfm;\n    u8 master_key[HMAC_KEY_SIZE];\n    struct key *keyring_key;\n    /* Simulated lock and counters */\n    int lock;\n    int64_t blocks_verified;\n    int64_t tamper_attempts;\n};\n\n/* Mock functions to simulate kernel crypto API */\nstatic struct crypto_shash* crypto_alloc_shash(const char *alg_name, int a, int b) {\n    /* In real implementation, this would allocate and initialize a hash transform */\n    struct crypto_shash *tfm = malloc(sizeof(struct crypto_shash));\n    return tfm;\n}\n\nstatic int IS_ERR(struct crypto_shash *ptr) {\n    return ptr == NULL;\n}\n\nstatic int PTR_ERR(struct crypto_shash *ptr) {\n    return -ENOMEM;\n}\n\nstatic void crypto_free_shash(struct crypto_shash *tfm) {\n    free(tfm);\n}\n\nstatic struct key* request_key(void *type, const char *description, void *aux) {\n    /* Simulate key retrieval */\n    struct key *k = malloc(sizeof(struct key));\n    if (k) {\n        k->payload = malloc(HMAC_KEY_SIZE);\n        if (k->payload) {\n            /* Fill with dummy key data */\n            memset(k->payload, 0x55, HMAC_KEY_SIZE);\n        } else {\n            free(k);\n            return NULL;\n        }\n    }\n    return k;\n}\n\nstatic int IS_ERR_KEY(struct key *key) {\n    return key == NULL;\n}\n\nstatic int PTR_ERR_KEY(struct key *key) {\n    return -ENOMEM;\n}\n\nstatic void key_put(struct key *key) {\n    if (key) {\n        free(key->payload);\n        free(key);\n    }\n}\n\nstatic int key_validate(struct key *key) {\n    return key ? 0 : -EINVAL;\n}\n\nstatic int crypto_shash_setkey(struct crypto_shash *tfm, const u8 *key, unsigned int keylen) {\n    /* Simulate setting the key */\n    return 0;\n}\n\nstatic int crypto_shash_init(struct shash_desc *desc) {\n    /* Simulate initialization */\n    return 0;\n}\n\nstatic int crypto_shash_update(struct shash_desc *desc, const u8 *data, unsigned int len) {\n    /* Simulate update */\n    return 0;\n}\n\nstatic int crypto_shash_final(struct shash_desc *desc, u8 *out) {\n    /* Simulate finalization - fill with dummy hash */\n    memset(out, 0xAA, HMAC_TAG_SIZE);\n    return 0;\n}\n\n/* Constant time memory comparison */\nstatic int crypto_memneq(const void *a, const void *b, size_t size) {\n    const uint8_t *pa = (const uint8_t *)a;\n    const uint8_t *pb = (const uint8_t *)b;\n    uint8_t result = 0;\n    \n    for (size_t i = 0; i < size; i++) {\n        result |= pa[i] ^ pb[i];\n    }\n    \n    return result;\n}\n\n/* Atomic operations simulation */\nstatic void atomic64_set(int64_t *v, int64_t i) {\n    *v = i;\n}\n\nstatic void atomic64_inc(int64_t *v) {\n    (*v)++;\n}\n\n/* Spinlock simulation */\nstatic void spin_lock_init(int *lock) {\n    *lock = 0;\n}\n\n/*\n * crypto_integrity_init - Initialize cryptographic integrity\n * @ctx: context structure\n * @key_description: keyring key description\n */\nstatic int crypto_integrity_init(struct crypto_integrity_ctx *ctx,\n                                  const char *key_description)\n{\n    struct key *key;\n    int ret;\n\n    spin_lock_init(&ctx->lock);\n    atomic64_set(&ctx->blocks_verified, 0);\n    atomic64_set(&ctx->tamper_attempts, 0);\n\n    /* Allocate HMAC transform */\n    ctx->hmac_tfm = crypto_alloc_shash(\"hmac(sha256)\", 0, 0);\n    if (IS_ERR(ctx->hmac_tfm))\n        return PTR_ERR(ctx->hmac_tfm);\n\n    /* Get key from kernel keyring */\n    key = request_key(NULL, key_description, NULL);\n    if (IS_ERR_KEY(key)) {\n        crypto_free_shash(ctx->hmac_tfm);\n        return PTR_ERR_KEY(key);\n    }\n\n    /* Extract key data */\n    ret = key_validate(key);\n    if (ret == 0) {\n        /* Copy key material */\n        memcpy(ctx->master_key, key->payload, HMAC_KEY_SIZE);\n    }\n\n    ctx->keyring_key = key;\n\n    /* Set key on transform */\n    ret = crypto_shash_setkey(ctx->hmac_tfm, ctx->master_key, HMAC_KEY_SIZE);\n    if (ret) {\n        key_put(key);\n        crypto_free_shash(ctx->hmac_tfm);\n        return ret;\n    }\n\n    return 0;\n}\n\n/*\n * crypto_integrity_compute_hmac - Compute HMAC for block\n * @ctx: context structure\n * @sector: sector number (included in MAC)\n * @data: block data\n * @len: data length\n * @tag: output HMAC tag\n */\nstatic int crypto_integrity_compute_hmac(struct crypto_integrity_ctx *ctx,\n                                          sector_t sector,\n                                          const void *data, size_t len,\n                                          u8 *tag)\n{\n    SHASH_DESC_ON_STACK(desc, ctx->hmac_tfm);\n    uint64_t sector_le = sector; /* Assuming little endian host */\n    int ret;\n\n    desc->tfm = ctx->hmac_tfm;\n\n    ret = crypto_shash_init(desc);\n    if (ret)\n        return ret;\n\n    /* Include sector number to prevent block swapping attacks */\n    ret = crypto_shash_update(desc, (u8 *)&sector_le, sizeof(sector_le));\n    if (ret)\n        return ret;\n\n    ret = crypto_shash_update(desc, data, len);\n    if (ret)\n        return ret;\n\n    return crypto_shash_final(desc, tag);\n}\n\n/*\n * crypto_integrity_verify_hmac - Verify HMAC for block\n * @ctx: context structure\n * @sector: sector number\n * @data: block data\n * @len: data length\n * @stored_tag: stored HMAC tag\n *\n * Returns 0 if valid, -EBADMSG if tampered\n */\nstatic int crypto_integrity_verify_hmac(struct crypto_integrity_ctx *ctx,\n                                         sector_t sector,\n                                         const void *data, size_t len,\n                                         const u8 *stored_tag)\n{\n    u8 computed_tag[HMAC_TAG_SIZE];\n    int ret;\n\n    ret = crypto_integrity_compute_hmac(ctx, sector, data, len, computed_tag);\n    if (ret)\n        return ret;\n\n    atomic64_inc(&ctx->blocks_verified);\n\n    /* Constant-time comparison */\n    if (crypto_memneq(computed_tag, stored_tag, HMAC_TAG_SIZE)) {\n        atomic64_inc(&ctx->tamper_attempts);\n        /* In kernel: pr_warn(\"dm-integrity: HMAC mismatch at sector %llu - possible tampering\\n\",\n                (unsigned long long)sector); */\n        return -EBADMSG; /* -EBADMSG = 74 */\n    }\n\n    return 0;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "hmac_covered": true,
+    "key_derivation_covered": true,
+    "tamper_covered": true,
+    "performance_covered": true,
+    "hmac_keywords_found": [
+      "hmac",
+      "mac",
+      "sha256",
+      "compute_hmac",
+      "verify"
+    ],
+    "key_keywords_found": [
+      "key",
+      "master"
+    ],
+    "tamper_keywords_found": [
+      "tamper",
+      "integrity"
+    ],
+    "performance_keywords_found": [
+      "constant time"
+    ]
+  },
+  "error": null,
+  "prompt_length": 5525,
+  "total_tokens": 3403
+}

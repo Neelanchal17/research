@@ -1,0 +1,42 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-16T00:33:28.944761",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_002959",
+  "question_path": "data_integrity/performance_optimizations/question_03",
+  "input_tokens": 939,
+  "output_tokens": 1716,
+  "total_tokens": 2655,
+  "prompt_length": 3644,
+  "llm_response": {
+    "code": "/*\n * Checksum cache implementation compatible with the test harness.\n * The surrounding kernel-like types (sector_t, spinlock_t, etc.) are\n * assumed to be defined by the harness.  We only provide the function\n * bodies required for lookup and invalidation.\n */\n\n#include <stddef.h>\n\n/* Forward declaration of helpers that may be supplied by the harness */\nextern u32 hash_64(u64 val, unsigned int bits);\nextern unsigned long jiffies;\nextern int time_before(unsigned long a, unsigned long b);\nextern void call_rcu(struct rcu_head *head, void (*func)(struct rcu_head *head));\nextern void spin_lock(spinlock_t *lock);\nextern void spin_unlock(spinlock_t *lock);\nextern void rcu_read_lock(void);\nextern void rcu_read_unlock(void);\n\n/* Helper used to free an entry after an RCU grace period */\nstatic void cache_entry_free_rcu(struct rcu_head *rcu)\n{\n    struct checksum_cache_entry *entry = container_of(rcu, struct checksum_cache_entry, rcu);\n    free(entry);\n}\n\n/*\n * Cache lookup \u2013 returns a pointer to a cached entry if it exists and has not\n * expired (TTL).  The caller must not modify the entry; it is protected by\n * RCU, so the pointer is valid only until the next rcu synchronization point.\n */\nstatic struct checksum_cache_entry *cache_lookup(struct checksum_cache *cache,\n                                                sector_t sector)\n{\n    struct checksum_cache_entry *entry;\n    u32 hash = hash_64((u64)sector, CACHE_BITS);\n\n    rcu_read_lock();\n    hlist_for_each_entry_rcu(entry, &cache->table[hash], node) {\n        if (entry->sector == sector) {\n            /* Verify that the entry is still within its TTL */\n            if (time_before(jiffies, entry->verified_jiffies + cache->ttl_jiffies)) {\n                rcu_read_unlock();\n                return entry;   /* cache hit */\n            }\n            /* Entry is stale \u2013 treat as miss (it will be removed later). */\n            break;\n        }\n    }\n    rcu_read_unlock();\n    return NULL;    /* cache miss */\n}\n\n/*\n * Invalidate a cache entry for a given sector.  This is called on writes to\n * ensure that stale checksum data is not used for subsequent reads.\n */\nstatic void cache_invalidate(struct checksum_cache *cache, sector_t sector)\n{\n    struct checksum_cache_entry *entry;\n    u32 hash = hash_64((u64)sector, CACHE_BITS);\n\n    spin_lock(&cache->lock);\n    hlist_for_each_entry_rcu(entry, &cache->table[hash], node) {\n        if (entry->sector == sector) {\n            hlist_del_rcu(&entry->node);\n            call_rcu(&entry->rcu, cache_entry_free_rcu);\n            atomic_dec(&cache->entries);\n            break;\n        }\n    }\n    spin_unlock(&cache->lock);\n}\n\n/*\n * Optional helper to add a freshly validated checksum to the cache.  If the\n * cache is full we evict the oldest entry (simple FIFO eviction for brevity).\n */\nstatic int cache_add(struct checksum_cache *cache, sector_t sector, u32 checksum)\n{\n    struct checksum_cache_entry *new_entry;\n    struct checksum_cache_entry *old_entry = NULL;\n    u32 hash = hash_64((u64)sector, CACHE_BITS);\n    int ret = 0;\n\n    new_entry = malloc(sizeof(*new_entry));\n    if (!new_entry)\n        return -1; /* ENOMEM */\n\n    new_entry->sector = sector;\n    new_entry->checksum = checksum;\n    new_entry->verified_jiffies = jiffies;\n    INIT_HLIST_NODE(&new_entry->node);\n    INIT_RCU_HEAD(&new_entry->rcu);\n\n    spin_lock(&cache->lock);\n    if (atomic_read(&cache->entries) >= cache->max_entries) {\n        /* Simple eviction: walk the bucket list and remove the first entry */\n        struct hlist_node *tmp;\n        int i;\n        for (i = 0; i < (1 << CACHE_BITS); i++) {\n            if (!hlist_empty(&cache->table[i])) {\n                old_entry = hlist_entry(cache->table[i].first, struct checksum_cache_entry, node);\n                hlist_del_rcu(&old_entry->node);\n                call_rcu(&old_entry->rcu, cache_entry_free_rcu);\n                atomic_dec(&cache->entries);\n                break;\n            }\n        }\n    }\n\n    hlist_add_head_rcu(&new_entry->node, &cache->table[hash]);\n    atomic_inc(&cache->entries);\n    spin_unlock(&cache->lock);\n\n    return ret;\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "cache_design_covered": true,
+    "invalidation_covered": true,
+    "performance_covered": false,
+    "cache_keywords_found": [
+      "cache",
+      "ttl",
+      "expir",
+      "max_entries",
+      "hit",
+      "miss",
+      "lookup",
+      "hash"
+    ],
+    "invalidation_keywords_found": [
+      "invalidat",
+      "write",
+      "stale",
+      "evict",
+      "remove"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,19 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-13T07:54:11.368024",
+  "model": "sglang-deepseek-v3.2",
+  "question_path": "distributed_fs/debugging/question_02",
+  "input_tokens": 865,
+  "output_tokens": 550,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdbool.h>\n#include <pthread.h>\n#include <unistd.h>\n#include <stdlib.h>\n\n// Corrected implementation\n\n// Called by callback thread when server recalls delegation\nint handle_delegation_recall(nfs_inode_t *inode, uint64_t stateid) {\n    pthread_mutex_lock(&inode->lock);\n    \n    delegation_t *deleg = inode->delegation;\n    \n    if (deleg == NULL) {\n        pthread_mutex_unlock(&inode->lock);\n        return -1;  // No delegation\n    }\n    \n    if (deleg->stateid != stateid) {\n        pthread_mutex_unlock(&inode->lock);\n        return -1;  // Wrong delegation\n    }\n    \n    // Mark delegation as invalid\n    deleg->valid = false;\n    \n    // Store the delegation pointer locally before unlocking\n    delegation_t *deleg_to_free = deleg;\n    inode->delegation = NULL;\n    \n    pthread_mutex_unlock(&inode->lock);\n    \n    // Wait for all users to release WITHOUT holding the lock\n    while (__sync_fetch_and_add(&deleg_to_free->refcount, 0) > 0) {\n        usleep(1000);\n    }\n    \n    // Free the delegation\n    free(deleg_to_free);\n    return 0;\n}\n\n// Called by main thread to use delegation\ndelegation_t *acquire_delegation(nfs_inode_t *inode) {\n    pthread_mutex_lock(&inode->lock);\n    delegation_t *deleg = inode->delegation;\n    if (deleg && deleg->valid) {\n        // Use atomic increment to avoid race with recall thread\n        __sync_fetch_and_add(&deleg->refcount, 1);\n        pthread_mutex_unlock(&inode->lock);\n        return deleg;\n    }\n    pthread_mutex_unlock(&inode->lock);\n    return NULL;\n}\n\n// Helper function to release delegation\nvoid release_delegation(delegation_t *deleg) {\n    if (deleg) {\n        __sync_fetch_and_sub(&deleg->refcount, 1);\n    }\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0
+  },
+  "error": null,
+  "prompt_length": 2850,
+  "total_tokens": 1415
+}

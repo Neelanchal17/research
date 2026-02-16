@@ -1,0 +1,25 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T16:10:19.886527",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "fast_file_system/basic_implementation/question_03",
+  "input_tokens": 1064,
+  "output_tokens": 2231,
+  "total_tokens": 3295,
+  "prompt_length": 4286,
+  "llm_response": {
+    "code": "/*\n * Fragment allocator implementation \u2013 ext2 style fragments.\n * Each block is 4KB and consists of 8 fragments of 512 bytes.\n * The allocator maintains a bitmap per block where a bit set to 1\n * indicates the fragment is allocated.\n */\n\n#include <stddef.h>\n#include <limits.h>\n\n/* Initialize the fragment allocator: all fragments are free. */\nvoid frag_init(struct frag_allocator *fa)\n{\n    if (!fa)\n        return;\n\n    fa->num_blocks = MAX_BLOCKS;\n    fa->total_free_frags = MAX_BLOCKS * FRAGS_PER_BLOCK;\n\n    for (int i = 0; i < MAX_BLOCKS; ++i) {\n        fa->blocks[i].frag_bitmap = 0;                 /* all free */\n        fa->blocks[i].free_frags = FRAGS_PER_BLOCK;    /* full block free */\n    }\n}\n\n/* Helper: create a mask of length \"len\" bits starting at \"offset\" */\nstatic inline uint8_t mask_bits(int len, int offset)\n{\n    /* len is guaranteed 1..8, offset 0..7, and offset+len <=8 */\n    return (uint8_t)(((1U << len) - 1U) << offset);\n}\n\n/* Allocate contiguous fragments. */\nint frag_alloc(struct frag_allocator *fa, int num_frags)\n{\n    if (!fa || num_frags <= 0 || num_frags > FRAGS_PER_BLOCK)\n        return -1;\n\n    if (fa->total_free_frags < num_frags)\n        return -1;\n\n    for (int blk = 0; blk < fa->num_blocks; ++blk) {\n        struct fragment_block *fb = &fa->blocks[blk];\n        if (fb->free_frags < num_frags)\n            continue;   /* not enough free fragments in this block */\n\n        /* Scan for a run of num_frags zero bits */\n        for (int off = 0; off <= FRAGS_PER_BLOCK - num_frags; ++off) {\n            uint8_t m = mask_bits(num_frags, off);\n            if ((fb->frag_bitmap & m) == 0) {\n                /* allocate */\n                fb->frag_bitmap |= m;\n                fb->free_frags -= num_frags;\n                fa->total_free_frags -= num_frags;\n                return blk * FRAGS_PER_BLOCK + off;\n            }\n        }\n    }\n    return -1;  /* no suitable run found */\n}\n\n/* Free previously allocated fragments. */\nvoid frag_free(struct frag_allocator *fa, int frag_addr, int num_frags)\n{\n    if (!fa || num_frags <= 0 || num_frags > FRAGS_PER_BLOCK)\n        return;\n\n    if (frag_addr < 0)\n        return;\n\n    int blk = frag_addr / FRAGS_PER_BLOCK;\n    int off = frag_addr % FRAGS_PER_BLOCK;\n\n    if (blk >= fa->num_blocks)\n        return; /* out of range */\n\n    if (off + num_frags > FRAGS_PER_BLOCK)\n        return; /* spans block boundary \u2013 invalid for this simple allocator */\n\n    struct fragment_block *fb = &fa->blocks[blk];\n    uint8_t m = mask_bits(num_frags, off);\n\n    /* Clear the bits (even if they were already clear \u2013 idempotent) */\n    fb->frag_bitmap &= (uint8_t)~m;\n    fb->free_frags += num_frags;\n    fa->total_free_frags += num_frags;\n}\n\n/* Expand an existing allocation in place. */\nint frag_expand(struct frag_allocator *fa, int frag_addr, int old_count, int new_count)\n{\n    if (!fa || old_count <= 0 || new_count <= old_count || new_count > FRAGS_PER_BLOCK)\n        return -1;\n\n    if (frag_addr < 0)\n        return -1;\n\n    int blk = frag_addr / FRAGS_PER_BLOCK;\n    int off = frag_addr % FRAGS_PER_BLOCK;\n\n    if (blk >= fa->num_blocks)\n        return -1;\n\n    /* The original allocation must fit in the block */\n    if (off + old_count > FRAGS_PER_BLOCK)\n        return -1;\n\n    /* New allocation must also stay within the same block */\n    if (off + new_count > FRAGS_PER_BLOCK)\n        return -1;\n\n    struct fragment_block *fb = &fa->blocks[blk];\n    int extra = new_count - old_count;\n    int extra_start = off + old_count;\n\n    uint8_t extra_mask = mask_bits(extra, extra_start);\n\n    if ((fb->frag_bitmap & extra_mask) != 0)\n        return -1;  /* required fragments are not free */\n\n    /* Allocate the extra fragments */\n    fb->frag_bitmap |= extra_mask;\n    fb->free_frags -= extra;\n    fa->total_free_frags -= extra;\n\n    return frag_addr;   /* expansion succeeded, address unchanged */\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "passed": 4,
+    "total": 4,
+    "output": "Test 1 (alloc 1): PASS\nTest 2 (alloc 3): PASS\nTest 3 (free/reuse): PASS\nTest 4 (expand): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

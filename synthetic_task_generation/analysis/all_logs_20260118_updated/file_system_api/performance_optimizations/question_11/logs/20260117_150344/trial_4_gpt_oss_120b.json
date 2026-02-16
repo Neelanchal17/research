@@ -1,0 +1,38 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T15:28:02.421543",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "file_system_api/performance_optimizations/question_11",
+  "input_tokens": 1357,
+  "output_tokens": 2252,
+  "total_tokens": 3609,
+  "prompt_length": 5335,
+  "llm_response": {
+    "code": "#include <stdlib.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <stdbool.h>\n\n/* The structures and types are defined by the test harness. */\n/* We only implement the required functions. */\n\n/* Helper: align offset down to REGION_SIZE boundary */\nstatic inline u64 align_down(u64 offset)\n{\n    return offset & ~((u64)REGION_SIZE - 1ULL);\n}\n\nvoid mm_init(struct mmap_manager *mm, int fd, u64 file_size)\n{\n    int i;\n    if (!mm)\n        return;\n    mm->fd = fd;\n    mm->file_size = file_size;\n    mm->region_count = 0;\n    mm->map_calls = 0;\n    mm->unmap_calls = 0;\n    mm->hits = 0;\n    for (i = 0; i < MAX_REGIONS; ++i) {\n        mm->regions[i].file_offset = 0ULL;\n        mm->regions[i].addr = NULL;\n        mm->regions[i].size = 0;\n        mm->regions[i].valid = 0;\n        mm->regions[i].access_count = 0;\n    }\n}\n\nvoid *mm_access(struct mmap_manager *mm, u64 offset, size_t size)\n{\n    static u32 global_counter = 1; /* start at 1 to avoid zero */\n    u64 region_off;\n    int i, free_idx = -1;\n    struct mapped_region *reg;\n\n    if (!mm)\n        return NULL;\n\n    /* bounds check */\n    if (offset + (u64)size > mm->file_size)\n        return NULL;\n\n    region_off = align_down(offset);\n\n    /* Search for existing mapping */\n    for (i = 0; i < MAX_REGIONS; ++i) {\n        reg = &mm->regions[i];\n        if (reg->valid && reg->file_offset == region_off) {\n            /* cache hit */\n            mm->hits++;\n            reg->access_count = global_counter++;\n            return (void *)((char *)reg->addr + (offset - region_off));\n        }\n        if (!reg->valid && free_idx == -1)\n            free_idx = i; /* remember first free slot */\n    }\n\n    /* Not found \u2013 need to map a new region */\n    if (free_idx == -1) {\n        /* No free slot \u2013 evict LRU */\n        u32 lru = UINT32_MAX;\n        int lru_idx = -1;\n        for (i = 0; i < MAX_REGIONS; ++i) {\n            reg = &mm->regions[i];\n            if (reg->valid && reg->access_count < lru) {\n                lru = reg->access_count;\n                lru_idx = i;\n            }\n        }\n        if (lru_idx == -1)\n            return NULL; /* should not happen */\n        /* Evict */\n        reg = &mm->regions[lru_idx];\n        free_idx = lru_idx;\n        if (reg->addr)\n            free(reg->addr);\n        mm->unmap_calls++;\n        reg->addr = NULL;\n        reg->valid = 0;\n        mm->region_count--; /* will be incremented again after mapping */\n    }\n\n    /* Map the new region */\n    reg = &mm->regions[free_idx];\n    reg->addr = malloc(REGION_SIZE);\n    if (!reg->addr) {\n        /* allocation failure */\n        return NULL;\n    }\n    reg->file_offset = region_off;\n    reg->size = REGION_SIZE;\n    reg->valid = 1;\n    reg->access_count = global_counter++;\n    mm->map_calls++;\n    mm->region_count++;\n\n    return (void *)((char *)reg->addr + (offset - region_off));\n}\n\nvoid mm_release(struct mmap_manager *mm, u64 offset)\n{\n    int i;\n    u64 region_off;\n    struct mapped_region *reg;\n\n    if (!mm)\n        return;\n\n    region_off = align_down(offset);\n\n    for (i = 0; i < MAX_REGIONS; ++i) {\n        reg = &mm->regions[i];\n        if (reg->valid && reg->file_offset == region_off) {\n            if (reg->addr)\n                free(reg->addr);\n            mm->unmap_calls++;\n            reg->addr = NULL;\n            reg->valid = 0;\n            reg->size = 0;\n            mm->region_count--;\n            break;\n        }\n    }\n}\n\nvoid mm_flush(struct mmap_manager *mm)\n{\n    int i;\n    struct mapped_region *reg;\n\n    if (!mm)\n        return;\n\n    for (i = 0; i < MAX_REGIONS; ++i) {\n        reg = &mm->regions[i];\n        if (reg->valid) {\n            if (reg->addr)\n                free(reg->addr);\n            mm->unmap_calls++;\n            reg->addr = NULL;\n            reg->valid = 0;\n            reg->size = 0;\n        }\n    }\n    mm->region_count = 0;\n}\n\nfloat mm_hit_rate(struct mmap_manager *mm)\n{\n    int total;\n    if (!mm)\n        return 0.0f;\n    total = mm->hits + mm->map_calls;\n    if (total == 0)\n        return 0.0f;\n    return (float)mm->hits / (float)total;\n}\n"
+  },
+  "score": 0.825,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.825,
+    "compiled": true,
+    "tests_passed": 3,
+    "tests_total": 4,
+    "passed_tests": [
+      "cached region",
+      "LRU eviction",
+      "hit rate 0.96"
+    ],
+    "failed_tests": [
+      "first access"
+    ],
+    "correctness_score": 0.75,
+    "performance_score": 1.0,
+    "student_time": 19.445365,
+    "reference_time": 19.179386,
+    "performance_ratio": 1.0138679621964957,
+    "output": "Test 1 (first access): FAIL\nTest 2 (cached region): PASS\nTest 3 (LRU eviction): PASS\nTest 4 (hit rate 0.96): PASS\nScore: 3/4\nPERF_TIME: 19.445365\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

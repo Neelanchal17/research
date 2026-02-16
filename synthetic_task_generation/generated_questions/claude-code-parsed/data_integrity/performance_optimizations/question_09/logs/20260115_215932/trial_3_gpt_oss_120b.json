@@ -1,0 +1,35 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-15T22:03:49.520853",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "data_integrity/performance_optimizations/question_09",
+  "input_tokens": 992,
+  "output_tokens": 1646,
+  "total_tokens": 2638,
+  "prompt_length": 4197,
+  "llm_response": {
+    "code": "/*\n * Lazy checksum verification implementation (user\u2011space compatible).\n *\n * The test harness provides the definitions for the following structs:\n *   struct lazy_verified_block {\n *       struct page *page;\n *       uint32_t stored_checksum;\n *       bool verified;\n *       bool valid;\n *       spinlock_t lock;   // treated as an atomic_flag in this implementation\n *   };\n *\n *   struct lazy_read_ctx { ... }  // not needed for the functions below\n *\n * The code below implements the three required functions using only\n * standard C library facilities.  Thread\u2011safety is achieved with a\n * C11 atomic_flag that mimics a spinlock.\n */\n\n#include <stdlib.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <stdatomic.h>\n\n/* Forward declaration of crc32 \u2013 the harness supplies the real implementation. */\nextern uint32_t crc32(uint32_t crc, const void *buf, size_t len);\n\n/* The kernel uses PAGE_SIZE; the harness defines it as a macro. */\n#ifndef PAGE_SIZE\n# define PAGE_SIZE 4096\n#endif\n\n/* Helper macros to emulate the kernel spinlock API with an atomic_flag. */\n#define spin_lock_init(lock)   atomic_flag_clear(lock)\n#define spin_lock_irqsave(lock, flags)   do { \\\n        (void)(flags); \\\n        while (atomic_flag_test_and_set(lock)) /* busy\u2011wait */ ; \\\n    } while (0)\n#define spin_unlock_irqrestore(lock, flags)   atomic_flag_clear(lock)\n\n/*\n * lazy_block_alloc - Allocate a lazy verification wrapper.\n * @page:     Page that holds the data.\n * @checksum: Stored checksum for the page.\n *\n * Returns a pointer to a newly allocated struct lazy_verified_block, or\n * NULL on allocation failure. The wrapper is zero\u2011initialised except for\n * the fields that are explicitly set.\n */\nstatic struct lazy_verified_block *lazy_block_alloc(struct page *page,\n                                                     uint32_t checksum)\n{\n    struct lazy_verified_block *block;\n\n    block = (struct lazy_verified_block *)malloc(sizeof(*block));\n    if (!block)\n        return NULL;\n\n    block->page = page;\n    block->stored_checksum = checksum;\n    block->verified = false;\n    block->valid = false;\n    /* Initialise the \"spinlock\" \u2013 an atomic_flag. */\n    spin_lock_init(&block->lock);\n\n    return block;\n}\n\n/*\n * lazy_block_verify - Verify the checksum of a block on first use.\n * @block: Lazy verification wrapper.\n *\n * The function is thread\u2011safe: only the first caller performs the actual\n * CRC computation, while subsequent callers observe the cached result.\n * Returns true if the stored checksum matches the computed one, false\n * otherwise.\n */\nstatic bool lazy_block_verify(struct lazy_verified_block *block)\n{\n    unsigned long flags = 0;   /* placeholder \u2013 not used in this user\u2011space version */\n    bool result;\n\n    /* Acquire the spinlock (busy\u2011wait). */\n    spin_lock_irqsave(&block->lock, flags);\n\n    if (!block->verified) {\n        /* The page data is assumed to be directly accessible via the page pointer.\n         * In the kernel this would be done with kmap_atomic/kunmap_atomic; here\n         * we simply treat the page pointer as a buffer. */\n        void *data = (void *)block->page;\n        uint32_t computed = crc32(0, data, PAGE_SIZE);\n        block->valid = (computed == block->stored_checksum);\n        block->verified = true;\n    }\n\n    result = block->valid;\n\n    spin_unlock_irqrestore(&block->lock, flags);\n    return result;\n}\n\n/*\n * lazy_block_get_data - Retrieve the page, optionally forcing verification.\n * @block:        Lazy verification wrapper.\n * @force_verify: If true, verification is performed before the page is\n *                returned.  If verification fails, NULL is returned.\n *\n * Returns the page pointer on success, or NULL if verification fails.\n */\nstatic struct page *lazy_block_get_data(struct lazy_verified_block *block,\n                                         bool force_verify)\n{\n    if (force_verify && !block->verified) {\n        if (!lazy_block_verify(block))\n            return NULL;  /* Corruption detected */\n    }\n    return block->page;\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "lazy_pattern_covered": true,
+    "security_covered": true,
+    "performance_covered": false,
+    "lazy_keywords_found": [
+      "lazy",
+      "verify",
+      "_verified",
+      "get_data"
+    ],
+    "security_keywords_found": [
+      "before",
+      "use"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

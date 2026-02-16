@@ -1,0 +1,116 @@
+# Task: Linux md RAID Capacity Calculation Issue
+
+## Background
+RAID capacity calculations involve multiplying disk counts by disk sizes to determine total and usable capacity. Modern disks can be multiple terabytes each, and arrays may contain many disks. Proper use of integer types is essential to avoid arithmetic issues when dealing with large capacity values. Using 64-bit types (u64/sector_t) and ensuring proper type promotion throughout the calculation chain is essential for correct capacity reporting.
+
+In the Linux kernel, RAID capacity is tracked using `sector_t` (64-bit on most platforms) in `drivers/md/md.h`. The `mddev->array_sectors` field stores total array size, and capacity calculations in `md_run()` use 64-bit arithmetic.
+
+**Language:** C (Linux Kernel Module Style)
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** RAID, Integer Overflow, Capacity Calculation, Linux md
+
+**Linux Source Files to Reference:**
+- `drivers/md/md.c` - Array capacity calculations
+- `drivers/md/md.h` - sector_t and array_sectors
+- `drivers/md/raid5.c` - RAID-5 capacity calculation
+
+## Context
+Hot spare fails to activate when a drive in the array fails. Manual intervention is needed to start the rebuild process.
+
+
+## Buggy Code
+
+```c
+ 1  #ifndef __KERNEL__
+ 2  #include <stdio.h>
+ 3  #include <stdlib.h>
+ 4  #include <string.h>
+ 5  #include <stdint.h>
+ 6  #include <stdbool.h>
+ 7
+ 8  typedef uint8_t  u8;
+ 9  typedef uint32_t u32;
+10  typedef uint64_t u64;
+11  typedef int32_t  s32;
+12
+13  #define KiB (1024ULL)
+14  #define MiB (1024ULL * KiB)
+15  #define GiB (1024ULL * MiB)
+16  #define TiB (1024ULL * GiB)
+17
+18  #endif
+19
+20  typedef enum { RAID_0, RAID_1, RAID_5, RAID_6 } RaidLevel;
+21
+22  struct raid_config {
+23      RaidLevel level;
+24      s32 num_disks;
+25      s32 disk_size_gb;
+26  };
+27
+28  u64 calculate_capacity(RaidConfig *cfg) {
+29      int total_disk_bytes = cfg->num_disks * cfg->disk_size_gb * GiB;
+30
+31      switch (cfg->level) {
+32          case RAID_0:
+33              return total_disk_bytes;
+34          case RAID_1:
+35              return total_disk_bytes / 2;
+36          case RAID_5:
+37              return (cfg->num_disks - 1) * cfg->disk_size_gb * GiB;
+38          case RAID_6:
+39              return (cfg->num_disks - 2) * cfg->disk_size_gb * GiB;
+40      }
+41      return 0;
+42  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Spare drive detection error at line 24
+B) Integer overflow at line 29 - uses int type which overflows for large capacities
+C) Drive slot mapping wrong at line 31
+D) SMART threshold misconfigured at line 37
+
+## Part 2 - FIX_IMPLEMENTATION
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+struct raid_config {
+    RaidLevel level;
+    int num_disks;
+    int disk_size_gb;
+};
+
+/* Function prototypes */
+
+/**
+ * calculate_capacity - Calculate the usable capacity of a RAID array in bytes.
+ * @param cfg Pointer to the raid_config structure specifying RAID level and disk configuration
+ * @return Usable capacity in bytes for the given RAID configuration
+ */
+uint64_t calculate_capacity(struct raid_config *cfg);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.

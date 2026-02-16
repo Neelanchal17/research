@@ -1,0 +1,27 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-16T12:04:44.489459",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "fast_file_system/debugging/question_12",
+  "input_tokens": 1108,
+  "output_tokens": 1718,
+  "total_tokens": 2826,
+  "prompt_length": 3976,
+  "llm_response": {
+    "answer": "The bug is in the backup\u2011superblock location calculation:\u202fext2_get_backup_sb_location() multiplies the group number by EXT2_SUPERBLOCK_SIZE (which is just 1 block) instead of the size of a block group. The calculation on line\u202f13 should use EXT2_BLOCKS_PER_GROUP, i.e. the offset = bg_num * EXT2_BLOCKS_PER_GROUP.",
+    "code": "/* Quota management implementation */\n#include <stdlib.h>\n#include <string.h>\n#include <errno.h>\n\n/* Pre\u2011declared types and structs are assumed to be present */\n/*\ntypedef uint64_t u64;\ntypedef uint32_t u32;\n*/\n\n/* Helper: find a quota entry; returns pointer or NULL */\nstatic struct quota *find_quota(struct quota_manager *mgr, uint64_t uid)\n{\n    if (!mgr || !mgr->quotas)\n        return NULL;\n    for (int i = 0; i < mgr->count; ++i) {\n        if (mgr->quotas[i].uid == uid)\n            return &mgr->quotas[i];\n    }\n    return NULL;\n}\n\n/* Retrieve a quota entry (read\u2011only) */\nstruct quota* quota_get(struct quota_manager *mgr, uint64_t uid)\n{\n    return find_quota(mgr, uid);\n}\n\n/* Ensure the manager has enough capacity for one more entry */\nstatic int ensure_capacity(struct quota_manager *mgr)\n{\n    if (mgr->count < mgr->capacity)\n        return 0; // already enough space\n    size_t new_cap = (mgr->capacity == 0) ? 4 : mgr->capacity * 2;\n    struct quota *new_buf = (struct quota *)realloc(mgr->quotas, new_cap * sizeof(*new_buf));\n    if (!new_buf)\n        return -1; // allocation failure\n    mgr->quotas = new_buf;\n    mgr->capacity = (int)new_cap;\n    return 0;\n}\n\n/* Set (or create) limits for a uid */\nint quota_set(struct quota_manager *mgr, uint64_t uid, uint64_t bytes_limit, uint32_t inodes_limit)\n{\n    if (!mgr)\n        return -1;\n\n    struct quota *q = find_quota(mgr, uid);\n    if (q) {\n        q->bytes_limit = bytes_limit;\n        q->inodes_limit = inodes_limit;\n        return 0;\n    }\n\n    // Need to add a new entry\n    if (ensure_capacity(mgr) < 0)\n        return -1; // allocation error\n\n    q = &mgr->quotas[mgr->count];\n    q->uid = uid;\n    q->bytes_used = 0;\n    q->bytes_limit = bytes_limit;\n    q->inodes_used = 0;\n    q->inodes_limit = inodes_limit;\n    mgr->count++;\n    return 0;\n}\n\n/* Check whether charging would exceed limits; does not modify state */\nint quota_check(struct quota_manager *mgr, uint64_t uid, uint64_t bytes, uint32_t inodes)\n{\n    if (!mgr)\n        return -1;\n\n    struct quota *q = find_quota(mgr, uid);\n    if (!q) {\n        // No quota entry => unlimited\n        return 0;\n    }\n\n    // Zero limit means \"no limit\" for that resource\n    if (q->bytes_limit && q->bytes_used + bytes > q->bytes_limit)\n        return -1;\n    if (q->inodes_limit && q->inodes_used + inodes > q->inodes_limit)\n        return -1;\n    return 0;\n}\n\n/* Charge usage to a quota; updates the stored counters on success */\nint quota_charge(struct quota_manager *mgr, uint64_t uid, uint64_t bytes, uint32_t inodes)\n{\n    if (!mgr)\n        return -1;\n\n    struct quota *q = find_quota(mgr, uid);\n    if (!q) {\n        // No quota entry => treated as unlimited, nothing to record\n        return 0;\n    }\n\n    // Verify limits before applying the charge\n    if (q->bytes_limit && q->bytes_used + bytes > q->bytes_limit) {\n        errno = EDQUOT; // quota exceeded\n        return -1;\n    }\n    if (q->inodes_limit && q->inodes_used + inodes > q->inodes_limit) {\n        errno = EDQUOT;\n        return -1;\n    }\n\n    q->bytes_used += bytes;\n    q->inodes_used += inodes;\n    return 0;\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "mcq_correct": false,
+    "code_compiled": true,
+    "tests_passed": 4,
+    "tests_total": 4,
+    "output": "Test 1 (set): PASS\nTest 2 (within): PASS\nTest 3 (charge): PASS\nTest 4 (exceed): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,174 @@
+## Task: Group Commit Optimization
+**Language:** C
+**Difficulty:** Hard
+**Topics:** Journaling, Group Commit, Transaction Batching
+
+Implement group commit optimization to reduce sync overhead by batching multiple transactions.
+
+**Provided Code Structure:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <time.h>
+#include <pthread.h>
+
+#define MAX_GROUP_SIZE 32
+#define MAX_WRITES_PER_TXN 16
+#define BLOCK_SIZE 4096
+
+typedef struct {
+    int block_id;
+    uint8_t data[BLOCK_SIZE];
+    size_t data_len;
+} WriteOp;
+
+typedef struct {
+    int txn_id;
+    WriteOp writes[MAX_WRITES_PER_TXN];
+    int write_count;
+    bool committed;
+    double commit_latency_ms;
+} Transaction;
+
+typedef struct {
+    int max_group_size;
+    double max_wait_ms;
+    Transaction* pending_txns[MAX_GROUP_SIZE];
+    int pending_count;
+    int next_txn_id;
+    int total_syncs;
+    int total_txns;
+    double total_latency_ms;
+    pthread_mutex_t lock;
+    pthread_cond_t group_ready;
+} GroupCommitJournal;
+
+// Required function prototypes
+void gc_journal_init(GroupCommitJournal *j, int max_group_size, double max_wait_ms);
+int gc_journal_begin(GroupCommitJournal *j);
+bool gc_journal_add_write(GroupCommitJournal *j, int txn_id, int block_id, const uint8_t *data, size_t len);
+double gc_journal_commit(GroupCommitJournal *j, int txn_id);  // Returns latency in ms
+void gc_journal_get_stats(GroupCommitJournal *j, double *avg_group_size, int *syncs_saved, double *avg_latency);
+void gc_journal_destroy(GroupCommitJournal *j);
+```
+
+**Baseline Metrics:**
+- Individual sync per transaction: 500 syncs/second for 500 txn/s workload
+- Commit latency: ~2ms per transaction (sync time)
+
+**Target Metrics:**
+- Syncs reduced by 5x: < 100 syncs/second
+- Average group size: >= 5 transactions
+- Average commit latency: <= 10ms (acceptable trade-off)
+
+**Potential Optimization Methods:**
+1. Batch pending transactions until max_group_size or max_wait_ms reached
+2. Single sync for entire group
+3. Wake all waiting transactions after group sync
+4. Track statistics for monitoring
+
+**Your Task:**
+
+```c
+__STUDENT_CODE__
+```
+
+**Test Harness:**
+
+```c
+int main() {
+    int passed = 0, total = 5;
+
+    printf("Test 1: Initialize group commit journal... ");
+    {
+        GroupCommitJournal j;
+        gc_journal_init(&j, 10, 5.0);
+        if (j.max_group_size == 10 && j.pending_count == 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        gc_journal_destroy(&j);
+    }
+
+    printf("Test 2: Begin and commit single transaction... ");
+    {
+        GroupCommitJournal j;
+        gc_journal_init(&j, 10, 5.0);
+        int t = gc_journal_begin(&j);
+        uint8_t data[] = "test";
+        gc_journal_add_write(&j, t, 0, data, 4);
+        double latency = gc_journal_commit(&j, t);
+        if (t >= 0 && latency >= 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        gc_journal_destroy(&j);
+    }
+
+    printf("Test 3: Multiple transactions batch together... ");
+    {
+        GroupCommitJournal j;
+        gc_journal_init(&j, 5, 100.0);  // Large wait time
+        // Simulate 5 transactions
+        for (int i = 0; i < 5; i++) {
+            int t = gc_journal_begin(&j);
+            uint8_t data[] = "data";
+            gc_journal_add_write(&j, t, i, data, 4);
+            gc_journal_commit(&j, t);
+        }
+        double avg_group, avg_lat;
+        int saved;
+        gc_journal_get_stats(&j, &avg_group, &saved, &avg_lat);
+        if (avg_group >= 1.0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        gc_journal_destroy(&j);
+    }
+
+    printf("Test 4: Syncs saved tracking... ");
+    {
+        GroupCommitJournal j;
+        gc_journal_init(&j, 10, 5.0);
+        for (int i = 0; i < 10; i++) {
+            int t = gc_journal_begin(&j);
+            uint8_t data[] = "x";
+            gc_journal_add_write(&j, t, i, data, 1);
+            gc_journal_commit(&j, t);
+        }
+        double avg_group, avg_lat;
+        int saved;
+        gc_journal_get_stats(&j, &avg_group, &saved, &avg_lat);
+        // Should save some syncs if batching works
+        if (saved >= 0 && j.total_syncs <= 10) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        gc_journal_destroy(&j);
+    }
+
+    printf("Test 5: Latency tracking... ");
+    {
+        GroupCommitJournal j;
+        gc_journal_init(&j, 5, 2.0);
+        for (int i = 0; i < 3; i++) {
+            int t = gc_journal_begin(&j);
+            uint8_t data[] = "test";
+            gc_journal_add_write(&j, t, i, data, 4);
+            gc_journal_commit(&j, t);
+        }
+        double avg_group, avg_lat;
+        int saved;
+        gc_journal_get_stats(&j, &avg_group, &saved, &avg_lat);
+        if (avg_lat >= 0) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+        gc_journal_destroy(&j);
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Scoring:** Total 5 points, Pass threshold 4/5 (80%)

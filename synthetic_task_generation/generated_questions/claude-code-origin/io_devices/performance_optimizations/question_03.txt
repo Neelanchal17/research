@@ -1,0 +1,219 @@
+# Performance Optimization Question 3: DMA Buffer Alignment Optimization
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** I/O Devices, DMA, Memory Alignment
+**Language:** C
+
+**Performance Metric:** Memory fragmentation ratio
+**Measurement Method:** Track wasted_bytes / total_allocated_bytes
+**Baseline:** 30% fragmentation with simple bump allocator
+**Target:** <15% fragmentation with proper alignment handling
+
+**Potential Optimization Methods:**
+- Best-fit allocation with alignment awareness
+- Free list with coalescing
+- Buddy allocator for power-of-2 sizes
+- Segregated free lists by alignment requirement
+
+**Task:**
+Implement a DMA buffer allocator that optimizes for alignment and cache efficiency
+while minimizing memory fragmentation.
+
+**Unoptimized Code:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+/* Simple bump allocator - wastes memory on alignment */
+struct bump_allocator {
+    uint8_t *pool;
+    size_t pool_size;
+    size_t offset;
+};
+
+void *bump_alloc(struct bump_allocator *a, size_t size, size_t align) {
+    size_t padding = (align - (a->offset % align)) % align;
+    if (a->offset + padding + size > a->pool_size) return NULL;
+    a->offset += padding;  /* Wasted space */
+    void *ptr = a->pool + a->offset;
+    a->offset += size;
+    return ptr;
+}
+/* Cannot free - high fragmentation */
+```
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+struct dma_allocator {
+    uint8_t *pool;
+    size_t pool_size;
+    size_t page_size;
+
+    /* Free list tracking */
+    struct free_block *free_list;
+
+    /* Statistics */
+    size_t allocated_bytes;
+    size_t wasted_bytes;
+    size_t allocation_count;
+};
+
+struct free_block {
+    size_t size;
+    struct free_block *next;
+};
+
+/* Initialize allocator with pool */
+void dma_alloc_init(struct dma_allocator *a, void *pool, size_t pool_size,
+                    size_t page_size);
+
+/* Allocate buffer with specified alignment.
+ * alignment must be power of 2.
+ * Returns NULL on failure.
+ */
+void *dma_alloc(struct dma_allocator *a, size_t size, size_t alignment);
+
+/* Free a previously allocated buffer */
+void dma_free(struct dma_allocator *a, void *ptr, size_t size);
+
+/* Get fragmentation ratio (wasted / total) */
+double dma_get_fragmentation(struct dma_allocator *a);
+
+/* Get utilization ratio (allocated / pool_size) */
+double dma_get_utilization(struct dma_allocator *a);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+
+struct free_block {
+    size_t size;
+    struct free_block *next;
+};
+
+struct dma_allocator {
+    uint8_t *pool;
+    size_t pool_size;
+    size_t page_size;
+    struct free_block *free_list;
+    size_t allocated_bytes;
+    size_t wasted_bytes;
+    size_t allocation_count;
+};
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    uint8_t pool[1024 * 1024];  /* 1MB pool */
+    struct dma_allocator a;
+
+    /* Test 1: Alignment correctness */
+    dma_alloc_init(&a, pool, sizeof(pool), 4096);
+    size_t alignments[] = {64, 128, 256, 512, 4096};
+    int all_aligned = 1;
+    void *ptrs[5];
+    for (int i = 0; i < 5; i++) {
+        ptrs[i] = dma_alloc(&a, 1024, alignments[i]);
+        if (ptrs[i] == NULL || ((uintptr_t)ptrs[i] % alignments[i]) != 0) {
+            all_aligned = 0;
+        }
+    }
+    if (all_aligned) {
+        printf("Test 1 (alignment): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (alignment): FAIL\n");
+    }
+
+    /* Free allocations */
+    for (int i = 0; i < 5; i++) {
+        if (ptrs[i]) dma_free(&a, ptrs[i], 1024);
+    }
+
+    /* Test 2: Fragmentation control */
+    dma_alloc_init(&a, pool, sizeof(pool), 4096);
+    void *allocs[100];
+    for (int i = 0; i < 100; i++) {
+        size_t sz = 64 + (i % 8) * 64;  /* 64-512 bytes */
+        allocs[i] = dma_alloc(&a, sz, 64);
+    }
+    /* Free every other allocation */
+    for (int i = 0; i < 100; i += 2) {
+        if (allocs[i]) {
+            size_t sz = 64 + (i % 8) * 64;
+            dma_free(&a, allocs[i], sz);
+        }
+    }
+    double frag = dma_get_fragmentation(&a);
+    if (frag < 0.20) {
+        printf("Test 2 (fragmentation %.2f): PASS\n", frag);
+        passed++;
+    } else {
+        printf("Test 2 (fragmentation %.2f): FAIL (target: <0.20)\n", frag);
+    }
+
+    /* Test 3: Utilization */
+    double util = dma_get_utilization(&a);
+    if (util > 0.01 && util < 1.0) {  /* Should have some allocation */
+        printf("Test 3 (utilization %.2f): PASS\n", util);
+        passed++;
+    } else {
+        printf("Test 3 (utilization %.2f): FAIL\n", util);
+    }
+
+    /* Test 4: Reuse freed memory */
+    dma_alloc_init(&a, pool, sizeof(pool), 4096);
+    void *p1 = dma_alloc(&a, 4096, 4096);
+    dma_free(&a, p1, 4096);
+    void *p2 = dma_alloc(&a, 4096, 4096);
+    if (p2 != NULL) {  /* Should succeed, reusing freed space */
+        printf("Test 4 (memory reuse): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (memory reuse): FAIL\n");
+    }
+
+    /* Test 5: Large allocation */
+    dma_alloc_init(&a, pool, sizeof(pool), 4096);
+    void *large = dma_alloc(&a, 512 * 1024, 4096);  /* 512KB */
+    if (large != NULL && ((uintptr_t)large % 4096) == 0) {
+        printf("Test 5 (large allocation): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (large allocation): FAIL\n");
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed >= 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2")
+    if not result.success:
+        return {"score": 0, "error": "Compilation failed"}
+
+    return {
+        "score": result.passed / 5,
+        "passed": result.passed,
+        "total": 5
+    }
+```
+
+**Scoring:**
+- Each test: 20%
+- Pass threshold: 4/5 tests (80%)

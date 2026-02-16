@@ -1,0 +1,190 @@
+# Debugging Question 6: RAID Write Atomicity Bug
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** RAID, Atomicity, Write Ordering, Crash Consistency
+**Language:** C
+
+**Context:**
+The following RAID-1 write function updates mirrors non-atomically. If a crash
+occurs between writing to the two mirrors, the data becomes inconsistent.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3  #include <string.h>
+  4
+  5  #define BLOCK_SIZE 4096
+  6  #define NUM_BLOCKS 1000
+  7
+  8  struct raid1_array {
+  9      uint8_t disk0[NUM_BLOCKS][BLOCK_SIZE];
+ 10      uint8_t disk1[NUM_BLOCKS][BLOCK_SIZE];
+ 11      uint8_t write_intent_log[10][BLOCK_SIZE]; /* Crash recovery log */
+ 12      int log_head;
+ 13  };
+ 14
+ 15  /* Simulated disk write */
+ 16  void disk_write(uint8_t *dest, uint8_t *src, size_t size) {
+ 17      memcpy(dest, src, size);
+ 18  }
+ 19
+ 20  /* Write to mirrored array - BUG: not crash safe */
+ 21  int raid1_write(struct raid1_array *array, int block, uint8_t *data) {
+ 22      /* Write to first mirror */
+ 23      disk_write(array->disk0[block], data, BLOCK_SIZE);
+ 24
+ 25      /* Bug: If crash here, mirrors are inconsistent */
+ 26      /* Missing: log intent, flush, then write to second mirror */
+ 27
+ 28      /* Write to second mirror */
+ 29      disk_write(array->disk1[block], data, BLOCK_SIZE);
+ 30
+ 31      return 0;
+ 32  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 21-31 (entire function lacks write-ahead logging)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 21  int raid1_write(struct raid1_array *array, int block, uint8_t *data) {
+ 22      /* Step 1: Log the write intent with block number */
+ 23      int log_slot = array->log_head % 10;
+ 24      memcpy(array->write_intent_log[log_slot], data, BLOCK_SIZE);
+ 25      ((int*)array->write_intent_log[log_slot])[0] = block;  /* Store block# */
+ 26      array->log_head++;
+ 27
+ 28      /* Step 2: Flush log to make it durable */
+ 29      /* sync(); - simulated */
+ 30
+ 31      /* Step 3: Write to both mirrors */
+ 32      disk_write(array->disk0[block], data, BLOCK_SIZE);
+ 33      disk_write(array->disk1[block], data, BLOCK_SIZE);
+ 34
+ 35      /* Step 4: Mark log entry as complete */
+ 36      ((int*)array->write_intent_log[log_slot])[0] = -1;  /* Invalidate */
+ 37
+ 38      return 0;
+ 39  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define BLOCK_SIZE 64
+#define NUM_BLOCKS 100
+
+struct raid1_array {
+    uint8_t disk0[NUM_BLOCKS][BLOCK_SIZE];
+    uint8_t disk1[NUM_BLOCKS][BLOCK_SIZE];
+    uint8_t write_intent_log[10][BLOCK_SIZE];
+    int log_head;
+};
+
+void disk_write(uint8_t *dest, uint8_t *src, size_t size) {
+    memcpy(dest, src, size);
+}
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+int main() {
+    struct raid1_array array;
+    memset(&array, 0, sizeof(array));
+    int passed = 0;
+
+    /* Test 1: Basic write works */
+    uint8_t data[BLOCK_SIZE];
+    memset(data, 0xAA, BLOCK_SIZE);
+    raid1_write(&array, 5, data);
+
+    if (memcmp(array.disk0[5], data, BLOCK_SIZE) == 0 &&
+        memcmp(array.disk1[5], data, BLOCK_SIZE) == 0) {
+        printf("Test 1 (basic write): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (basic write): FAIL\n");
+    }
+
+    /* Test 2: Mirrors are consistent after write */
+    memset(data, 0xBB, BLOCK_SIZE);
+    raid1_write(&array, 10, data);
+
+    if (memcmp(array.disk0[10], array.disk1[10], BLOCK_SIZE) == 0) {
+        printf("Test 2 (mirrors consistent): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (mirrors consistent): FAIL\n");
+    }
+
+    /* Test 3: Log is used (log_head increments) */
+    int initial_head = array.log_head;
+    memset(data, 0xCC, BLOCK_SIZE);
+    raid1_write(&array, 15, data);
+
+    if (array.log_head > initial_head) {
+        printf("Test 3 (log used): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (log used): FAIL\n");
+    }
+
+    /* Test 4: Multiple writes don't corrupt */
+    for (int i = 0; i < 20; i++) {
+        memset(data, i, BLOCK_SIZE);
+        raid1_write(&array, i, data);
+    }
+
+    int all_match = 1;
+    for (int i = 0; i < 20; i++) {
+        if (memcmp(array.disk0[i], array.disk1[i], BLOCK_SIZE) != 0) {
+            all_match = 0;
+            break;
+        }
+    }
+    if (all_match) {
+        printf("Test 4 (multiple writes): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (multiple writes): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+
+    if any(x in line_answer for x in ["21", "23", "29", "25", "26"]):
+        score += 0.3
+
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2
+        score += 0.5 * (result.passed / result.total)
+
+    return {
+        "score": score,
+        "compiled": result.success,
+        "tests_passed": result.passed,
+        "tests_total": result.total
+    }
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

@@ -1,0 +1,21 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-16T11:11:16.973777",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "raid/performance_optimizations/question_08",
+  "input_tokens": 734,
+  "output_tokens": 1637,
+  "total_tokens": 2371,
+  "prompt_length": 3020,
+  "llm_response": {
+    "code": "\n#include <stddef.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <string.h>\n\n#define NUM_DISKS 5\n#define BLOCK_SIZE 64\n#define CACHE_SIZE 16\n\nvoid dcache_init(struct degraded_cache *dc, int failed_disk)\n{\n    int i;\n    dc->failed_disk = failed_disk;\n    dc->disk_reads = 0;\n    dc->cache_hits = 0;\n    dc->total_reads = 0;\n    for (i = 0; i < CACHE_SIZE; i++) {\n        dc->cache[i].valid = false;\n        dc->cache[i].age = 0;\n        dc->cache[i].stripe = -1;\n    }\n}\n\nstatic void update_ages(struct degraded_cache *dc, int accessed_idx)\n{\n    int i;\n    for (i = 0; i < CACHE_SIZE; i++) {\n        if (!dc->cache[i].valid)\n            continue;\n        if (i == accessed_idx)\n            dc->cache[i].age = 0;            // most recent\n        else\n            dc->cache[i].age++;              // older\n    }\n}\n\nint dcache_read(struct degraded_cache *dc, uint8_t disks[][100][BLOCK_SIZE], int stripe, uint8_t *output)\n{\n    int i, j, hit_idx = -1;\n    dc->total_reads++;\n\n    // Check cache for hit\n    for (i = 0; i < CACHE_SIZE; i++) {\n        if (dc->cache[i].valid && dc->cache[i].stripe == stripe) {\n            hit_idx = i;\n            break;\n        }\n    }\n\n    if (hit_idx >= 0) {\n        // Cache hit\n        memcpy(output, dc->cache[hit_idx].data, BLOCK_SIZE);\n        dc->cache_hits++;\n        update_ages(dc, hit_idx);\n        return 0;\n    }\n\n    // Cache miss \u2013 reconstruct by XOR of all surviving disks\n    uint8_t temp[BLOCK_SIZE];\n    memset(temp, 0, BLOCK_SIZE);\n    for (i = 0; i < NUM_DISKS; i++) {\n        if (i == dc->failed_disk)\n            continue; // missing disk\n        for (j = 0; j < BLOCK_SIZE; j++)\n            temp[j] ^= disks[i][stripe][j];\n    }\n    memcpy(output, temp, BLOCK_SIZE);\n    dc->disk_reads += (NUM_DISKS - 1);\n\n    // Insert into cache (LRU replacement)\n    int replace_idx = -1;\n    // Prefer an empty slot first\n    for (i = 0; i < CACHE_SIZE; i++) {\n        if (!dc->cache[i].valid) {\n            replace_idx = i;\n            break;\n        }\n    }\n    // If no empty slot, evict the entry with largest age (oldest)\n    if (replace_idx == -1) {\n        int max_age = -1;\n        for (i = 0; i < CACHE_SIZE; i++) {\n            if (dc->cache[i].age > max_age) {\n                max_age = dc->cache[i].age;\n                replace_idx = i;\n            }\n        }\n    }\n    // Fill the chosen slot\n    dc->cache[replace_idx].stripe = stripe;\n    memcpy(dc->cache[replace_idx].data, temp, BLOCK_SIZE);\n    dc->cache[replace_idx].valid = true;\n    update_ages(dc, replace_idx);\n\n    return 0;\n}\n\ndouble get_cache_hit_rate(struct degraded_cache *dc)\n{\n    if (dc->total_reads == 0)\n        return 0.0;\n    return (double)dc->cache_hits / (double)dc->total_reads;\n}\n\ndouble get_reads_per_block(struct degraded_cache *dc)\n{\n    if (dc->total_reads == 0)\n        return 0.0;\n    return (double)dc->disk_reads / (double)dc->total_reads;\n}\n"
+  },
+  "score": 0.6666666666666666,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6666666666666666
+  },
+  "error": null,
+  "error_traceback": null
+}

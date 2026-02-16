@@ -1,0 +1,43 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T01:21:21.931912",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "data_integrity/performance_optimizations/question_02",
+  "input_tokens": 785,
+  "output_tokens": 5571,
+  "total_tokens": 6356,
+  "prompt_length": 3098,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stdbool.h>\n\nstatic int compare_error_count(void *priv, const struct list_head *a, const struct list_head *b)\n{\n    struct btrfs_device *dev_a = list_entry(a, struct btrfs_device, list);\n    struct btrfs_device *dev_b = list_entry(b, struct btrfs_device, list);\n    struct parallel_scrub_ctx *ctx = priv;\n    \n    /* Find error tracking entries */\n    int err_a = 0, err_b = 0;\n    for (int i = 0; i < MAX_DEVICES; i++) {\n        if (ctx->device_errors[i].dev == dev_a) {\n            err_a = ctx->device_errors[i].error_count;\n            if (time_before(jiffies, ctx->device_errors[i].last_error_jiffies + 24*3600*HZ))\n                err_a += 1000; /* Recent errors get high priority */\n        }\n        if (ctx->device_errors[i].dev == dev_b) {\n            err_b = ctx->device_errors[i].error_count;\n            if (time_before(jiffies, ctx->device_errors[i].last_error_jiffies + 24*3600*HZ))\n                err_b += 1000;\n        }\n    }\n    \n    if (err_a > err_b) return -1;\n    if (err_a < err_b) return 1;\n    return 0;\n}\n\nstatic void prioritize_disks(struct parallel_scrub_ctx *ctx)\n{\n    spin_lock(&ctx->lock);\n    list_sort(ctx, &ctx->disk_list, compare_error_count);\n    spin_unlock(&ctx->lock);\n}\n\nstatic int get_current_parallelism(struct parallel_scrub_ctx *ctx)\n{\n    time64_t now = ktime_get_real_seconds();\n    struct tm tm;\n    time64_to_tm(now, 0, &tm);\n    \n    /* Business hours: 8 AM to 6 PM, reduce parallelism */\n    if (tm.tm_hour >= 8 && tm.tm_hour < 18) {\n        /* Minimum of 1 parallel scrub even during business hours */\n        return ctx->max_parallel > 1 ? ctx->max_parallel / 2 : 1;\n    }\n    \n    /* Night hours: full parallelism */\n    return ctx->max_parallel;\n}\n\nstatic void schedule_scrub_work(struct parallel_scrub_ctx *ctx, struct btrfs_device *dev)\n{\n    struct scrub_work *work = kzalloc(sizeof(*work), GFP_KERNEL);\n    if (!work) return;\n    \n    INIT_WORK(&work->work, scrub_worker);\n    work->dev = dev;\n    work->ctx = ctx;\n    \n    atomic_inc(&ctx->active_workers);\n    queue_work(ctx->scrub_wq, &work->work);\n}\n\nstatic void scrub_worker(struct work_struct *work)\n{\n    struct scrub_work *scrub_work = container_of(work, struct scrub_work, work);\n    struct parallel_scrub_ctx *ctx = scrub_work->ctx;\n    \n    /* Perform actual scrub on scrub_work->dev */\n    btrfs_scrub_device(scrub_work->dev);\n    \n    atomic_dec(&ctx->active_workers);\n    kfree(scrub_work);\n    \n    /* Schedule next disk if capacity available */\n    schedule_next_scrub(ctx);\n}\n\nstatic void schedule_next_scrub(struct parallel_scrub_ctx *ctx)\n{\n    int allowed_parallelism = get_current_parallelism(ctx);\n    \n    spin_lock(&ctx->lock);\n    \n    /* Skip if already at max parallelism */\n    if (atomic_read(&ctx->active_workers) >= allowed_parallelism) {\n        spin_unlock(&ctx->lock);\n        return;\n    }\n    \n    /* Get next disk from prioritized list */\n    if (!list_empty(&ctx->disk_list)) {\n        struct btrfs_device *dev = list_first_entry(&ctx->disk_list,\n                                                  struct btrfs_device, list);\n        list_del_init(&dev->list);\n        spin_unlock(&ctx->lock);\n        \n        schedule_scrub_work(ctx, dev);\n    } else {\n        spin_unlock(&ctx->lock);\n    }\n}\n\n/* Time savings calculation: \n * - Sequential: 168 hours (1 disk at a time)\n * - Parallel with throttling:\n *   Night (14 hours): max_parallel = 6 disks -> 168/6 = 28 hours of work\n *   Day (10 hours): max_parallel/2 = 3 disks -> 168/3 = 56 hours of work\n *   Total effective hours = max(28, 56) = 56 hours\n *   Plus overhead ~4 hours -> ~60 hours\n *   Speedup: 168/60 = 2.8x\n */"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "parallelization_covered": true,
+    "throttling_covered": true,
+    "calculation_covered": true,
+    "parallelization_keywords_found": [
+      "parallel",
+      "max_parallel",
+      "worker"
+    ],
+    "throttling_keywords_found": [
+      "throttl",
+      "reduce",
+      "business hours",
+      "schedule"
+    ],
+    "calculation_keywords_found": [
+      "60 hour",
+      "2.8x",
+      "168",
+      "time saving",
+      "priorit",
+      "error"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

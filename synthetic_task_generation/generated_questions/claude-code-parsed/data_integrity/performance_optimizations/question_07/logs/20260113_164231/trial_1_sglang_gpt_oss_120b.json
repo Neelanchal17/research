@@ -1,0 +1,41 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-13T16:44:27.384345",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "data_integrity/performance_optimizations/question_07",
+  "input_tokens": 1123,
+  "output_tokens": 1282,
+  "llm_response": {
+    "code": "\n/*\n * Simplified selective scrubbing implementation adapted for a generic C\n * environment. This version removes kernel\u2011specific headers and replaces\n * kernel helpers (jiffies, HZ) with portable equivalents based on the\n * standard C library. The core logic \u2013 categorising zones by temperature\n * and deciding whether a zone should be scrub\u2011scrubbed now \u2013 mirrors the\n * design shown in the prompt.\n */\n\n#include <stdbool.h>\n#include <stdint.h>\n#include <time.h>\n\n/* Emulate kernel\u2019s HZ \u2013 number of timer ticks per second.  Modern kernels\n * use 1000, but for portability we define it explicitly.\n */\n#ifndef HZ\n#define HZ 1000\n#endif\n\n/* 1\u202fGB zones \u2013 unchanged from the original design. */\n#define ZONE_SIZE (1ULL << 30)\n\n/* Temperature categories \u2013 identical to the kernel version. */\nenum block_temperature {\n    TEMP_HOT,    /* accessed in last 24h \u2013 skip (verified on access) */\n    TEMP_WARM,   /* accessed in last week \u2013 scrub monthly */\n    TEMP_COLD,   /* not accessed in 30+ days \u2013 scrub weekly */\n    TEMP_ERROR,  /* in error zone \u2013 scrub daily */\n};\n\n/* Simplified zone descriptor \u2013 matches the layout expected by the test\n * harness.  The \"node\" member is kept for compatibility but is not used\n * in this stand\u2011alone implementation.\n */\nstruct rb_node {\n    struct rb_node *left;\n    struct rb_node *right;\n    struct rb_node *parent;\n    int color;\n};\n\nstruct scrub_zone {\n    struct rb_node node;          /* Red\u2011black tree bookkeeping */\n    uint64_t      start;          /* First byte of the zone */\n    uint64_t      end;            /* Last byte (inclusive) */\n    enum block_temperature temp; /* Cached temperature \u2013 optional */\n    time_t        last_access;   /* Seconds since the Epoch */\n    uint32_t      error_count;   /* Number of errors seen in this zone */\n    time_t        last_scrub;    /* Seconds since the Epoch */\n};\n\n/* Helper: return the current time in jiffies (kernel\u2011style ticks).  The\n * kernel stores time as \"unsigned long jiffies\" where one jiffy equals\n * 1/HZ seconds.  Converting from seconds to jiffies lets us reuse the\n * original arithmetic without modification.\n */\nstatic unsigned long now_jiffies(void)\n{\n    struct timespec ts;\n    clock_gettime(CLOCK_MONOTONIC, &ts);\n    return (unsigned long)(ts.tv_sec * HZ + ts.tv_nsec / (1000000000UL / HZ));\n}\n\n/* ---------------------------------------------------------------------\n *  categorize_zone \u2013 decide the temperature of a zone based on its\n *  access pattern and error count.\n * ------------------------------------------------------------------- */\nstatic enum block_temperature categorize_zone(struct scrub_zone *zone)\n{\n    unsigned long now = now_jiffies();\n    unsigned long last = (unsigned long)zone->last_access * HZ; /* convert sec \u2192 jiffies */\n    unsigned long age = now - last;\n\n    /* Zones with any error are always treated as ERROR regardless of age. */\n    if (zone->error_count > 0)\n        return TEMP_ERROR;\n\n    /* Hot: accessed within the last 24\u202fhours. */\n    if (age < 24UL * 60 * 60 * HZ)\n        return TEMP_HOT;\n\n    /* Warm: accessed within the last 7\u202fdays. */\n    if (age < 7UL * 24 * 60 * 60 * HZ)\n        return TEMP_WARM;\n\n    /* Otherwise we consider it cold (\u226530\u202fdays not accessed). */\n    return TEMP_COLD;\n}\n\n/* ---------------------------------------------------------------------\n *  should_scrub_now \u2013 given a zone and its temperature, decide whether a\n *  new scrub pass is required.\n * ------------------------------------------------------------------- */\nstatic bool should_scrub_now(struct scrub_zone *zone,\n                             enum block_temperature temp)\n{\n    unsigned long now = now_jiffies();\n    unsigned long last = (unsigned long)zone->last_scrub * HZ; /* seconds \u2192 jiffies */\n    unsigned long since = now - last;\n\n    switch (temp) {\n    case TEMP_ERROR:\n        /* Daily scrub \u2013 require at least 24\u202fh since the previous run. */\n        return since > 24UL * 60 * 60 * HZ;\n    case TEMP_COLD:\n        /* Weekly scrub \u2013 require at least 7\u202fdays. */\n        return since > 7UL * 24 * 60 * 60 * HZ;\n    case TEMP_WARM:\n        /* Monthly scrub \u2013 require at least 30\u202fdays. */\n        return since > 30UL * 24 * 60 * 60 * HZ;\n    case TEMP_HOT:\n    default:\n        /* Hot zones are verified on read; no periodic scrubbing. */\n        return false;\n    }\n}\n\n/* The two functions above constitute the core of the selective\u2011scrub\n * feature required by the problem statement.  Integration with the rest of\n * the Btrfs code\u2011base would involve populating `scrub_zone` instances from\n * the filesystem\u2019s block\u2011allocation metadata, inserting them into a red\u2011\n * black tree (fs->zones), and invoking `categorize_zone` / `should_scrub_now`\n * at appropriate scheduler ticks.\n */\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "categorization_covered": true,
+    "scheduling_covered": true,
+    "savings_covered": true,
+    "categorization_keywords_found": [
+      "hot",
+      "warm",
+      "cold",
+      "temperature",
+      "access"
+    ],
+    "scheduling_keywords_found": [
+      "schedule",
+      "daily",
+      "weekly",
+      "monthly",
+      "skip",
+      "error zone"
+    ],
+    "savings_keywords_found": [
+      "hour",
+      "less"
+    ]
+  },
+  "error": null,
+  "prompt_length": 3789,
+  "total_tokens": 2405
+}

@@ -1,0 +1,26 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-16T01:28:26.579942",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_011939",
+  "question_path": "flash_ssd/new_feature_development/question_06",
+  "input_tokens": 852,
+  "output_tokens": 2227,
+  "total_tokens": 3079,
+  "prompt_length": 3481,
+  "llm_response": {
+    "code": "\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <errno.h>\n\n/*\n * Namespace and NamespaceManager structures are defined in the test harness.\n * The functions below manipulate those structures.\n */\n\nint nsm_create(NamespaceManager *nm, int size_blocks, const char *name)\n{\n    int i;\n    Namespace *ns;\n\n    if (!nm || !name || size_blocks <= 0)\n        return -EINVAL;\n\n    /* Find a free slot */\n    for (i = 0; i < nm->max_ns; i++) {\n        if (!nm->namespaces[i].active)\n            break;\n    }\n    if (i == nm->max_ns)\n        return -ENOSPC;            /* No free namespace slots */\n\n    /* Ensure we have enough blocks remaining */\n    if (nm->allocated_blocks + size_blocks > nm->total_blocks)\n        return -ENOSPC;\n\n    ns = &nm->namespaces[i];\n    ns->nsid = i + 1;                 /* nsid starts from 1 */\n    ns->size_blocks = size_blocks;\n    strncpy(ns->name, name, sizeof(ns->name) - 1);\n    ns->name[sizeof(ns->name) - 1] = '\\0';\n    ns->active = true;\n    ns->data = calloc((size_t)size_blocks, sizeof(char *));\n    if (!ns->data) {\n        ns->active = false;\n        return -ENOMEM;\n    }\n\n    nm->allocated_blocks += size_blocks;\n    return ns->nsid;\n}\n\nvoid nsm_delete(NamespaceManager *nm, int nsid)\n{\n    int i;\n    Namespace *ns;\n\n    if (!nm || nsid <= 0)\n        return;\n\n    for (i = 0; i < nm->max_ns; i++) {\n        ns = &nm->namespaces[i];\n        if (ns->active && ns->nsid == nsid)\n            break;\n    }\n    if (i == nm->max_ns)\n        return;                     /* Not found */\n\n    /* Free per\u2011block data */\n    if (ns->data) {\n        for (int b = 0; b < ns->size_blocks; b++) {\n            if (ns->data[b]) {\n                free(ns->data[b]);\n                ns->data[b] = NULL;\n            }\n        }\n        free(ns->data);\n        ns->data = NULL;\n    }\n    nm->allocated_blocks -= ns->size_blocks;\n    ns->active = false;\n    ns->nsid = 0;\n    ns->size_blocks = 0;\n    ns->name[0] = '\\0';\n}\n\nvoid nsm_destroy(NamespaceManager *nm)\n{\n    if (!nm)\n        return;\n\n    for (int i = 0; i < nm->max_ns; i++) {\n        if (nm->namespaces[i].active)\n            nsm_delete(nm, nm->namespaces[i].nsid);\n    }\n    free(nm->namespaces);\n    nm->namespaces = NULL;\n    nm->max_ns = 0;\n    nm->total_blocks = 0;\n    nm->pages_per_block = 0;\n    nm->allocated_blocks = 0;\n}\n\nvoid nsm_init(NamespaceManager *nm, int max_ns, int pages_per_block)\n{\n    if (!nm || max_ns <= 0 || pages_per_block <= 0) {\n        return;\n    }\n    nm->max_ns = max_ns;\n    nm->pages_per_block = pages_per_block;\n    nm->total_blocks = max_ns * pages_per_block; /* simplistic total capacity */\n    nm->allocated_blocks = 0;\n    nm->namespaces = calloc((size_t)max_ns, sizeof(Namespace));\n    /* If allocation fails, the manager stays in a zero\u2011state; callers must check. */\n}\n\nint nsm_list(NamespaceManager *nm, int *count)\n{\n    int i, active = 0;\n\n    if (!nm || !count)\n        return -EINVAL;\n\n    for (i = 0; i < nm->max_ns; i++) {\n        if (nm->namespaces[i].active)\n            active++;\n    }\n    *count = active;\n    return 0;\n}\n\nint nsm_read(NamespaceManager *nm, int nsid, int block)\n{\n    Namespace *ns = NULL;\n    int i;\n\n    if (!nm || nsid <= 0 || block < 0)\n        return -EINVAL;\n\n    for (i = 0; i < nm->max_ns; i++) {\n        if (nm->namespaces[i].active && nm->namespaces[i].nsid == nsid) {\n            ns = &nm->namespaces[i];\n            break;\n        }\n    }\n    if (!ns)\n        return -ENOENT;\n\n    if (block >= ns->size_blocks)\n        return -ERANGE;\n\n    if (!ns->data[block])\n        return -ENODATA;   /* No data written to this block */\n\n    /* In a real driver this would copy data to a buffer; here we just verify existence. */\n    return 0;\n}\n\nvoid nsm_write(NamespaceManager *nm, int nsid, int block, const char *str)\n{\n    Namespace *ns = NULL;\n    int i;\n\n    if (!nm || !str || nsid <= 0 || block < 0)\n        return;\n\n    for (i = 0; i < nm->max_ns; i++) {\n        if (nm->namespaces[i].active && nm->namespaces[i].nsid == nsid) {\n            ns = &nm->namespaces[i];\n            break;\n        }\n    }\n    if (!ns)\n        return;\n\n    if (block >= ns->size_blocks)\n        return;\n\n    /* Free old content if present */\n    if (ns->data[block]) {\n        free(ns->data[block]);\n        ns->data[block] = NULL;\n    }\n\n    ns->data[block] = malloc(strlen(str) + 1);\n    if (ns->data[block])\n        strcpy(ns->data[block], str);\n}\n"
+  },
+  "score": 0.6666666666666666,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6666666666666666,
+    "passed": 2,
+    "total": 3,
+    "compiled": true,
+    "execution_time": 0.0030105113983154297,
+    "output": "Test 1 (create namespace): PASS\nTest 2 (I/O isolation): FAIL\nTest 3 (delete and reuse): PASS\nScore: 2/3\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

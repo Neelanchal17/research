@@ -1,0 +1,249 @@
+# Performance Optimization Question 9: NUMA-Aware I/O Buffer Allocation
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** I/O Devices, NUMA, Memory
+**Language:** C
+
+**Performance Metric:** Local allocation rate and utilization balance
+**Measurement Method:** Track allocations on preferred node vs cross-node allocations
+**Baseline:** Random allocation (50% local rate on 2-node system)
+**Target:** >95% local allocation rate with <20% utilization variance between nodes
+
+**Potential Optimization Methods:**
+- Per-node memory pools with preferred allocation
+- Fallback to remote nodes when local is full
+- Interleaved allocation for balanced utilization
+- Memory migration for hot buffers
+
+**Task:**
+Implement NUMA-aware buffer allocation for I/O operations.
+
+**Unoptimized Code:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+/* Non-NUMA-aware allocator - ignores node locality */
+struct simple_pool {
+    uint8_t *memory;
+    size_t size;
+    size_t offset;
+};
+
+void *simple_alloc(struct simple_pool *p, size_t size) {
+    if (p->offset + size > p->size) return NULL;
+    void *ptr = p->memory + p->offset;
+    p->offset += size;
+    return ptr;
+    /* No consideration for NUMA node - may cause remote memory access */
+}
+```
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#define MAX_NUMA_NODES 8
+#define MAX_ALLOCATIONS 4096
+
+struct allocation_info {
+    uint64_t address;
+    size_t size;
+    int node;
+};
+
+struct numa_allocator {
+    int num_nodes;
+    size_t memory_per_node;
+
+    uint8_t *node_pools[MAX_NUMA_NODES];
+    size_t node_offsets[MAX_NUMA_NODES];
+    size_t node_allocated[MAX_NUMA_NODES];
+
+    struct allocation_info allocations[MAX_ALLOCATIONS];
+    int allocation_count;
+
+    /* Statistics */
+    int local_allocations;
+    int cross_node_allocations;
+};
+
+/* Initialize NUMA-aware allocator */
+void numa_init(struct numa_allocator *a, int num_nodes, size_t memory_per_node,
+               uint8_t *pools[]);
+
+/* Allocate buffer on preferred NUMA node if possible.
+ * Returns allocated address, sets *actual_node to the node used.
+ * Falls back to other nodes if preferred is full.
+ * Returns 0 on failure.
+ */
+uint64_t numa_allocate(struct numa_allocator *a, size_t size, int preferred_node,
+                       int *actual_node);
+
+/* Free buffer */
+bool numa_free(struct numa_allocator *a, uint64_t address);
+
+/* Get NUMA node for given address */
+int numa_get_node_for_address(struct numa_allocator *a, uint64_t address);
+
+/* Get utilization for specified node (0.0 to 1.0) */
+double numa_get_node_utilization(struct numa_allocator *a, int node);
+
+/* Get count of allocations placed on non-preferred node */
+int numa_get_cross_node_allocations(struct numa_allocator *a);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+
+#define MAX_NUMA_NODES 8
+#define MAX_ALLOCATIONS 4096
+
+struct allocation_info {
+    uint64_t address;
+    size_t size;
+    int node;
+};
+
+struct numa_allocator {
+    int num_nodes;
+    size_t memory_per_node;
+
+    uint8_t *node_pools[MAX_NUMA_NODES];
+    size_t node_offsets[MAX_NUMA_NODES];
+    size_t node_allocated[MAX_NUMA_NODES];
+
+    struct allocation_info allocations[MAX_ALLOCATIONS];
+    int allocation_count;
+
+    int local_allocations;
+    int cross_node_allocations;
+};
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+
+    /* Create memory pools for 4 NUMA nodes */
+    uint8_t *pools[4];
+    for (int i = 0; i < 4; i++) {
+        pools[i] = (uint8_t *)malloc(1024 * 1024);  /* 1MB per node */
+    }
+
+    struct numa_allocator a;
+    numa_init(&a, 4, 1024 * 1024, pools);
+
+    /* Test 1: Local allocation - allocate on preferred node */
+    int local_success = 0;
+    for (int i = 0; i < 100; i++) {
+        int preferred = i % 4;
+        int actual;
+        uint64_t addr = numa_allocate(&a, 1024, preferred, &actual);
+        if (addr != 0 && actual == preferred) {
+            local_success++;
+        }
+    }
+    double local_rate = local_success / 100.0;
+    if (local_rate >= 0.95) {
+        printf("Test 1 (local allocation rate %.2f): PASS\n", local_rate);
+        passed++;
+    } else {
+        printf("Test 1 (local allocation rate %.2f): FAIL (target: >=0.95)\n", local_rate);
+    }
+
+    /* Test 2: Cross-node allocation count */
+    int cross = numa_get_cross_node_allocations(&a);
+    if (cross < 5) {
+        printf("Test 2 (cross-node allocations %d): PASS\n", cross);
+        passed++;
+    } else {
+        printf("Test 2 (cross-node allocations %d): FAIL (target: <5)\n", cross);
+    }
+
+    /* Test 3: Fallback when node is full */
+    numa_init(&a, 4, 1024 * 1024, pools);
+    /* Fill node 0 */
+    for (int i = 0; i < 2000; i++) {
+        int actual;
+        numa_allocate(&a, 512, 0, &actual);
+    }
+    /* Should fallback to other node */
+    int actual_node;
+    uint64_t addr = numa_allocate(&a, 512, 0, &actual_node);
+    if (addr != 0 && actual_node != 0) {
+        printf("Test 3 (fallback to node %d): PASS\n", actual_node);
+        passed++;
+    } else {
+        printf("Test 3 (fallback): FAIL (addr=%lu, node=%d)\n", addr, actual_node);
+    }
+
+    /* Test 4: Utilization balance */
+    numa_init(&a, 4, 1024 * 1024, pools);
+    for (int i = 0; i < 400; i++) {
+        int actual;
+        numa_allocate(&a, 1024, i % 4, &actual);
+    }
+    double utils[4];
+    double max_util = 0, min_util = 1.0;
+    for (int i = 0; i < 4; i++) {
+        utils[i] = numa_get_node_utilization(&a, i);
+        if (utils[i] > max_util) max_util = utils[i];
+        if (utils[i] < min_util) min_util = utils[i];
+    }
+    double variance = max_util - min_util;
+    if (variance < 0.3) {
+        printf("Test 4 (utilization variance %.2f): PASS\n", variance);
+        passed++;
+    } else {
+        printf("Test 4 (utilization variance %.2f): FAIL (target: <0.3)\n", variance);
+    }
+
+    /* Test 5: Get node for address */
+    numa_init(&a, 4, 1024 * 1024, pools);
+    int actual;
+    addr = numa_allocate(&a, 4096, 2, &actual);
+    int reported_node = numa_get_node_for_address(&a, addr);
+    if (reported_node == actual) {
+        printf("Test 5 (node lookup): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (node lookup): FAIL (expected %d, got %d)\n", actual, reported_node);
+    }
+
+    /* Cleanup */
+    for (int i = 0; i < 4; i++) {
+        free(pools[i]);
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed >= 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2")
+    if not result.success:
+        return {"score": 0, "error": "Compilation failed"}
+
+    return {
+        "score": result.passed / 5,
+        "passed": result.passed,
+        "total": 5
+    }
+```
+
+**Scoring:**
+- Each test: 20%
+- Pass threshold: 4/5 tests (80%)

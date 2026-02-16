@@ -1,0 +1,19 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-12T13:53:00.527534",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "raid/performance_optimizations/question_10",
+  "input_tokens": 793,
+  "output_tokens": 867,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <errno.h>\n\n#define PREFETCH_DEPTH 4\n#define MAX_PREFETCH 32\n\nstruct prefetch_entry {\n    int stripe;\n    bool valid;\n    bool used;\n};\n\nstruct prefetcher {\n    struct prefetch_entry buffer[MAX_PREFETCH];\n    int last_stripe;\n    int sequential_count;\n    int prefetch_hits;\n    int prefetch_misses;\n    int total_prefetches;\n};\n\nint get_prefetch_hit_rate(struct prefetcher *pf)\n{\n    if (!pf)\n        return -EINVAL;\n    if (pf->total_prefetches == 0)\n        return 0;\n    return (pf->prefetch_hits * 100) / pf->total_prefetches;\n}\n\nstatic void enqueue_prefetch(struct prefetcher *pf, int stripe)\n{\n    int i;\n    // Find an invalid slot or the oldest used slot\n    for (i = 0; i < MAX_PREFETCH; i++) {\n        if (!pf->buffer[i].valid) {\n            pf->buffer[i].stripe = stripe;\n            pf->buffer[i].valid = true;\n            pf->buffer[i].used = false;\n            pf->total_prefetches++;\n            return;\n        }\n    }\n    // If all slots are valid, replace the first one (simple FIFO)\n    pf->buffer[0].stripe = stripe;\n    pf->buffer[0].valid = true;\n    pf->buffer[0].used = false;\n    // total_prefetches already counts this as a new prefetch\n    pf->total_prefetches++;\n}\n\nvoid prefetch_access(struct prefetcher *pf, int s)\n{\n    int i;\n    if (!pf)\n        return;\n\n    // Check if this stripe is already prefetched\n    for (i = 0; i < MAX_PREFETCH; i++) {\n        if (pf->buffer[i].valid && pf->buffer[i].stripe == s) {\n            // Hit\n            pf->buffer[i].used = true;\n            pf->prefetch_hits++;\n            // Invalidate after use to avoid double count\n            pf->buffer[i].valid = false;\n            pf->last_stripe = s;\n            pf->sequential_count = 0; // reset detection after a hit\n            return;\n        }\n    }\n    // Miss\n    pf->prefetch_misses++;\n    // Detect sequential pattern\n    if (s == pf->last_stripe + 1) {\n        pf->sequential_count++;\n    } else {\n        pf->sequential_count = 0;\n    }\n    pf->last_stripe = s;\n\n    // If we have seen enough sequential accesses, prefetch ahead\n    if (pf->sequential_count >= PREFETCH_DEPTH) {\n        for (i = 1; i <= PREFETCH_DEPTH; i++) {\n            enqueue_prefetch(pf, s + i);\n        }\n    }\n}\n\nvoid prefetch_init(struct prefetcher *pf)\n{\n    int i;\n    if (!pf)\n        return;\n    for (i = 0; i < MAX_PREFETCH; i++) {\n        pf->buffer[i].valid = false;\n        pf->buffer[i].used = false;\n        pf->buffer[i].stripe = -1;\n    }\n    pf->last_stripe = -1;\n    pf->sequential_count = 0;\n    pf->prefetch_hits = 0;\n    pf->prefetch_misses = 0;\n    pf->total_prefetches = 0;\n}\n"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0
+  },
+  "error": null,
+  "prompt_length": 2827,
+  "total_tokens": 1660
+}

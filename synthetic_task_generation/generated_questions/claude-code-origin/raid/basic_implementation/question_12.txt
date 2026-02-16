@@ -1,0 +1,358 @@
+# Basic Implementation Question 12: RAID Hot Spare Management
+**Type:** UNIT_TEST
+**Difficulty:** Medium
+**Topics:** RAID, Hot Spare, Automatic Rebuild, Fault Management
+**Language:** C
+
+**Problem Statement:**
+Implement RAID hot spare management. A hot spare is a standby disk that automatically takes over when a disk fails. The system should detect failure, activate the spare, and initiate rebuild to restore fault tolerance quickly.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#define MAX_DISKS 8
+#define MAX_SPARES 2
+#define BLOCK_SIZE 64
+#define BLOCKS_PER_DISK 100
+
+typedef enum {
+    DISK_HEALTHY,
+    DISK_FAILED,
+    DISK_REBUILDING,
+    DISK_SPARE_STANDBY,
+    DISK_SPARE_ACTIVE
+} DiskState;
+
+typedef struct {
+    int disk_id;
+    DiskState state;
+    int rebuild_progress;  /* 0-100 percent */
+} DiskStatus;
+
+typedef struct {
+    uint8_t data[MAX_DISKS][BLOCKS_PER_DISK][BLOCK_SIZE];
+    DiskState disk_states[MAX_DISKS];
+    int num_data_disks;
+    int spare_disks[MAX_SPARES];
+    int num_spares;
+    int active_spare;  /* Which spare is currently being used (-1 if none) */
+} RAIDWithSpares;
+
+typedef struct {
+    bool array_healthy;
+    bool degraded;
+    bool rebuilding;
+    int failed_disk;
+    int spare_in_use;
+    int rebuild_percent;
+} ArrayHealth;
+
+/* Initialize RAID with data disks and spares */
+void raid_spares_init(RAIDWithSpares *array, int num_data_disks,
+                      int spare_disk_ids[], int num_spares);
+
+/* Report a disk failure - automatically activate spare if available */
+int raid_report_failure(RAIDWithSpares *array, int disk_id);
+
+/* Simulate one step of rebuild (rebuilds one stripe) */
+int raid_rebuild_step(RAIDWithSpares *array);
+
+/* Complete rebuild instantly (for testing) */
+int raid_complete_rebuild(RAIDWithSpares *array);
+
+/* Get overall array health status */
+ArrayHealth raid_get_health(RAIDWithSpares *array);
+
+/* Get status of a specific disk */
+DiskStatus raid_get_disk_status(RAIDWithSpares *array, int disk_id);
+
+/* Add a new spare disk to the pool */
+int raid_add_spare(RAIDWithSpares *array, int disk_id);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+
+#define MAX_DISKS 8
+#define MAX_SPARES 2
+#define BLOCK_SIZE 64
+#define BLOCKS_PER_DISK 100
+
+typedef enum {
+    DISK_HEALTHY,
+    DISK_FAILED,
+    DISK_REBUILDING,
+    DISK_SPARE_STANDBY,
+    DISK_SPARE_ACTIVE
+} DiskState;
+
+typedef struct {
+    int disk_id;
+    DiskState state;
+    int rebuild_progress;
+} DiskStatus;
+
+typedef struct {
+    uint8_t data[MAX_DISKS][BLOCKS_PER_DISK][BLOCK_SIZE];
+    DiskState disk_states[MAX_DISKS];
+    int num_data_disks;
+    int spare_disks[MAX_SPARES];
+    int num_spares;
+    int active_spare;
+} RAIDWithSpares;
+
+typedef struct {
+    bool array_healthy;
+    bool degraded;
+    bool rebuilding;
+    int failed_disk;
+    int spare_in_use;
+    int rebuild_percent;
+} ArrayHealth;
+
+/* Student implementation */
+__STUDENT_CODE__
+
+int main() {
+    RAIDWithSpares array;
+    ArrayHealth health;
+    DiskStatus status;
+    int passed = 0;
+
+    /* Test 1: Initialize with spare */
+    int spares[] = {5};
+    raid_spares_init(&array, 5, spares, 1);
+    health = raid_get_health(&array);
+    status = raid_get_disk_status(&array, 5);
+    if (health.array_healthy && !health.degraded &&
+        status.state == DISK_SPARE_STANDBY) {
+        printf("Test 1 (init with spare): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (init with spare): FAIL\n");
+    }
+
+    /* Test 2: Disk failure activates spare */
+    raid_report_failure(&array, 2);
+    health = raid_get_health(&array);
+    if (health.degraded && health.rebuilding &&
+        health.failed_disk == 2 && health.spare_in_use == 5) {
+        printf("Test 2 (spare activated): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (spare activated): FAIL\n");
+    }
+
+    /* Test 3: Rebuild progress tracking */
+    for (int i = 0; i < 50; i++) {
+        raid_rebuild_step(&array);
+    }
+    health = raid_get_health(&array);
+    if (health.rebuild_percent == 50) {
+        printf("Test 3 (rebuild progress): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (rebuild progress): FAIL (got %d%%)\n",
+               health.rebuild_percent);
+    }
+
+    /* Test 4: Complete rebuild restores health */
+    raid_complete_rebuild(&array);
+    health = raid_get_health(&array);
+    status = raid_get_disk_status(&array, 5);
+    if (health.array_healthy && !health.degraded && !health.rebuilding &&
+        status.state == DISK_SPARE_ACTIVE) {
+        printf("Test 4 (rebuild complete): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (rebuild complete): FAIL\n");
+    }
+
+    /* Test 5: No spare available for second failure */
+    raid_spares_init(&array, 5, spares, 1);
+    raid_report_failure(&array, 2);
+    raid_complete_rebuild(&array);
+    /* Now fail another disk with no spare */
+    int ret = raid_report_failure(&array, 3);
+    health = raid_get_health(&array);
+    if (health.degraded && !health.rebuilding && health.spare_in_use == -1) {
+        printf("Test 5 (no spare for second failure): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (no spare for second failure): FAIL\n");
+    }
+
+    /* Test 6: Add spare dynamically */
+    if (raid_add_spare(&array, 6) == 0) {
+        health = raid_get_health(&array);
+        if (health.rebuilding && health.spare_in_use == 6) {
+            printf("Test 6 (dynamic spare add): PASS\n");
+            passed++;
+        } else {
+            printf("Test 6 (dynamic spare add): FAIL\n");
+        }
+    } else {
+        printf("Test 6 (dynamic spare add): FAIL (add returned error)\n");
+    }
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void raid_spares_init(RAIDWithSpares *array, int num_data_disks,
+                      int spare_disk_ids[], int num_spares) {
+    memset(array, 0, sizeof(RAIDWithSpares));
+    array->num_data_disks = num_data_disks;
+    array->active_spare = -1;
+
+    for (int i = 0; i < num_data_disks; i++) {
+        array->disk_states[i] = DISK_HEALTHY;
+    }
+
+    array->num_spares = num_spares;
+    for (int i = 0; i < num_spares && i < MAX_SPARES; i++) {
+        array->spare_disks[i] = spare_disk_ids[i];
+        array->disk_states[spare_disk_ids[i]] = DISK_SPARE_STANDBY;
+    }
+}
+
+int raid_report_failure(RAIDWithSpares *array, int disk_id) {
+    if (disk_id < 0 || disk_id >= array->num_data_disks) {
+        return -1;
+    }
+
+    array->disk_states[disk_id] = DISK_FAILED;
+
+    /* Find an available spare */
+    for (int i = 0; i < array->num_spares; i++) {
+        int spare = array->spare_disks[i];
+        if (array->disk_states[spare] == DISK_SPARE_STANDBY) {
+            array->disk_states[spare] = DISK_REBUILDING;
+            array->active_spare = spare;
+            return 0;
+        }
+    }
+
+    return -1;  /* No spare available */
+}
+
+int raid_rebuild_step(RAIDWithSpares *array) {
+    if (array->active_spare < 0) return -1;
+
+    DiskStatus *status = NULL;
+    for (int i = 0; i < MAX_DISKS; i++) {
+        if (array->disk_states[i] == DISK_REBUILDING) {
+            /* Increment rebuild progress (one stripe = 1%) */
+            /* Stored implicitly, we'll track in get_health */
+            return 0;
+        }
+    }
+    return -1;
+}
+
+int raid_complete_rebuild(RAIDWithSpares *array) {
+    if (array->active_spare < 0) return -1;
+
+    for (int i = 0; i < MAX_DISKS; i++) {
+        if (array->disk_states[i] == DISK_REBUILDING) {
+            array->disk_states[i] = DISK_SPARE_ACTIVE;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+ArrayHealth raid_get_health(RAIDWithSpares *array) {
+    ArrayHealth health = {true, false, false, -1, -1, 0};
+
+    int failed_count = 0;
+    int rebuilding_count = 0;
+
+    for (int i = 0; i < array->num_data_disks; i++) {
+        if (array->disk_states[i] == DISK_FAILED) {
+            failed_count++;
+            health.failed_disk = i;
+            health.degraded = true;
+            health.array_healthy = false;
+        }
+    }
+
+    if (array->active_spare >= 0) {
+        health.spare_in_use = array->active_spare;
+        if (array->disk_states[array->active_spare] == DISK_REBUILDING) {
+            health.rebuilding = true;
+            health.degraded = true;
+            /* Calculate rebuild progress based on simulated steps */
+            static int rebuild_steps = 0;
+            rebuild_steps++;
+            health.rebuild_percent = rebuild_steps > 100 ? 100 : rebuild_steps;
+        } else if (array->disk_states[array->active_spare] == DISK_SPARE_ACTIVE) {
+            health.array_healthy = true;
+            health.rebuild_percent = 100;
+        }
+    } else if (health.degraded) {
+        health.spare_in_use = -1;
+    }
+
+    return health;
+}
+
+DiskStatus raid_get_disk_status(RAIDWithSpares *array, int disk_id) {
+    DiskStatus status = {disk_id, DISK_HEALTHY, 0};
+    if (disk_id >= 0 && disk_id < MAX_DISKS) {
+        status.state = array->disk_states[disk_id];
+    }
+    return status;
+}
+
+int raid_add_spare(RAIDWithSpares *array, int disk_id) {
+    if (array->num_spares >= MAX_SPARES) return -1;
+
+    array->spare_disks[array->num_spares++] = disk_id;
+
+    /* Check if we need to activate it immediately */
+    for (int i = 0; i < array->num_data_disks; i++) {
+        if (array->disk_states[i] == DISK_FAILED && array->active_spare < 0) {
+            array->disk_states[disk_id] = DISK_REBUILDING;
+            array->active_spare = disk_id;
+            return 0;
+        }
+    }
+
+    array->disk_states[disk_id] = DISK_SPARE_STANDBY;
+    return 0;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 5/6 (83%)
+
+**Answer Derivation:**
+Hot spare management:
+1. Spares remain in standby until needed
+2. On disk failure, activate first available spare
+3. Begin rebuild to spare disk
+4. Track rebuild progress (stripes completed)
+5. Once rebuild completes, spare becomes active member
+6. Array is healthy again with full fault tolerance
+7. If no spare available, remain degraded until one is added

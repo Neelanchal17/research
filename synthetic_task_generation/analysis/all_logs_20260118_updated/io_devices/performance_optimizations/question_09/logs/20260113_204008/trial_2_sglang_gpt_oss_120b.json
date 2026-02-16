@@ -1,0 +1,23 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-13T21:09:20.879488",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "io_devices/performance_optimizations/question_09",
+  "input_tokens": 2186,
+  "output_tokens": 2527,
+  "llm_response": {
+    "code": "#include <stdlib.h>\n#include <string.h>\n#include <stdint.h>\n\n/* Initialize NUMA allocator with node count and pool memory */\nvoid numa_init(struct numa_allocator *a, int n, size_t size, uint8_t **pools) {\n    if (!a || n <= 0 || n > MAX_NUMA_NODES || !pools) return;\n    a->num_nodes = n;\n    a->memory_per_node = size;\n    a->allocation_count = 0;\n    a->local_allocations = 0;\n    a->cross_node_allocations = 0;\n    for (int i = 0; i < n; ++i) {\n        a->node_pools[i] = pools[i];\n        a->node_offsets[i] = 0;\n        a->node_allocated[i] = 0;\n    }\n    for (int i = n; i < MAX_NUMA_NODES; ++i) {\n        a->node_pools[i] = NULL;\n        a->node_offsets[i] = 0;\n        a->node_allocated[i] = 0;\n    }\n}\n\n/* Allocate buffer preferring specified NUMA node. Returns 0 on success, -1 on failure. */\nint numa_allocate(struct numa_allocator *a, int n, int preferred, int *actual) {\n    if (!a || !actual || preferred < 0 || preferred >= a->num_nodes) return -1;\n    size_t size = (size_t)n;\n    // Try preferred node first\n    if (a->node_offsets[preferred] + size <= a->memory_per_node) {\n        uint8_t *addr = a->node_pools[preferred] + a->node_offsets[preferred];\n        a->node_offsets[preferred] += size;\n        a->node_allocated[preferred] += size;\n        a->allocations[a->allocation_count++] = (struct allocation_info){(uint64_t)addr, size, preferred};\n        *actual = preferred;\n        a->local_allocations++;\n        return 0;\n    }\n    // Fallback to other nodes\n    for (int i = 0; i < a->num_nodes; ++i) {\n        if (i == preferred) continue;\n        if (a->node_offsets[i] + size <= a->memory_per_node) {\n            uint8_t *addr = a->node_pools[i] + a->node_offsets[i];\n            a->node_offsets[i] += size;\n            a->node_allocated[i] += size;\n            a->allocations[a->allocation_count++] = (struct allocation_info){(uint64_t)addr, size, i};\n            *actual = i;\n            a->cross_node_allocations++;\n            return 0;\n        }\n    }\n    return -1; // No space\n}\n\n/* Free an allocation */\nvoid numa_free(struct numa_allocator *a, uint64_t address) {\n    if (!a) return;\n    for (int i = 0; i < a->allocation_count; ++i) {\n        if (a->allocations[i].address == address) {\n            int node = a->allocations[i].node;\n            size_t size = a->allocations[i].size;\n            // Simple free: just decrement allocated count; does not reclaim space in pool.\n            if (a->node_allocated[node] >= size) {\n                a->node_allocated[node] -= size;\n            }\n            // Remove from allocations list by shifting later entries\n            memmove(&a->allocations[i], &a->allocations[i+1], (a->allocation_count - i - 1) * sizeof(struct allocation_info));\n            a->allocation_count--;\n            break;\n        }\n    }\n}\n\n/* Get count of cross-node allocations */\nint numa_get_cross_node_allocations(struct numa_allocator *a) {\n    return a ? a->cross_node_allocations : 0;\n}\n\n/* Get utilization ratio for a node */\ndouble numa_get_node_utilization(struct numa_allocator *a, int i) {\n    if (!a || i < 0 || i >= a->num_nodes || a->memory_per_node == 0) return 0.0;\n    return (double)a->node_allocated[i] / (double)a->memory_per_node;\n}\n\n/* Get NUMA node for a given address */\nint numa_get_node_for_address(struct numa_allocator *a, uint64_t addr) {\n    if (!a) return -1;\n    for (int i = 0; i < a->num_nodes; ++i) {\n        uint8_t *base = a->node_pools[i];\n        if (!base) continue;\n        uint64_t start = (uint64_t)base;\n        uint64_t end = start + a->memory_per_node;\n        if (addr >= start && addr < end) return i;\n    }\n    return -1;\n}\n"
+  },
+  "score": 0.4,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.4,
+    "passed": 2,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1 (local allocation rate 0.00): FAIL (target: >=0.95)\nTest 2 (cross-node allocations 0): PASS\nTest 3 (fallback): FAIL (addr=0, node=0)\nTest 4 (utilization variance 0.00): PASS\nTest 5 (node lookup): FAIL (expected 2, got -1)\nScore: 2/5\n"
+  },
+  "error": null,
+  "prompt_length": 3989,
+  "total_tokens": 4713
+}

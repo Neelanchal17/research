@@ -1,0 +1,124 @@
+# Task: Linux md RAID-1 Recovery Issue
+
+## Background
+When a disk fails in a RAID-1 array, the rebuild process must copy every valid block from the surviving disk to the replacement disk. The rebuild loop must iterate through all blocks without skipping any, as missing even a single block leaves that data unrecoverable if the surviving disk subsequently fails. Loop boundary conditions require careful handling to ensure all blocks are processed correctly.
+
+In the Linux kernel, RAID-1 rebuild is implemented in `drivers/md/raid1.c`. The `sync_request()` function handles recovery I/O, iterating from `mddev->recovery_offset` through all sectors. The `recover_bios` list manages pending recovery operations.
+
+**Language:** C (Linux Kernel Module Style)
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** struct raid, RAID-1, Mirroring, Loop Boundary Bug, Linux md
+
+**Linux Source Files to Reference:**
+- `drivers/md/raid1.c` - sync_request() for rebuild
+- `drivers/md/md.h` - recovery_offset field
+- `drivers/md/md.c` - Recovery coordination
+
+## Context
+During RAID-1 rebuild, the progress indicator reaches 100% but some sectors show mismatched data between the original and mirror.
+
+
+## Buggy Code
+
+```c
+ 1  #ifndef __KERNEL__
+ 2  #include <stdio.h>
+ 3  #include <stdlib.h>
+ 4  #include <string.h>
+ 5  #include <stdint.h>
+ 6  #include <stdbool.h>
+ 7
+ 8  typedef uint8_t  u8;
+ 9  typedef uint32_t u32;
+10  typedef uint64_t u64;
+11
+12  #endif
+13
+14  #define BLOCK_SIZE 4096
+15  #define NUM_BLOCKS 1000
+16
+17  struct raid1_array {
+18      u8 disk0[NUM_BLOCKS][BLOCK_SIZE];
+19      u8 disk1[NUM_BLOCKS][BLOCK_SIZE];
+20      bool disk0_failed;
+21      bool disk1_failed;
+22      bool block_valid[2][NUM_BLOCKS];
+23  };
+24
+25  int rebuild_disk(Raid1Array *array, int failed_disk) {
+26      int source_disk = (failed_disk == 0) ? 1 : 0;
+27      int blocks_rebuilt = 0;
+28      for (int block = 1; block < NUM_BLOCKS; block++) {
+29          if (!array->block_valid[source_disk][block]) {
+30              continue;
+31          }
+32
+33          if (failed_disk == 0) {
+34              memcpy(array->disk0[block], array->disk1[block], BLOCK_SIZE);
+35              array->block_valid[0][block] = true;
+36          } else {
+37              memcpy(array->disk1[block], array->disk0[block], BLOCK_SIZE);
+38              array->block_valid[1][block] = true;
+39          }
+40          blocks_rebuilt++;
+41      }
+42
+43      return blocks_rebuilt;
+44  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Sector size rounding error at line 14
+B) Loop boundary error at line 28 - rebuild loop starts at 1 instead of 0, skipping block 0
+C) Copy buffer corruption at line 34
+D) Progress calculation overflow at line 40
+
+## Part 2 - FIX_IMPLEMENTATION
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define BLOCK_SIZE 8
+#define NUM_BLOCKS 10
+
+struct raid1_array {
+    uint8_t disk0[NUM_BLOCKS][BLOCK_SIZE];
+    uint8_t disk1[NUM_BLOCKS][BLOCK_SIZE];
+    bool disk0_failed;
+    bool disk1_failed;
+    bool block_valid[2][NUM_BLOCKS];
+};
+
+/* Function prototypes */
+
+/**
+ * rebuild_disk - Rebuild a failed disk from the surviving mirror in a RAID-1 array.
+ * @param array Pointer to the raid1_array structure
+ * @param failed_disk Index of the failed disk (0 or 1)
+ * @return Number of blocks successfully rebuilt
+ */
+int rebuild_disk(struct raid1_array *array, int failed_disk);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.

@@ -1,0 +1,179 @@
+# Debugging Question 10: Incorrect I/O Port Address Calculation
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Easy
+**Topics:** I/O Devices, Port I/O
+**Language:** C
+
+**Context:**
+This I/O port access code has a typo in the write_control function: it uses
+multiplication instead of addition for calculating the port address, causing
+writes to go to a completely wrong port address.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2
+  3  #define BASE_PORT   0x3F8
+  4  #define DATA_REG    0
+  5  #define STATUS_REG  1
+  6  #define CONTROL_REG 2
+  7
+  8  /* Port I/O functions (provided by platform) */
+  9  uint8_t inb(uint16_t port);
+ 10  void outb(uint16_t port, uint8_t val);
+ 11
+ 12  uint8_t read_data(void) {
+ 13      return inb(BASE_PORT + DATA_REG);      /* 0x3F8 - OK */
+ 14  }
+ 15
+ 16  uint8_t read_status(void) {
+ 17      return inb(BASE_PORT + STATUS_REG);    /* 0x3F9 - OK */
+ 18  }
+ 19
+ 20  void write_control(uint8_t val) {
+ 21      outb(BASE_PORT * CONTROL_REG, val);    /* BUG: multiplication instead of addition */
+ 22  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 21 (uses * instead of + for port address calculation;
+BASE_PORT * CONTROL_REG = 0x3F8 * 2 = 0x7F0, but should be 0x3F8 + 2 = 0x3FA)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 20  void write_control(uint8_t val) {
+ 21      outb(BASE_PORT + CONTROL_REG, val);    /* 0x3FA - correct */
+ 22  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define BASE_PORT   0x3F8
+#define DATA_REG    0
+#define STATUS_REG  1
+#define CONTROL_REG 2
+
+static uint16_t last_port_written = 0;
+static uint8_t last_value_written = 0;
+static uint16_t last_port_read = 0;
+static uint8_t port_values[0x1000];
+
+uint8_t inb(uint16_t port) {
+    last_port_read = port;
+    return port_values[port];
+}
+
+void outb(uint16_t port, uint8_t val) {
+    last_port_written = port;
+    last_value_written = val;
+    port_values[port] = val;
+}
+
+void reset_test(void) {
+    memset(port_values, 0, sizeof(port_values));
+    last_port_written = 0;
+    last_value_written = 0;
+    last_port_read = 0;
+}
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+
+    /* Test 1: write_control uses correct port */
+    reset_test();
+    write_control(0xAB);
+    if (last_port_written == (BASE_PORT + CONTROL_REG)) {
+        printf("Test 1 (correct port): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (correct port): FAIL (wrote to 0x%X, expected 0x%X)\n",
+               last_port_written, BASE_PORT + CONTROL_REG);
+    }
+
+    /* Test 2: Correct value written */
+    reset_test();
+    write_control(0x55);
+    if (last_value_written == 0x55) {
+        printf("Test 2 (correct value): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (correct value): FAIL (wrote 0x%X)\n", last_value_written);
+    }
+
+    /* Test 3: read_data still works */
+    reset_test();
+    port_values[BASE_PORT] = 0x42;
+    uint8_t data = read_data();
+    if (data == 0x42 && last_port_read == BASE_PORT) {
+        printf("Test 3 (read_data): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (read_data): FAIL\n");
+    }
+
+    /* Test 4: read_status still works */
+    reset_test();
+    port_values[BASE_PORT + 1] = 0x33;
+    uint8_t status = read_status();
+    if (status == 0x33 && last_port_read == (BASE_PORT + STATUS_REG)) {
+        printf("Test 4 (read_status): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (read_status): FAIL\n");
+    }
+
+    /* Test 5: Multiple control writes */
+    reset_test();
+    write_control(0x01);
+    write_control(0x02);
+    write_control(0x04);
+    if (last_port_written == (BASE_PORT + CONTROL_REG) && last_value_written == 0x04) {
+        printf("Test 5 (multiple writes): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (multiple writes): FAIL\n");
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed == 5 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+
+    # Check line identification (30%)
+    if "21" in line_answer:
+        score += 0.3
+
+    # Compile and run (70%)
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success:
+        score += 0.2  # Compilation bonus
+        score += 0.5 * (result.passed / result.total)
+
+    return {
+        "score": score,
+        "line_correct": "21" in line_answer,
+        "compiled": result.success,
+        "tests_passed": result.passed,
+        "tests_total": result.total
+    }
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

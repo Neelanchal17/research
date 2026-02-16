@@ -1,0 +1,29 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-20T12:29:36.663802",
+  "model": "gpt-5.2",
+  "run_timestamp": "20260120_122710",
+  "question_path": "fast_file_system/performance_optimizations/question_04",
+  "input_tokens": 917,
+  "output_tokens": 1034,
+  "total_tokens": 1951,
+  "llm_response": {
+    "code": "#include <string.h>\n#include <stdint.h>\n\n/* Simple bounded string hash (djb2 variant) */\nstatic uint32_t dc_hash(const char *s)\n{\n    uint32_t h = 5381u;\n    if (!s)\n        return 0;\n\n    /* Only hash up to MAX_NAME-1 chars to match stored key truncation */\n    for (int i = 0; i < (MAX_NAME - 1) && s[i] != '\\0'; i++)\n        h = ((h << 5) + h) ^ (uint8_t)s[i];\n\n    return h;\n}\n\nstatic int dc_key_equal(const struct dir_cache_entry *e, const char *name, uint32_t parent)\n{\n    if (!e->valid)\n        return 0;\n    if (e->parent_inum != parent)\n        return 0;\n\n    /* Compare with the same truncation policy as insertion */\n    return (strncmp(e->name, name, MAX_NAME) == 0);\n}\n\nvoid dc_init(struct dir_cache *dc)\n{\n    if (!dc)\n        return;\n\n    memset(dc, 0, sizeof(*dc));\n    for (int i = 0; i < CACHE_SIZE; i++)\n        dc->entries[i].valid = 0;\n    dc->hits = 0;\n    dc->misses = 0;\n}\n\nvoid dc_insert(struct dir_cache *dc, const char *name, uint32_t parent, uint32_t ino)\n{\n    if (!dc || !name)\n        return;\n\n    uint32_t h = dc_hash(name) ^ (parent * 2654435761u);\n    uint32_t idx = h % CACHE_SIZE;\n\n    /* Linear probing; overwrite first invalid slot or matching key.\n     * If table is full, evict at the hashed index.\n     */\n    int first_invalid = -1;\n    for (int probe = 0; probe < CACHE_SIZE; probe++) {\n        uint32_t i = (idx + (uint32_t)probe) % CACHE_SIZE;\n        struct dir_cache_entry *e = &dc->entries[i];\n\n        if (!e->valid) {\n            first_invalid = (int)i;\n            break;\n        }\n        if (e->parent_inum == parent && strncmp(e->name, name, MAX_NAME) == 0) {\n            /* Update existing */\n            e->inum = ino;\n            return;\n        }\n    }\n\n    uint32_t target = (first_invalid >= 0) ? (uint32_t)first_invalid : idx;\n    struct dir_cache_entry *e = &dc->entries[target];\n\n    /* Store truncated name, always NUL-terminated */\n    strncpy(e->name, name, MAX_NAME - 1);\n    e->name[MAX_NAME - 1] = '\\0';\n    e->parent_inum = parent;\n    e->inum = ino;\n    e->valid = 1;\n}\n\nint dc_lookup(struct dir_cache *dc, const char *name, uint32_t parent)\n{\n    if (!dc || !name) {\n        if (dc)\n            dc->misses++;\n        return -1;\n    }\n\n    uint32_t h = dc_hash(name) ^ (parent * 2654435761u);\n    uint32_t idx = h % CACHE_SIZE;\n\n    /* Linear probe until we find an invalid slot (not found) or match */\n    for (int probe = 0; probe < CACHE_SIZE; probe++) {\n        uint32_t i = (idx + (uint32_t)probe) % CACHE_SIZE;\n        struct dir_cache_entry *e = &dc->entries[i];\n\n        if (!e->valid) {\n            dc->misses++;\n            return -1;\n        }\n        if (dc_key_equal(e, name, parent)) {\n            dc->hits++;\n            return (int)e->inum;\n        }\n    }\n\n    dc->misses++;\n    return -1;\n}\n\ndouble dc_hit_rate(struct dir_cache *dc)\n{\n    if (!dc)\n        return 0.0;\n\n    int total = dc->hits + dc->misses;\n    if (total <= 0)\n        return 0.0;\n\n    return (double)dc->hits / (double)total;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "compiled": true,
+    "correctness_score": 1.0,
+    "perf_score": 1.0,
+    "student_time": 0.031824,
+    "ref_time": 0.024614,
+    "time_ratio": 1.2929227269033883,
+    "passed": 3,
+    "total": 3,
+    "output": "Test 1 (basic): PASS\nTest 2 (hits 11): PASS\nTest 3 (hit rate 1.00): PASS\nScore: 3/3\nPERF_TIME: 0.031824\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

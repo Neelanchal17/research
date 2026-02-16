@@ -1,0 +1,29 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-18T13:00:02.255840",
+  "model": "deepseek_v3",
+  "run_timestamp": "20260118_125838",
+  "question_path": "distributed_fs/performance_optimizations/question_08",
+  "input_tokens": 1190,
+  "output_tokens": 1244,
+  "total_tokens": 2434,
+  "llm_response": {
+    "code": "#include <errno.h>\n\nvoid validator_init(file_handle_validator_t *validator, int hash_table_size) {\n    if (!validator) return;\n    \n    validator->hash_table_size = hash_table_size;\n    validator->validation_count = 0;\n    validator->validation_time_ms = 0.0;\n    validator->next_inode = 1;\n    \n    for (int i = 0; i < MAX_FILES; i++) {\n        validator->files[i].in_use = false;\n        validator->files[i].inode = 0;\n        validator->files[i].generation = 0;\n        validator->files[i].name[0] = '\\0';\n        validator->files[i].size = 0;\n    }\n}\n\nstatic int hash_function(file_handle_validator_t *validator, uint32_t inode) {\n    return inode % validator->hash_table_size;\n}\n\nstatic int find_slot(file_handle_validator_t *validator, uint32_t inode, bool for_insert) {\n    int hash_idx = hash_function(validator, inode);\n    int start_idx = hash_idx;\n    \n    do {\n        if (!validator->files[hash_idx].in_use) {\n            return for_insert ? hash_idx : -1;\n        }\n        if (validator->files[hash_idx].inode == inode) {\n            return hash_idx;\n        }\n        hash_idx = (hash_idx + 1) % MAX_FILES;\n    } while (hash_idx != start_idx);\n    \n    return -1;\n}\n\nint create_file(file_handle_validator_t *validator, const char *name, int size,\n                uint32_t *inode_out, uint32_t *generation_out) {\n    if (!validator || !name || !inode_out || !generation_out) {\n        return -1;\n    }\n    \n    if (strlen(name) >= MAX_FILENAME) {\n        return -1;\n    }\n    \n    if (validator->next_inode == 0) {\n        return -1;\n    }\n    \n    int slot = find_slot(validator, validator->next_inode, true);\n    if (slot == -1) {\n        return -1;\n    }\n    \n    validator->files[slot].in_use = true;\n    validator->files[slot].inode = validator->next_inode;\n    validator->files[slot].generation = 1;\n    strncpy(validator->files[slot].name, name, MAX_FILENAME - 1);\n    validator->files[slot].name[MAX_FILENAME - 1] = '\\0';\n    validator->files[slot].size = size;\n    \n    *inode_out = validator->next_inode;\n    *generation_out = 1;\n    \n    validator->next_inode++;\n    \n    return 0;\n}\n\nint delete_file(file_handle_validator_t *validator, uint32_t inode, uint32_t generation) {\n    if (!validator) {\n        return -1;\n    }\n    \n    int slot = find_slot(validator, inode, false);\n    if (slot == -1) {\n        return -1;\n    }\n    \n    if (validator->files[slot].generation != generation) {\n        return -1;\n    }\n    \n    validator->files[slot].in_use = false;\n    validator->files[slot].generation++;\n    \n    return 0;\n}\n\nint validate_handle(file_handle_validator_t *validator, uint32_t inode, uint32_t generation,\n                    file_entry_t *entry_out) {\n    if (!validator || !entry_out) {\n        return -1;\n    }\n    \n    double start_time = get_time_ms();\n    \n    int slot = find_slot(validator, inode, false);\n    if (slot == -1) {\n        validator->validation_count++;\n        validator->validation_time_ms += (get_time_ms() - start_time);\n        return -1;\n    }\n    \n    if (!validator->files[slot].in_use || validator->files[slot].generation != generation) {\n        validator->validation_count++;\n        validator->validation_time_ms += (get_time_ms() - start_time);\n        return -1;\n    }\n    \n    *entry_out = validator->files[slot];\n    \n    validator->validation_count++;\n    validator->validation_time_ms += (get_time_ms() - start_time);\n    \n    return 0;\n}\n\nvoid get_stats(file_handle_validator_t *validator, validation_stats_t *stats_out) {\n    if (!validator || !stats_out) {\n        return;\n    }\n    \n    stats_out->validation_count = validator->validation_count;\n    stats_out->total_validation_time_ms = validator->validation_time_ms;\n    \n    if (validator->validation_count > 0) {\n        stats_out->avg_validation_time_ms = validator->validation_time_ms / validator->validation_count;\n    } else {\n        stats_out->avg_validation_time_ms = 0.0;\n    }\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "code_compiled": true,
+    "output": "Test 1 (Basic validation): PASS\nTest 2 (Generation check): PASS - Old generation rejected\nTest 3 (Invalid handle): PASS\nTest 4 (Performance): PASS - 0.2004ms for 1000 validations (82.1x of baseline)\nTest 5 (O(1) scaling): PASS - 1.8452ms vs 1.3662ms\nScore: 5/5\nPERF_TIME: 0.004312\n",
+    "tests_passed": 5,
+    "tests_total": 5,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "student_time": 0.004312,
+    "reference_time": 0.006106,
+    "performance_ratio": 0.7061906321650835
+  },
+  "error": null,
+  "error_traceback": null
+}

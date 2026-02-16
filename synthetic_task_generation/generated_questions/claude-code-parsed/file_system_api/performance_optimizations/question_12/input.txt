@@ -1,0 +1,145 @@
+# Performance Optimizations Question 12: Write Coalescing for Metadata (Linux VFS Compatible)
+
+## Background
+Metadata updates (timestamps, permissions) are expensive on disk-based file systems. The Linux kernel batches and coalesces metadata writes through the write-back mechanism in `fs/fs-writeback.c`. The `inode->i_state` flag `I_DIRTY_SYNC` marks inodes with pending metadata changes. Multiple updates to the same inode are naturally coalesced as only the final state needs to be written. The `writeback_single_inode()` function handles the actual write. User-space can similarly batch metadata updates to reduce syscall overhead.
+
+## Linux Source Files Reference
+- `fs/fs-writeback.c` - Write-back control (writeback_single_inode, sync_inode_metadata)
+- `fs/inode.c` - Inode dirty state management (mark_inode_dirty_sync)
+- `include/linux/fs.h` - I_DIRTY flags
+- `fs/attr.c` - Attribute changes (notify_change, setattr_prepare)
+
+## Task
+Implement metadata update batching with coalescing for same-file updates.
+
+## Required Implementation
+
+You must implement the following functions using Linux kernel-compatible types:
+
+```c
+#include <linux/types.h>
+
+#define MAX_PENDING 64
+
+/* Pending metadata update - similar to dirty inode entry */
+struct metadata_update {
+    char path[256];
+    u64 mtime;
+    u64 atime;
+    s32 mode;              /* -1 if mode not changed */
+    bool pending;
+};
+
+/* Metadata batcher - similar to writeback queue */
+struct metadata_batcher {
+    struct metadata_update updates[MAX_PENDING];
+    u32 count;
+    u32 flush_count;       /* Number of flushes performed */
+    u32 update_count;      /* Total updates received */
+};
+
+/**
+ * Initializes the metadata batcher to an empty state.
+ * @param mb Pointer to the metadata_batcher structure to initialize (must not be NULL)
+ */
+void mb_init(struct metadata_batcher *mb);
+
+/**
+ * Queues a time update, coalescing with existing entry for the same path.
+ * @param mb Pointer to the metadata_batcher (must not be NULL)
+ * @param path Path of the file to update (must not be NULL)
+ * @param mtime New modification time
+ * @return 0 on success
+ */
+int mb_update_time(struct metadata_batcher *mb, const char *path, u64 mtime);
+
+/**
+ * Queues a mode update, coalescing with existing entry for the same path.
+ * @param mb Pointer to the metadata_batcher (must not be NULL)
+ * @param path Path of the file to update (must not be NULL)
+ * @param mode New file mode
+ * @return 0 on success, auto-flushes if batch is full
+ */
+int mb_update_mode(struct metadata_batcher *mb, const char *path, s32 mode);
+
+/**
+ * Flushes all pending metadata updates to disk.
+ * @param mb Pointer to the metadata_batcher (must not be NULL)
+ * @return Number of syscalls made (fewer calls means better coalescing)
+ */
+int mb_flush(struct metadata_batcher *mb);
+
+/**
+ * Returns the number of pending (unflushed) updates.
+ * @param mb Pointer to the metadata_batcher (must not be NULL)
+ * @return Number of pending updates
+ */
+u32 mb_get_pending(struct metadata_batcher *mb);
+
+/**
+ * Returns the total number of flush operations performed.
+ * @param mb Pointer to the metadata_batcher (must not be NULL)
+ * @return Number of flushes performed
+ */
+u32 mb_get_flush_count(struct metadata_batcher *mb);
+```
+
+
+## Provided Code (do not redefine)
+
+The test harness pre-defines the following types, constants, and structures. Do not redefine them in your solution:
+
+```c
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define MAX_PENDING 64
+
+struct metadata_update {
+    char path[256];
+    uint64_t mtime;
+    uint64_t atime;
+    int mode;
+    int pending;
+};
+
+struct metadata_batcher {
+    struct metadata_update updates[MAX_PENDING];
+    int count;
+    int flush_count;
+    int update_count;
+};
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+
+## Performance Requirements
+
+Your implementation will be tested for both correctness and performance:
+- **Correctness tests (4 tests, ~67% of score)**: Batching (not immediate writes), flush all, coalescing same-file updates, auto-flush at capacity
+- **Performance tests (2 tests, ~33% of score)**:
+  - Batching and coalescing throughput: 50,000 iterations with partial coalescing (16 unique files from 32 updates)
+  - High coalescing rate: 100,000 iterations with full coalescing (all updates to same file)
+
+**Performance Scoring (Relative to Reference Implementation):**
+Performance is measured relative to a reference implementation, not against fixed time thresholds. This ensures consistent scoring across different machines.
+- Your time <= 1.5x reference time: Full credit (100%)
+- Your time <= 2.0x reference time: Good credit (75%)
+- Your time <= 3.0x reference time: Partial credit (50%)
+- Your time > 3.0x reference time: No credit (0%)
+

@@ -1,0 +1,123 @@
+# Inode Addressing Issue
+
+## Background
+In ext4, each inode is identified by an inode number (i-number), and the file system must calculate the exact disk location to read it. With inodes of a fixed size (e.g., 256 bytes from `sb->s_inode_size`), a 4KiB block can hold 16 inodes. Proper handling of inode addressing requires understanding how inode numbers map to disk locations.
+
+**Linux Source Files Reference:**
+- `fs/ext4/inode.c` - `ext4_get_inode_loc()`, inode location calculation
+- `fs/ext4/ext4.h` - `EXT4_INODES_PER_GROUP()` macro
+- `fs/ext4/super.c` - struct superblock inode size initialization
+
+## Context
+Inode 1 cannot be accessed. Reading inode 1 actually returns data for inode 2, and so on. All inode numbers appear shifted by one.
+
+
+## Buggy Code
+
+```c
+ 1  #include <linux/types.h>
+ 2  #define INODES_PER_BLOCK 16
+ 3  #define EXT4_INODE_TABLE_BLOCK 3
+ 4  #define BLOCK_SIZE 4096
+ 5  struct inode {
+ 6      __le16 i_mode;
+ 7      __le16 i_uid;
+ 8      __le32 i_size_lo;
+ 9      __le32 i_blocks_lo;
+10      __le32 i_block[15];
+11  };
+12  static u8 disk_data[1024 * BLOCK_SIZE];
+13  u8* ext4_read_block(u32 block_num) {
+14      return &disk_data[block_num * BLOCK_SIZE];
+15  }
+16  u32 inode_to_block(u32 inode_num) {
+17      return EXT4_INODE_TABLE_BLOCK + (inode_num / INODES_PER_BLOCK);
+18  }
+19  u32 inode_offset(u32 inode_num) {
+20      return inode_num % INODES_PER_BLOCK;
+21  }
+22  struct inode* read_inode(u32 inode_num) {
+23      u32 block = inode_to_block(inode_num);
+24      u32 offset = inode_offset(inode_num);
+25      u8* block_data = ext4_read_block(block);
+26      return (struct inode*)(block_data + offset * sizeof(struct inode));
+27  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Inode table start address wrong at line 3
+B) Off-by-one in inode calculation at lines 16-21 - 1-based inode numbers used directly without subtracting 1
+C) Inode size constant wrong at line 2
+D) Block group descriptor read error at line 26
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define INODES_PER_BLOCK 16
+#define INODE_START_BLOCK 3
+#define BLOCK_SIZE 4096
+
+struct inode {
+    uint32_t mode;
+    uint32_t uid;
+    uint32_t size;
+    uint32_t blocks[12];
+};
+
+/* Helper functions available */
+char* read_block(int block_num);
+void init_disk(void);
+
+/* Function prototypes */
+
+/**
+ * Read an inode from the disk by inode number.
+ * @param inode_num Inode number to read (1-based in ext4 convention)
+ * @return Pointer to the inode structure on disk
+ */
+struct inode* read_inode(uint32_t inode_num);
+
+/**
+ * Initialize the disk simulation with test data.
+ */
+void init_disk(void);
+
+/**
+ * Calculate the offset of an inode within its containing block.
+ * @param inode_num Inode number (1-based)
+ * @return Offset index within the block [0, INODES_PER_BLOCK-1]
+ */
+uint32_t inode_offset(uint32_t inode_num);
+
+/**
+ * Calculate which block contains the given inode.
+ * @param inode_num Inode number (1-based)
+ * @return Block number containing the inode
+ */
+uint32_t inode_to_block(uint32_t inode_num);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

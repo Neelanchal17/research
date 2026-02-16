@@ -1,0 +1,153 @@
+# New Feature Development Question 3: Sparse File Hole Detection
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Medium
+**Topics:** File System API, Sparse Files, SEEK_HOLE/SEEK_DATA
+**Language:** C
+
+**Task:**
+Implement sparse file support with hole detection, similar to lseek with
+SEEK_HOLE and SEEK_DATA functionality.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <sys/types.h>
+
+#define BLOCK_SIZE 4096
+#define MAX_BLOCKS 1024
+
+typedef struct {
+    bool allocated[MAX_BLOCKS];  /* false = hole, true = data */
+    size_t file_size;
+} sparse_file_t;
+
+/* Initialize sparse file with size (all holes initially) */
+void sparse_init(sparse_file_t *sf, size_t size);
+
+/* Write data at offset, allocates blocks as needed */
+int sparse_write(sparse_file_t *sf, off_t offset, size_t len);
+
+/* Punch hole in file (deallocate blocks) */
+int sparse_punch_hole(sparse_file_t *sf, off_t offset, size_t len);
+
+/* Seek to next data region at or after offset.
+ * Returns offset of data, or file_size if no data found.
+ */
+off_t sparse_seek_data(sparse_file_t *sf, off_t offset);
+
+/* Seek to next hole at or after offset.
+ * Returns offset of hole, or file_size if no hole found.
+ */
+off_t sparse_seek_hole(sparse_file_t *sf, off_t offset);
+
+/* Check if offset is in a hole */
+bool sparse_is_hole(sparse_file_t *sf, off_t offset);
+
+/* Get actual allocated size (non-hole bytes) */
+size_t sparse_allocated_size(sparse_file_t *sf);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+#define BLOCK_SIZE 4096
+#define MAX_BLOCKS 1024
+
+typedef struct {
+    bool allocated[MAX_BLOCKS];
+    size_t file_size;
+} sparse_file_t;
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    sparse_file_t sf;
+
+    /* Test 1: Initial file is all holes */
+    sparse_init(&sf, 10 * BLOCK_SIZE);
+    if (sparse_is_hole(&sf, 0) && sparse_allocated_size(&sf) == 0) {
+        printf("Test 1 (initial holes): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (initial holes): FAIL\n");
+    }
+
+    /* Test 2: Write creates data region */
+    sparse_write(&sf, 0, BLOCK_SIZE);  /* Write first block */
+    if (!sparse_is_hole(&sf, 0) && sparse_is_hole(&sf, BLOCK_SIZE)) {
+        printf("Test 2 (write data): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (write data): FAIL\n");
+    }
+
+    /* Test 3: Seek data */
+    sparse_write(&sf, 5 * BLOCK_SIZE, BLOCK_SIZE);  /* Write block 5 */
+    off_t data_pos = sparse_seek_data(&sf, 2 * BLOCK_SIZE);
+    if (data_pos == 5 * BLOCK_SIZE) {
+        printf("Test 3 (seek data): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (seek data): FAIL (pos=%ld)\n", (long)data_pos);
+    }
+
+    /* Test 4: Seek hole */
+    off_t hole_pos = sparse_seek_hole(&sf, 0);
+    if (hole_pos == BLOCK_SIZE) {  /* Hole starts after first block */
+        printf("Test 4 (seek hole): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (seek hole): FAIL (pos=%ld)\n", (long)hole_pos);
+    }
+
+    /* Test 5: Punch hole */
+    sparse_punch_hole(&sf, 0, BLOCK_SIZE);  /* Deallocate first block */
+    if (sparse_is_hole(&sf, 0)) {
+        printf("Test 5 (punch hole): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (punch hole): FAIL\n");
+    }
+
+    /* Test 6: Allocated size */
+    size_t alloc = sparse_allocated_size(&sf);
+    if (alloc == BLOCK_SIZE) {  /* Only block 5 allocated now */
+        printf("Test 6 (allocated size): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (allocated size): FAIL (size=%zu)\n", alloc);
+    }
+
+    /* Test 7: Seek data at end of file */
+    data_pos = sparse_seek_data(&sf, 8 * BLOCK_SIZE);
+    if (data_pos == sf.file_size) {
+        printf("Test 7 (seek data past end): PASS\n");
+        passed++;
+    } else {
+        printf("Test 7 (seek data past end): FAIL\n");
+    }
+
+    printf("Score: %d/7\n", passed);
+    return passed == 7 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 7, "passed": result.passed, "total": 7}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 7 points
+- Pass threshold: 7/7 (100%)

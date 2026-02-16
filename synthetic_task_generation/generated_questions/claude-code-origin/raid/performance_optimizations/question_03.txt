@@ -1,0 +1,174 @@
+# Performance Optimization Question 3: RAID Full Stripe Write Optimization
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** RAID, Full Stripe Write, Write Throughput
+**Language:** C
+
+**Performance Metric:** Write operations per full stripe write
+**Measurement Method:** Track disk writes for full stripe operations
+**Baseline:** 2N writes (N data + N parity updates with RMW)
+**Target:** N+1 writes (N data + 1 parity, no reads)
+
+**Potential Optimization Methods:**
+- Detect full stripe writes and skip read phase
+- Compute parity directly from new data only
+- Avoid read-modify-write when all data blocks written
+- Batch coalescing of writes to same stripe
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define NUM_DATA_DISKS 4
+#define BLOCK_SIZE 64
+#define NUM_STRIPES 100
+
+struct raid_array {
+    uint8_t data[NUM_DATA_DISKS][NUM_STRIPES][BLOCK_SIZE];
+    uint8_t parity[NUM_STRIPES][BLOCK_SIZE];
+    int disk_reads;
+    int disk_writes;
+    int full_stripe_writes;
+};
+
+void array_init(struct raid_array *arr);
+int write_full_stripe_optimized(struct raid_array *arr, int stripe,
+                                 uint8_t data[NUM_DATA_DISKS][BLOCK_SIZE]);
+double get_write_efficiency(struct raid_array *arr);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define NUM_DATA_DISKS 4
+#define BLOCK_SIZE 64
+#define NUM_STRIPES 100
+
+struct raid_array {
+    uint8_t data[NUM_DATA_DISKS][NUM_STRIPES][BLOCK_SIZE];
+    uint8_t parity[NUM_STRIPES][BLOCK_SIZE];
+    int disk_reads;
+    int disk_writes;
+    int full_stripe_writes;
+};
+
+__STUDENT_CODE__
+
+void compute_expected_parity(uint8_t data[NUM_DATA_DISKS][BLOCK_SIZE],
+                             uint8_t *expected) {
+    memset(expected, 0, BLOCK_SIZE);
+    for (int d = 0; d < NUM_DATA_DISKS; d++) {
+        for (int i = 0; i < BLOCK_SIZE; i++) {
+            expected[i] ^= data[d][i];
+        }
+    }
+}
+
+int main() {
+    struct raid_array arr;
+    int passed = 0;
+
+    /* Test 1: No disk reads for full stripe write */
+    array_init(&arr);
+    uint8_t new_data[NUM_DATA_DISKS][BLOCK_SIZE];
+
+    for (int s = 0; s < 10; s++) {
+        for (int d = 0; d < NUM_DATA_DISKS; d++) {
+            memset(new_data[d], s * 10 + d, BLOCK_SIZE);
+        }
+        write_full_stripe_optimized(&arr, s, new_data);
+    }
+
+    if (arr.disk_reads == 0) {
+        printf("Test 1 (no reads): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (no reads, got %d): FAIL\n", arr.disk_reads);
+    }
+
+    /* Test 2: Write efficiency is N+1 */
+    double eff = get_write_efficiency(&arr);
+    double target = NUM_DATA_DISKS + 1;
+
+    if (eff <= target * 1.1) {
+        printf("Test 2 (efficiency %.2f): PASS\n", eff);
+        passed++;
+    } else {
+        printf("Test 2 (efficiency %.2f, target %.1f): FAIL\n", eff, target);
+    }
+
+    /* Test 3: Parity correctness */
+    int correct = 0;
+    for (int s = 0; s < 10; s++) {
+        uint8_t expected[BLOCK_SIZE];
+        compute_expected_parity(arr.data[0] + s * BLOCK_SIZE, expected);
+
+        /* Verify parity for each stripe */
+        uint8_t xor_all[BLOCK_SIZE] = {0};
+        for (int d = 0; d < NUM_DATA_DISKS; d++) {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                xor_all[i] ^= arr.data[d][s][i];
+            }
+        }
+        if (memcmp(xor_all, arr.parity[s], BLOCK_SIZE) == 0) correct++;
+    }
+
+    if (correct == 10) {
+        printf("Test 3 (parity correct): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (parity correct %d/10): FAIL\n", correct);
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed >= 2 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void array_init(struct raid_array *arr) {
+    memset(arr, 0, sizeof(struct raid_array));
+    arr->disk_reads = 0;
+    arr->disk_writes = 0;
+    arr->full_stripe_writes = 0;
+}
+
+int write_full_stripe_optimized(struct raid_array *arr, int stripe,
+                                 uint8_t data[NUM_DATA_DISKS][BLOCK_SIZE]) {
+    /* Full stripe write: no reads needed, compute parity from new data */
+
+    /* Write all data blocks */
+    for (int d = 0; d < NUM_DATA_DISKS; d++) {
+        memcpy(arr->data[d][stripe], data[d], BLOCK_SIZE);
+        arr->disk_writes++;
+    }
+
+    /* Compute parity directly from new data (no old parity read) */
+    memset(arr->parity[stripe], 0, BLOCK_SIZE);
+    for (int d = 0; d < NUM_DATA_DISKS; d++) {
+        for (int i = 0; i < BLOCK_SIZE; i++) {
+            arr->parity[stripe][i] ^= data[d][i];
+        }
+    }
+    arr->disk_writes++;  /* Write parity */
+
+    arr->full_stripe_writes++;
+    return 0;
+}
+
+double get_write_efficiency(struct raid_array *arr) {
+    if (arr->full_stripe_writes == 0) return 0.0;
+    return (double)arr->disk_writes / arr->full_stripe_writes;
+}
+```
+
+**Scoring:**
+- Each test: 33%
+- Pass threshold: 2/3 tests (67%)

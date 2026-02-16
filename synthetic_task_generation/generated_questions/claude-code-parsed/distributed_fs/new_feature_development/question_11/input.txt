@@ -1,0 +1,245 @@
+# NFSv4-Style Delegation Support Implementation
+
+## Background
+NFSv4 introduced delegations, which allow the server to delegate certain responsibilities to clients for specific files. A read delegation means the client can locally satisfy reads without server contact. A write delegation means the client has exclusive access and can cache writes locally. Delegations significantly improve performance for non-shared files by reducing server round-trips.
+
+## Required Implementation
+
+Implement the following functions for an NFSv4-style delegation manager:
+
+```c
+/**
+ * Initialize the delegation manager with recall timeout and grace period.
+ * @param mgr Pointer to the delegation manager structure to initialize; must not be NULL
+ * @param recall_timeout Timeout in seconds to wait for delegation recall response
+ * @param grace_period Grace period in seconds after server restart for reclaims
+ */
+void delegation_manager_init(delegation_manager_t *mgr, double recall_timeout, double grace_period);
+
+/**
+ * Request a delegation for a file.
+ * @param mgr Pointer to the initialized delegation manager
+ * @param client_id Unique identifier for the requesting client
+ * @param inode_num Inode number of the file
+ * @param access_mode Access mode (ACCESS_READ, ACCESS_WRITE, or ACCESS_READ_WRITE)
+ * @param deleg_out Output parameter that receives the delegation info; must not be NULL
+ * @return 0 on success with deleg_out populated, -1 if delegation denied due to conflict
+ */
+int request_delegation(delegation_manager_t *mgr, const char *client_id,
+                       uint32_t inode_num, int access_mode, delegation_t *deleg_out);
+
+/**
+ * Recall a delegation from a client.
+ * @param mgr Pointer to the initialized delegation manager
+ * @param delegation_id ID of the delegation to recall
+ * @param reason Reason for recall (RECALL_CONFLICTING_ACCESS, RECALL_SERVER_RESTART, RECALL_ADMIN_REVOKE)
+ * @return 0 on success, -1 if delegation not found
+ */
+int recall_delegation(delegation_manager_t *mgr, const char *delegation_id, int reason);
+
+/**
+ * Return a delegation to the server.
+ * @param mgr Pointer to the initialized delegation manager
+ * @param delegation_id ID of the delegation to return
+ * @return 0 on success, -1 if delegation not found
+ */
+int return_delegation(delegation_manager_t *mgr, const char *delegation_id);
+
+/**
+ * Check if access is allowed and whether delegation recall is needed.
+ * @param mgr Pointer to the initialized delegation manager
+ * @param client_id Client ID requesting access
+ * @param inode_num Inode number of the file
+ * @param access_mode Requested access mode
+ * @param recall_delegation_id Output buffer for delegation ID needing recall; set to empty string if none needed
+ * @return 0 if access allowed, -1 if blocked
+ */
+int check_access(delegation_manager_t *mgr, const char *client_id, uint32_t inode_num,
+                 int access_mode, char *recall_delegation_id);
+
+/**
+ * Get delegation by ID.
+ * @param mgr Pointer to the initialized delegation manager
+ * @param delegation_id ID of the delegation to retrieve
+ * @param deleg_out Output parameter that receives the delegation info; must not be NULL
+ * @return 0 on success with deleg_out populated, -1 if not found
+ */
+int get_delegation(delegation_manager_t *mgr, const char *delegation_id, delegation_t *deleg_out);
+
+/**
+ * Get all delegations held by a client.
+ * @param mgr Pointer to the initialized delegation manager
+ * @param client_id Client ID to query
+ * @param delegations Output array to receive delegation copies
+ * @param max_delegations Maximum number of delegations the array can hold
+ * @return Count of delegations found
+ */
+int get_client_delegations(delegation_manager_t *mgr, const char *client_id,
+                           delegation_t delegations[], int max_delegations);
+
+/**
+ * Get all delegations for a file.
+ * @param mgr Pointer to the initialized delegation manager
+ * @param inode_num Inode number of the file
+ * @param delegations Output array to receive delegation copies
+ * @param max_delegations Maximum number of delegations the array can hold
+ * @return Count of delegations found
+ */
+int get_file_delegations(delegation_manager_t *mgr, uint32_t inode_num,
+                         delegation_t delegations[], int max_delegations);
+
+/**
+ * Check if a recalled delegation has been returned.
+ * @param mgr Pointer to the initialized delegation manager
+ * @param delegation_id ID of the delegation to check
+ * @return 1 if delegation has been returned, 0 if still outstanding
+ */
+int is_recall_complete(delegation_manager_t *mgr, const char *delegation_id);
+
+/**
+ * Start grace period for delegation recovery after server restart.
+ * @param mgr Pointer to the initialized delegation manager
+ */
+void start_grace_period(delegation_manager_t *mgr);
+
+/**
+ * Check if grace period is currently active.
+ * @param mgr Pointer to the initialized delegation manager
+ * @return 1 if grace period is active, 0 if not
+ */
+int is_grace_period_active(delegation_manager_t *mgr);
+
+/**
+ * Reclaim a delegation during grace period.
+ * @param mgr Pointer to the initialized delegation manager
+ * @param client_id Client ID reclaiming the delegation
+ * @param inode_num Inode number of the file
+ * @param delegation_type Type of delegation to reclaim (DELEG_TYPE_READ or DELEG_TYPE_WRITE)
+ * @param deleg_out Output parameter that receives the reclaimed delegation; must not be NULL
+ * @return 0 on success with deleg_out populated, -1 on failure
+ */
+int reclaim_delegation(delegation_manager_t *mgr, const char *client_id,
+                       uint32_t inode_num, int delegation_type, delegation_t *deleg_out);
+```
+
+## Requirements
+1. `delegation_manager_init`: Initialize with timeout values, set delegation_count to 0
+2. `request_delegation`: Grant delegation if no conflict exists, support READ sharing
+3. `recall_delegation`: Mark delegation as recalled with reason
+4. `return_delegation`: Remove delegation from manager
+5. `check_access`: Check for conflicts, return delegation ID to recall if needed
+6. `get_delegation`: Retrieve delegation by ID
+7. `get_client_delegations`: Return list of delegations for a client
+8. `get_file_delegations`: Return list of delegations for a file
+9. `is_recall_complete`: Check if delegation has been returned
+10. `start_grace_period`: Begin grace period for delegation recovery
+11. `is_grace_period_active`: Check if grace period is active
+12. `reclaim_delegation`: Allow client to reclaim previous delegation during grace period
+
+## Scoring
+
+Total 10 points, Pass threshold 5/10 (50%)
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define MAX_DELEGATIONS 256
+#define MAX_CLIENT_ID 64
+#define MAX_DELEGATION_ID 64
+
+/* Delegation types */
+#define DELEG_TYPE_NONE  0
+#define DELEG_TYPE_READ  1
+#define DELEG_TYPE_WRITE 2
+
+/* Access modes */
+#define ACCESS_READ       0
+#define ACCESS_WRITE      1
+#define ACCESS_READ_WRITE 2
+
+/* Recall reasons */
+#define RECALL_CONFLICTING_ACCESS 0
+#define RECALL_SERVER_RESTART     1
+#define RECALL_ADMIN_REVOKE       2
+#define RECALL_CONFLICT           0  /* Alias for RECALL_CONFLICTING_ACCESS */
+
+typedef struct {
+    char delegation_id[MAX_DELEGATION_ID];
+    char client_id[MAX_CLIENT_ID];
+    uint32_t inode_num;
+    int delegation_type;  /* DELEG_TYPE_NONE, DELEG_TYPE_READ, or DELEG_TYPE_WRITE */
+    double granted_at;
+    bool recalled;
+    int recall_reason;
+    bool in_use;
+} delegation_t;
+
+/* Pre-restart delegation record for grace period recovery */
+typedef struct {
+    char client_id[MAX_CLIENT_ID];
+    uint32_t inode_num;
+    int delegation_type;
+    bool in_use;
+} pre_restart_record_t;
+
+typedef struct {
+    double recall_timeout;
+    double grace_period_duration;
+    double grace_period_start;
+    bool grace_period_active;
+    int delegation_count;
+    int next_delegation_id;
+    delegation_t delegations[MAX_DELEGATIONS];
+    pre_restart_record_t pre_restart_records[MAX_DELEGATIONS];
+    int pre_restart_count;
+} delegation_manager_t;
+
+/* Helper function to get current time as double */
+static inline double get_current_time(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+/* Helper function to generate delegation ID */
+static inline void generate_delegation_id(delegation_manager_t *mgr, char *id_out) {
+    snprintf(id_out, MAX_DELEGATION_ID, "deleg_%d", mgr->next_delegation_id++);
+}
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, consistency maintained
+2. **Performance (30%)**: Latency, throughput
+3. **Fault Tolerance (30%)**: Handles failures gracefully
+
+Different distributed system approaches may achieve different performance scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

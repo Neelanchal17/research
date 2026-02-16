@@ -1,0 +1,37 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-18T12:53:11.342581",
+  "model": "gpt_oss_120b",
+  "run_timestamp": "20260118_124322",
+  "question_path": "file_system_api/performance_optimizations/question_09",
+  "input_tokens": 1217,
+  "output_tokens": 1555,
+  "total_tokens": 2772,
+  "llm_response": {
+    "code": "#include <stddef.h>\n#include <stdbool.h>\n#include <stdlib.h>\n#include <unistd.h>\n#include <errno.h>\n\n/* Forward declarations \u2013 structs are provided by the harness */\nstruct read_request;\nstruct read_scheduler;\n\n/* Initialize the scheduler to an empty state */\nvoid sched_init(struct read_scheduler *sched)\n{\n    if (!sched)\n        return;\n    sched->count = 0;\n    sched->seeks_performed = 0;\n    sched->bytes_read = 0;\n    /* Zero the request array for safety */\n    for (int i = 0; i < MAX_REQUESTS; ++i) {\n        sched->requests[i].offset = 0;\n        sched->requests[i].size = 0;\n        sched->requests[i].buffer = NULL;\n        sched->requests[i].completed = 0;\n    }\n}\n\n/* Add a new read request; return 0 on success, -1 if full */\nint sched_add_read(struct read_scheduler *sched, u64 offset, size_t size, void *buffer)\n{\n    if (!sched)\n        return -1;\n    if (sched->count >= MAX_REQUESTS)\n        return -1;\n\n    struct read_request *req = &sched->requests[sched->count];\n    req->offset = offset;\n    req->size = size;\n    req->buffer = buffer;\n    req->completed = 0;\n    sched->count++;\n    return 0;\n}\n\n/* Comparator for qsort \u2013 sort by offset ascending */\nstatic int compare_req(const void *a, const void *b)\n{\n    const struct read_request *ra = (const struct read_request *)a;\n    const struct read_request *rb = (const struct read_request *)b;\n    if (ra->offset < rb->offset)\n        return -1;\n    if (ra->offset > rb->offset)\n        return 1;\n    return 0;\n}\n\n/* Execute all pending reads, performing a simple seek\u2011count heuristic */\nint sched_execute(struct read_scheduler *sched, int fd)\n{\n    if (!sched)\n        return -1;\n\n    if (sched->count == 0)\n        return 0;\n\n    /* Sort requests by offset to improve locality */\n    qsort(sched->requests, (size_t)sched->count, sizeof(struct read_request), compare_req);\n\n    u64 last_end = 0;            /* End offset of the previous request */\n    bool first = true;\n    size_t total = 0;\n    int seeks = 0;\n\n    for (int i = 0; i < sched->count; ++i) {\n        struct read_request *req = &sched->requests[i];\n        if (first) {\n            first = false;\n            seeks = 1;               /* The first request always requires a seek */\n        } else {\n            if (req->offset != last_end) {\n                /* Non\u2011contiguous \u2013 another seek */\n                ++seeks;\n            }\n        }\n        /* Perform the read using pread to keep the file offset unchanged */\n        ssize_t got = 0;\n        size_t remaining = req->size;\n        unsigned char *dst = (unsigned char *)req->buffer;\n        while (remaining > 0) {\n            got = pread(fd, dst, remaining, (off_t)req->offset + (req->size - remaining));\n            if (got < 0) {\n                if (errno == EINTR)\n                    continue;   /* retry */\n                /* On error, treat as zero bytes read and continue */\n                got = 0;\n                break;\n            }\n            if (got == 0)\n                break;          /* EOF */\n            remaining -= (size_t)got;\n            dst += got;\n        }\n        size_t actually_read = req->size - remaining;\n        total += actually_read;\n        sched->bytes_read += actually_read;\n        req->completed = 1;\n        last_end = req->offset + req->size;\n    }\n\n    sched->seeks_performed = seeks;\n    /* After execution we keep the requests (they are marked completed) \u2013\n       the caller may re\u2011initialize via sched_init if needed. */\n    return (int)total;\n}\n\n/* Retrieve the number of seeks counted during the last execution */\nu32 sched_get_seeks(struct read_scheduler *sched)\n{\n    if (!sched)\n        return 0;\n    return (u32)sched->seeks_performed;\n}\n\n/* Efficiency: bytes read per seek; avoid division\u2011by\u2011zero */\nfloat sched_efficiency(struct read_scheduler *sched)\n{\n    if (!sched)\n        return 0.0f;\n    if (sched->seeks_performed == 0)\n        return (float)sched->bytes_read;\n    return (float)sched->bytes_read / (float)sched->seeks_performed;\n}\n"
+  },
+  "score": 0.5249999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5249999999999999,
+    "compiled": true,
+    "tests_passed": 3,
+    "tests_total": 4,
+    "passed_tests": [
+      "add requests",
+      "sorted order",
+      "coalesce"
+    ],
+    "failed_tests": [
+      "efficiency 0.0"
+    ],
+    "correctness_score": 0.75,
+    "performance_score": 0.0,
+    "student_time": 0.005741,
+    "reference_time": 0.00023,
+    "performance_ratio": 24.96086956521739,
+    "output": "Test 1 (add requests): PASS\nTest 2 (sorted order): PASS (seeks=0)\nTest 3 (coalesce): PASS (seeks=0)\nTest 4 (efficiency 0.0): FAIL\nScore: 3/4\nPERF_TIME: 0.005741\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,154 @@
+# Debugging Question 10: Preallocation Pool Implementation Issue
+
+## Background
+The ext2 filesystem uses block groups to organize disk space. Preallocation pools reserve contiguous blocks for files expected to grow, reducing fragmentation. Proper management of preallocation entries is essential for efficient block allocation and preventing allocation failures.
+
+## Linux Source Files to Reference
+- `fs/ext2/balloc.c` - ext2_new_blocks(), block addressing
+- `fs/ext2/ext2.h` - EXT2_BLOCKS_PER_GROUP(), group calculations
+- `include/linux/ext2_fs.h` - Block group layout
+- `fs/ext4/balloc.c` - ext4_group_first_block_no()
+
+## Context
+Inode allocation fails with ENOSPC even though df shows free inodes. Only certain directories experience this issue.
+
+
+## Buggy Code
+
+The following code contains a bug:
+
+```c
+ 1  #include <stdio.h>
+ 2  #include <stdint.h>
+ 3
+ 4  struct prealloc {
+ 5      uint64_t start;
+ 6      uint32_t length;
+ 7      uint32_t used;
+ 8  };
+ 9
+10  struct prealloc_pool {
+11      struct prealloc *entries;
+12      int count;
+13      int capacity;
+14  };
+15
+16  int prealloc_reserve(struct prealloc_pool *pool, uint64_t start, uint32_t length) {
+17      if (pool->count >= pool->capacity) return -1;
+18
+19      pool->entries[pool->count].start = start;
+20      pool->entries[pool->count].length = length;
+21      pool->entries[pool->count].used = 0;
+22      pool->count++;
+23      return 0;
+24  }
+25
+26  uint64_t prealloc_get_block(struct prealloc_pool *pool, uint64_t start) {
+27      for (int i = 0; i < pool->count; i++) {
+28          if (pool->entries[i].start == start &&
+29              pool->entries[i].used < pool->entries[i].length) {
+30              return pool->entries[i].start + pool->entries[i].used++;
+31          }
+32      }
+33      return 0;
+34  }
+35
+36  int prealloc_release(struct prealloc_pool *pool, uint64_t start) {
+37      for (int i = 0; i < pool->count; i++) {
+38          if (pool->entries[i].start == start) {
+39              pool->entries[i] = pool->entries[pool->count - 1];
+40              pool->count--;
+41              return 0;
+42          }
+43      }
+44      return -1;
+45  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Inode bitmap corruption at line 16
+B) Preallocation lookup limited to exact start match at lines 26-33 - get_block requires exact start match instead of searching by range
+C) Free inode counter desync at line 19
+D) Inode table full in metadata area at line 21
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+## Required API
+
+The following types and structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined types and structs (DO NOT REDEFINE):**
+
+```c
+/* Standard includes already provided */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+/* Kernel-style type aliases */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+/* Structs */
+struct prealloc {
+    uint64_t start;
+    uint32_t length;
+    uint32_t used;
+};
+
+struct prealloc_pool {
+    struct prealloc *entries;
+    int count;
+    int capacity;
+};
+
+/**
+ * Release a preallocation entry from the pool.
+ * @param pool Pointer to the preallocation pool. Must not be NULL.
+ * @param start Starting block number of the preallocation to release.
+ * @return 0 on success, -1 if preallocation entry not found.
+ */
+int prealloc_release(struct prealloc_pool *pool, uint64_t start);
+
+/**
+ * Reserve a contiguous range of blocks for preallocation.
+ * @param pool Pointer to the preallocation pool. Must not be NULL.
+ * @param start Starting block number for the reservation.
+ * @param length Number of blocks to reserve.
+ * @return 0 on success, -1 if pool is at capacity.
+ */
+int prealloc_reserve(struct prealloc_pool *pool, uint64_t start, uint32_t length);
+
+/**
+ * Get a block from a preallocated range.
+ * @param pool Pointer to the preallocation pool. Must not be NULL.
+ * @param start Starting block number of the preallocation to use.
+ * @return Block number from preallocated range on success, 0 if no suitable preallocation found.
+ */
+uint64_t prealloc_get_block(struct prealloc_pool *pool, uint64_t start);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

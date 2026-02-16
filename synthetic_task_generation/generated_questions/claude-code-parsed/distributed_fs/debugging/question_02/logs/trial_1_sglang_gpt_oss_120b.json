@@ -1,0 +1,19 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-12T14:10:05.457781",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "distributed_fs/debugging/question_02",
+  "input_tokens": 876,
+  "output_tokens": 719,
+  "llm_response": {
+    "code": "// Corrected implementation with proper synchronization to avoid race conditions.\n#include <stdio.h>\n#include <stdlib.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <pthread.h>\n#include <unistd.h>\n#include <errno.h>\n\n// Assume the structs are defined elsewhere as described in the problem statement.\n\n// Helper function to safely decrement the refcount under lock.\nstatic inline void release_refcount(delegation_t *deleg, pthread_mutex_t *lock) {\n    pthread_mutex_lock(lock);\n    if (deleg->refcount > 0) {\n        deleg->refcount--;\n    }\n    pthread_mutex_unlock(lock);\n}\n\nint handle_delegation_recall(nfs_inode_t *inode, uint64_t stateid) {\n    int ret = 0;\n\n    // First, take the inode lock to protect the delegation pointer.\n    pthread_mutex_lock(&inode->lock);\n\n    delegation_t *deleg = inode->delegation;\n    if (!deleg) {\n        ret = -ENOENT; // No delegation present.\n        goto out_unlock;\n    }\n\n    // Verify the stateid while still holding the lock.\n    if (deleg->stateid != stateid) {\n        ret = -EINVAL;\n        goto out_unlock;\n    }\n\n    // Mark the delegation as invalid so no new users can acquire it.\n    deleg->valid = false;\n\n    // Wait until all existing users have released the delegation.\n    while (deleg->refcount > 0) {\n        // Release the lock while we sleep to avoid deadlock.\n        pthread_mutex_unlock(&inode->lock);\n        usleep(1000);\n        pthread_mutex_lock(&inode->lock);\n        // Re\u2011read the pointer in case it was cleared concurrently.\n        deleg = inode->delegation;\n        if (!deleg) {\n            // Something cleared it underneath us; break out.\n            ret = -EINTR;\n            break;\n        }\n    }\n\n    // At this point refcount is zero and we still hold the lock.\n    if (deleg && deleg->refcount == 0) {\n        free(deleg);\n        inode->delegation = NULL;\n    }\n\nout_unlock:\n    pthread_mutex_unlock(&inode->lock);\n    return ret;\n}\n\ndelegation_t *acquire_delegation(nfs_inode_t *inode) {\n    pthread_mutex_lock(&inode->lock);\n    delegation_t *deleg = inode->delegation;\n    if (deleg && deleg->valid) {\n        // Increase refcount while holding the lock to avoid races.\n        deleg->refcount++;\n        pthread_mutex_unlock(&inode->lock);\n        return deleg;\n    }\n    pthread_mutex_unlock(&inode->lock);\n    return NULL;\n}\n\n// A matching release function is required so callers can decrement the refcount safely.\nvoid release_delegation(nfs_inode_t *inode, delegation_t *deleg) {\n    pthread_mutex_lock(&inode->lock);\n    if (deleg && deleg->refcount > 0) {\n        deleg->refcount--;\n    }\n    pthread_mutex_unlock(&inode->lock);\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0
+  },
+  "error": null,
+  "prompt_length": 2850,
+  "total_tokens": 1595
+}

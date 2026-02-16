@@ -1,0 +1,25 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T22:44:44.919359",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "crash_consistency/basic_implementation/question_07",
+  "input_tokens": 815,
+  "output_tokens": 1608,
+  "total_tokens": 2423,
+  "prompt_length": 3018,
+  "llm_response": {
+    "code": "#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <stddef.h>\n#include <errno.h>\n\nint wal_get_last_lsn(WALWriter *wal)\n{\n    if (!wal)\n        return -1;\n    return wal->last_lsn;\n}\n\nvoid wal_init(WALWriter *wal, const char *log_path)\n{\n    (void)log_path; /* currently unused */\n    if (!wal)\n        return;\n    wal->record_count = 0;\n    wal->last_lsn = 0;\n    wal->truncate_lsn = 0;\n    /* Zero\u2011initialize the record array for safety */\n    memset(wal->records, 0, sizeof(wal->records));\n}\n\nint wal_read_from_lsn(WALWriter *wal, int start_lsn, WALRecord *out, int max)\n{\n    int i, copied = 0;\n    if (!wal || !out || max <= 0)\n        return -1;\n\n    /* Find the first record whose LSN is >= start_lsn and not truncated */\n    for (i = 0; i < wal->record_count && copied < max; ++i) {\n        if (wal->records[i].lsn < wal->truncate_lsn)\n            continue;               /* skip truncated records */\n        if (wal->records[i].lsn >= start_lsn) {\n            out[copied++] = wal->records[i];\n        }\n    }\n    return copied; /* may be zero if no matching records */\n}\n\nbool wal_truncate_before(WALWriter *wal, int lsn)\n{\n    int i, new_start;\n    if (!wal)\n        return false;\n\n    /* Find first record with LSN >= lsn */\n    new_start = 0;\n    for (i = 0; i < wal->record_count; ++i) {\n        if (wal->records[i].lsn >= lsn) {\n            new_start = i;\n            break;\n        }\n    }\n    if (i == wal->record_count) {\n        /* All records are older \u2013 truncate everything */\n        wal->record_count = 0;\n        wal->truncate_lsn = lsn;\n        return true;\n    }\n\n    if (new_start == 0)\n        return false; /* nothing to truncate */\n\n    /* Shift remaining records to the beginning of the array */\n    memmove(&wal->records[0], &wal->records[new_start],\n            (wal->record_count - new_start) * sizeof(WALRecord));\n    wal->record_count -= new_start;\n    wal->truncate_lsn = lsn - 1; /* records < lsn are now considered truncated */\n    return true;\n}\n\nbool wal_write_record(WALWriter *wal, int lsn, const char *record_type,\n                      const uint8_t *data, size_t len)\n{\n    if (!wal || !record_type)\n        return false;\n\n    if (wal->record_count >= MAX_RECORDS)\n        return false; /* no space */\n\n    if (lsn <= wal->last_lsn)\n        return false; /* must be monotonically increasing */\n\n    if (len > MAX_DATA_SIZE)\n        return false; /* data too large */\n\n    WALRecord *rec = &wal->records[wal->record_count];\n    rec->lsn = lsn;\n    strncpy(rec->record_type, record_type, sizeof(rec->record_type) - 1);\n    rec->record_type[sizeof(rec->record_type) - 1] = '\\0';\n    rec->data_len = len;\n    if (len > 0 && data != NULL)\n        memcpy(rec->data, data, len);\n    else\n        rec->data_len = 0;\n\n    wal->record_count++;\n    wal->last_lsn = lsn;\n    return true;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Write record... PASS\nTest 2: Second record... PASS\nTest 3: Get last LSN... PASS\nTest 4: Read records... PASS\nTest 5: Truncation... PASS\n\nScore: 5/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

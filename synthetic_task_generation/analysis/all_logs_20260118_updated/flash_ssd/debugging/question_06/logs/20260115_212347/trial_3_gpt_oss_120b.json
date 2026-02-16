@@ -1,0 +1,27 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-15T21:50:48.685564",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_212347",
+  "question_path": "flash_ssd/debugging/question_06",
+  "input_tokens": 984,
+  "output_tokens": 698,
+  "total_tokens": 1682,
+  "prompt_length": 3544,
+  "llm_response": {
+    "answer": "B",
+    "code": "/*\n * Fixed implementation of handle_trim to avoid the race condition between\n * reading a logical\u2011to\u2011physical mapping and invalidating it. The function now\n * uses an atomic compare\u2011and\u2011swap (CAS) operation to ensure that the mapping\n * has not been changed by another thread before we proceed with the TRIM.\n *\n * If the CAS succeeds we know the entry still points to the same physical\n * page, so we can safely mark it invalid and replace the mapping with\n * INVALID_PPA. If the CAS fails, another thread has updated the mapping \u2013\n * in that case we simply count the trim as skipped.\n */\n\n#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n\n#define INVALID_PPA ((int64_t)-1)\n\n/* The following symbols are provided by the test harness. */\nextern void mark_page_invalid(struct ftl *ftl, int64_t ppa);\nextern bool atomic_cas(int64_t *ptr, int64_t expected, int64_t desired);\n\n/* Prototype required by the harness */\nvoid handle_trim(struct ftl *ftl, uint64_t lba)\n{\n    int64_t current_ppa;\n\n    /* Load the current mapping. */\n    current_ppa = ftl->l2p_map[lba];\n\n    if (current_ppa == INVALID_PPA) {\n        /* Nothing to trim \u2013 count as a skip for diagnostics. */\n        ftl->trim_skip++;\n        return;\n    }\n\n    /* Attempt to atomically replace the mapping with INVALID_PPA.\n     * The CAS succeeds only if no other thread has modified the entry\n     * between our read and this point.\n     */\n    if (atomic_cas(&ftl->l2p_map[lba], current_ppa, INVALID_PPA)) {\n        /* Successful \u2013 we are now the sole owner of this PPA. */\n        mark_page_invalid(ftl, current_ppa);\n        ftl->trim_success++;\n    } else {\n        /* The mapping changed underneath us; treat as a skipped trim. */\n        ftl->trim_skip++;\n    }\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "mcq_correct": 0.3,
+    "code_passed": 2,
+    "code_total": 2,
+    "compiled": true,
+    "output": "Test 1 (trim works): PASS\nTest 2 (CAS detects change): PASS\nScore: 2/2\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

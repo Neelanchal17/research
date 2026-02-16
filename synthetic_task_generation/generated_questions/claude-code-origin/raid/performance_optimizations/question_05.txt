@@ -1,0 +1,168 @@
+# Performance Optimization Question 5: RAID Stripe Alignment
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** RAID, Alignment, I/O Performance
+**Language:** C
+
+**Performance Metric:** Aligned I/O percentage (I/Os that don't cross stripe boundaries)
+**Measurement Method:** Count aligned vs unaligned I/O operations
+**Baseline:** 40% aligned (random offsets)
+**Target:** >90% aligned I/O
+
+**Potential Optimization Methods:**
+- Pad small writes to stripe boundaries
+- Split unaligned requests at stripe boundaries
+- Buffer small writes until stripe-aligned batch
+- Report optimal I/O size to upper layers
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define STRIPE_SIZE 64
+#define NUM_STRIPES 100
+
+struct aligned_io {
+    int total_ios;
+    int aligned_ios;
+    int splits_performed;
+    int bytes_padded;
+};
+
+void aio_init(struct aligned_io *aio);
+int aio_write_optimized(struct aligned_io *aio, int offset, int length);
+int aio_read_optimized(struct aligned_io *aio, int offset, int length);
+double get_alignment_ratio(struct aligned_io *aio);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define STRIPE_SIZE 64
+#define NUM_STRIPES 100
+
+struct aligned_io {
+    int total_ios;
+    int aligned_ios;
+    int splits_performed;
+    int bytes_padded;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct aligned_io aio;
+    int passed = 0;
+
+    /* Test 1: Aligned I/O ratio > 90% */
+    aio_init(&aio);
+
+    /* Mix of aligned and unaligned requests */
+    for (int i = 0; i < 100; i++) {
+        int offset = i * 10;  /* Some aligned, some not */
+        int length = 32 + (i % 40);  /* Variable length */
+        aio_write_optimized(&aio, offset, length);
+    }
+
+    double ratio = get_alignment_ratio(&aio);
+    if (ratio >= 90.0) {
+        printf("Test 1 (alignment %.1f%%): PASS\n", ratio);
+        passed++;
+    } else {
+        printf("Test 1 (alignment %.1f%%): FAIL\n", ratio);
+    }
+
+    /* Test 2: All I/Os processed */
+    if (aio.total_ios >= 100) {
+        printf("Test 2 (total I/Os %d): PASS\n", aio.total_ios);
+        passed++;
+    } else {
+        printf("Test 2 (total I/Os %d): FAIL\n", aio.total_ios);
+    }
+
+    /* Test 3: Stripe-sized writes are always aligned */
+    aio_init(&aio);
+    for (int i = 0; i < 50; i++) {
+        int offset = i * STRIPE_SIZE;  /* Perfectly aligned */
+        aio_write_optimized(&aio, offset, STRIPE_SIZE);
+    }
+
+    if (aio.aligned_ios == aio.total_ios) {
+        printf("Test 3 (stripe-aligned): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (stripe-aligned): FAIL\n");
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed >= 2 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void aio_init(struct aligned_io *aio) {
+    aio->total_ios = 0;
+    aio->aligned_ios = 0;
+    aio->splits_performed = 0;
+    aio->bytes_padded = 0;
+}
+
+static bool is_aligned(int offset, int length) {
+    /* Check if I/O is within a single stripe */
+    int start_stripe = offset / STRIPE_SIZE;
+    int end_stripe = (offset + length - 1) / STRIPE_SIZE;
+    return start_stripe == end_stripe;
+}
+
+int aio_write_optimized(struct aligned_io *aio, int offset, int length) {
+    if (length <= 0) return -1;
+
+    /* If already aligned, just count it */
+    if (is_aligned(offset, length)) {
+        aio->total_ios++;
+        aio->aligned_ios++;
+        return 1;
+    }
+
+    /* Split unaligned I/O at stripe boundaries */
+    int start_stripe = offset / STRIPE_SIZE;
+    int end_stripe = (offset + length - 1) / STRIPE_SIZE;
+
+    for (int s = start_stripe; s <= end_stripe; s++) {
+        int stripe_start = s * STRIPE_SIZE;
+        int stripe_end = stripe_start + STRIPE_SIZE;
+
+        int io_start = (offset > stripe_start) ? offset : stripe_start;
+        int io_end = (offset + length < stripe_end) ? offset + length : stripe_end;
+
+        if (io_end > io_start) {
+            aio->total_ios++;
+            aio->aligned_ios++;  /* Each sub-I/O is now aligned */
+        }
+    }
+
+    aio->splits_performed++;
+    return end_stripe - start_stripe + 1;
+}
+
+int aio_read_optimized(struct aligned_io *aio, int offset, int length) {
+    /* Same logic as write */
+    return aio_write_optimized(aio, offset, length);
+}
+
+double get_alignment_ratio(struct aligned_io *aio) {
+    if (aio->total_ios == 0) return 100.0;
+    return (double)aio->aligned_ios / aio->total_ios * 100.0;
+}
+```
+
+**Scoring:**
+- Each test: 33%
+- Pass threshold: 2/3 tests (67%)

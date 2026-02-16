@@ -1,0 +1,22 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-15T22:06:11.400753",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "raid/debugging/question_06",
+  "input_tokens": 1112,
+  "output_tokens": 1258,
+  "total_tokens": 2370,
+  "prompt_length": 4132,
+  "llm_response": {
+    "answer": "D",
+    "code": "/*\n * Corrected implementation of raid1_write with a simple write\u2011intent log.\n * The log records the block number and the data to be written before the\n * actual writes to the two mirrors. After both mirrors are successfully\n * updated the log entry is cleared and the log head is advanced.\n */\n\n#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\n#include <errno.h>\n\n/* The struct raid1_array definition and the helper disk_write() are\n * provided by the test harness.  We only implement the raid1_write()\n * function here.\n */\n\n/* Layout of a log entry: first 4 bytes store the block number (int32_t)\n * in host byte order, followed by BLOCK_SIZE bytes of data.  The log buffer\n * has space for 10 entries, matching the definition in the harness.\n */\n#define LOG_ENTRY_SIZE (sizeof(int32_t) + BLOCK_SIZE)\n\nint raid1_write(struct raid1_array *array, int block, const uint8_t *data)\n{\n    /* Validate parameters */\n    if (!array || !data)\n        return -EINVAL;\n    if (block < 0 || block >= NUM_BLOCKS)\n        return -ERANGE;\n\n    /* Calculate where the next log entry will be placed */\n    int log_idx = array->log_head;\n    int next_idx = (log_idx + 1) % 10;\n\n    /* Simple overflow protection: if the next slot is still occupied we\n     * consider the log full. In a real kernel implementation the bitmap\n     * would guarantee space, but for this userspace model we return an\n     * error.\n     */\n    if (next_idx == array->log_head &&\n        memcmp(array->write_intent_log[log_idx], \"\", 1) != 0) {\n        return -ENOSPC;\n    }\n\n    /* -------------------------------------------------------\n     * 1) Record intent in the log.\n     * ------------------------------------------------------- */\n    memcpy(&array->write_intent_log[log_idx][0], &block, sizeof(int32_t));\n    memcpy(&array->write_intent_log[log_idx][sizeof(int32_t)], data, BLOCK_SIZE);\n\n    /* In a real kernel we would issue a cache flush / barrier here to\n     * guarantee the log reaches stable storage before proceeding.  For\n     * this simulated environment a simple memcpy is enough.\n     */\n\n    /* -------------------------------------------------------\n     * 2) Perform the actual writes to both mirrors.\n     * ------------------------------------------------------- */\n    disk_write(array->disk0[block], (uint8_t *)data, BLOCK_SIZE);\n    disk_write(array->disk1[block], (uint8_t *)data, BLOCK_SIZE);\n\n    /* -------------------------------------------------------\n     * 3) Clear the intent log entry \u2013 mark it as free.\n     * ------------------------------------------------------- */\n    memset(array->write_intent_log[log_idx], 0, LOG_ENTRY_SIZE);\n\n    /* Advance the log head for the next operation */\n    array->log_head = next_idx;\n\n    return 0;\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7
+  },
+  "error": null,
+  "error_traceback": null
+}

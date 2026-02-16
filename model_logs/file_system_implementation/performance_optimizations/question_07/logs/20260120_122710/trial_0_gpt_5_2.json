@@ -1,0 +1,29 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-20T12:29:28.610723",
+  "model": "gpt-5.2",
+  "run_timestamp": "20260120_122710",
+  "question_path": "file_system_implementation/performance_optimizations/question_07",
+  "input_tokens": 948,
+  "output_tokens": 904,
+  "total_tokens": 1852,
+  "llm_response": {
+    "code": "#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n\n/* Simple direct-mapped cache indexing.\n * This keeps the implementation small and deterministic.\n */\nstatic inline int prefetch_index(uint32_t inum)\n{\n    return (int)(inum % (uint32_t)CACHE_SIZE);\n}\n\nvoid prefetch_init(struct prefetch_cache *pc)\n{\n    int i;\n\n    if (!pc)\n        return;\n\n    memset(pc, 0, sizeof(*pc));\n\n    for (i = 0; i < CACHE_SIZE; i++) {\n        pc->entries[i].valid = false;\n        pc->entries[i].prefetched = false;\n        pc->entries[i].child_count = 0;\n        pc->entries[i].inum = 0;\n        pc->entries[i].parent = 0;\n        memset(pc->entries[i].children, 0, sizeof(pc->entries[i].children));\n    }\n\n    pc->hits = 0;\n    pc->misses = 0;\n    pc->prefetch_count = 0;\n}\n\nvoid prefetch_load(struct prefetch_cache *pc, uint32_t inum, uint32_t parent,\n                   uint32_t *children, int count)\n{\n    int i;\n    int idx;\n    struct inode_entry *e;\n\n    if (!pc)\n        return;\n\n    if (count < 0)\n        count = 0;\n    if (count > MAX_CHILDREN)\n        count = MAX_CHILDREN;\n\n    /* Load/refresh the parent entry itself (not marked as prefetched). */\n    idx = prefetch_index(inum);\n    e = &pc->entries[idx];\n\n    e->inum = inum;\n    e->parent = parent;\n    e->child_count = count;\n    e->valid = true;\n    e->prefetched = false;\n\n    memset(e->children, 0, sizeof(e->children));\n    if (children && count > 0)\n        memcpy(e->children, children, (size_t)count * sizeof(uint32_t));\n\n    /* Prefetch each child into the cache as a lightweight entry.\n     * Children are marked prefetched; if the slot already contains the same\n     * inode, we do not count it as a new prefetch.\n     */\n    for (i = 0; i < count; i++) {\n        uint32_t child_inum = children ? children[i] : 0;\n        struct inode_entry *ce;\n        int cidx;\n\n        if (child_inum == 0)\n            continue;\n\n        cidx = prefetch_index(child_inum);\n        ce = &pc->entries[cidx];\n\n        if (!(ce->valid && ce->inum == child_inum))\n            pc->prefetch_count++;\n\n        ce->inum = child_inum;\n        ce->parent = inum;\n        ce->child_count = 0;\n        memset(ce->children, 0, sizeof(ce->children));\n        ce->valid = true;\n        ce->prefetched = true;\n    }\n}\n\nstruct inode_entry* prefetch_get(struct prefetch_cache *pc, uint32_t inum)\n{\n    int idx;\n    struct inode_entry *e;\n\n    if (!pc)\n        return NULL;\n\n    idx = prefetch_index(inum);\n    e = &pc->entries[idx];\n\n    if (e->valid && e->inum == inum)\n        return e;\n\n    return NULL;\n}\n\nvoid prefetch_access(struct prefetch_cache *pc, uint32_t inum)\n{\n    if (!pc)\n        return;\n\n    if (prefetch_get(pc, inum))\n        pc->hits++;\n    else\n        pc->misses++;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "student_time": 0.006289,
+    "ref_time": 0.039706,
+    "time_ratio": 0.15838916032841385,
+    "compiled": true,
+    "passed": 4,
+    "total": 4,
+    "output": "Test 1 (child prefetch): PASS\nTest 2 (hit count): PASS\nTest 3 (miss count): PASS\nTest 4 (hit rate 0.75): PASS\nScore: 4/4\nPERF_TIME: 0.006289\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

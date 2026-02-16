@@ -1,0 +1,23 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T03:26:55.591504",
+  "model": "qwen3-coder-480b",
+  "question_path": "crash_consistency/basic_implementation/question_04",
+  "input_tokens": 879,
+  "output_tokens": 912,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\nvoid recovery_init(RecoveryManager *rm) {\n    if (rm == NULL) return;\n    \n    rm->record_count = 0;\n    rm->committed_count = 0;\n    rm->aborted_count = 0;\n    \n    for (int i = 0; i < 64; i++) {\n        rm->committed_txns[i] = -1;\n        rm->aborted_txns[i] = -1;\n    }\n}\n\nvoid recovery_add_record(RecoveryManager *rm, RecordType type, int txn_id, int block_id, const uint8_t *data, size_t len) {\n    if (rm == NULL || rm->record_count >= MAX_LOG_RECORDS) return;\n    \n    LogRecord *record = &rm->records[rm->record_count];\n    record->type = type;\n    record->txn_id = txn_id;\n    record->block_id = block_id;\n    \n    if (data != NULL && len > 0) {\n        size_t copy_len = len < MAX_DATA_SIZE ? len : MAX_DATA_SIZE;\n        memcpy(record->data, data, copy_len);\n        record->data_len = copy_len;\n    } else {\n        record->data_len = 0;\n    }\n    \n    rm->record_count++;\n    \n    if (type == REC_COMMIT) {\n        if (rm->committed_count < 64) {\n            rm->committed_txns[rm->committed_count] = txn_id;\n            rm->committed_count++;\n        }\n    } else if (type == REC_ABORT) {\n        if (rm->aborted_count < 64) {\n            rm->aborted_txns[rm->aborted_count] = txn_id;\n            rm->aborted_count++;\n        }\n    }\n}\n\nbool recovery_is_aborted(RecoveryManager *rm, int txn_id) {\n    if (rm == NULL) return false;\n    \n    for (int i = 0; i < rm->aborted_count; i++) {\n        if (rm->aborted_txns[i] == txn_id) {\n            return true;\n        }\n    }\n    return false;\n}\n\nbool recovery_is_committed(RecoveryManager *rm, int txn_id) {\n    if (rm == NULL) return false;\n    \n    for (int i = 0; i < rm->committed_count; i++) {\n        if (rm->committed_txns[i] == txn_id) {\n            return true;\n        }\n    }\n    return false;\n}\n\nint recovery_recover(RecoveryManager *rm, ReplayWrite *out_writes, int max_writes) {\n    if (rm == NULL || out_writes == NULL || max_writes <= 0) return -EINVAL;\n    \n    int write_count = 0;\n    \n    for (int i = 0; i < rm->record_count; i++) {\n        LogRecord *record = &rm->records[i];\n        \n        if (record->type == REC_WRITE && \n            recovery_is_committed(rm, record->txn_id) && \n            !recovery_is_aborted(rm, record->txn_id)) {\n                \n            if (write_count >= max_writes) return -ERANGE;\n            \n            ReplayWrite *write = &out_writes[write_count];\n            write->block_id = record->block_id;\n            write->data_len = record->data_len;\n            \n            if (record->data_len > 0) {\n                memcpy(write->data, record->data, record->data_len);\n            }\n            \n            write_count++;\n        }\n    }\n    \n    return write_count;\n}"
+  },
+  "score": 0.6,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6,
+    "passed": 3,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Committed transaction replayed... PASS\nTest 2: Committed txn in set... PASS\nTest 3: Aborted not replayed... FAIL\nTest 4: Aborted in set... PASS\nTest 5: Uncommitted not replayed... FAIL\n\nScore: 3/5\n"
+  },
+  "error": null,
+  "prompt_length": 3349,
+  "total_tokens": 1791
+}

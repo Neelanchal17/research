@@ -1,0 +1,154 @@
+# Performance Optimizations Question 12: Write Coalescing for Metadata
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** File System API, Optimization, Metadata Batching
+**Language:** C
+
+**Performance Metric:** Metadata update operations per second
+**Measurement Method:** Update attributes on 1000 files
+**Baseline:** 100 ops/sec with sync per update
+**Target:** >2,000 ops/sec with batched updates
+
+**Potential Optimization Methods:**
+- Batch multiple metadata updates
+- Defer write until threshold or timeout
+- Group updates by directory
+- Transaction-style commit
+
+**Scenario:**
+A backup application updates timestamps on many files. Batching metadata writes reduces disk I/O.
+
+**Required Implementation:**
+```c
+#define MAX_PENDING 64
+
+struct metadata_update {
+    char path[256];
+    uint64_t mtime;
+    uint64_t atime;
+    int mode;
+    int pending;
+};
+
+struct metadata_batcher {
+    struct metadata_update updates[MAX_PENDING];
+    int count;
+    int flush_count;
+    int update_count;
+};
+
+void mb_init(struct metadata_batcher *mb);
+int mb_update_time(struct metadata_batcher *mb, const char *path, uint64_t mtime);
+int mb_update_mode(struct metadata_batcher *mb, const char *path, int mode);
+int mb_flush(struct metadata_batcher *mb);
+int mb_get_pending(struct metadata_batcher *mb);
+int mb_get_flush_count(struct metadata_batcher *mb);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+#define MAX_PENDING 64
+
+static int utimes_calls = 0;
+static int chmod_calls = 0;
+
+struct metadata_update {
+    char path[256];
+    uint64_t mtime;
+    uint64_t atime;
+    int mode;
+    int pending;
+};
+
+struct metadata_batcher {
+    struct metadata_update updates[MAX_PENDING];
+    int count;
+    int flush_count;
+    int update_count;
+};
+
+int mock_utimes(const char *path, uint64_t mtime) {
+    utimes_calls++;
+    return 0;
+}
+
+int mock_chmod(const char *path, int mode) {
+    chmod_calls++;
+    return 0;
+}
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct metadata_batcher mb;
+
+    mb_init(&mb);
+    utimes_calls = 0;
+
+    /* Test 1: Updates are batched, not immediately written */
+    for (int i = 0; i < 10; i++) {
+        char path[64];
+        snprintf(path, sizeof(path), "/file%d.txt", i);
+        mb_update_time(&mb, path, 1000000 + i);
+    }
+    if (utimes_calls == 0 && mb_get_pending(&mb) == 10) {
+        printf("Test 1 (batching): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (batching): FAIL (calls=%d, pending=%d)\n",
+               utimes_calls, mb_get_pending(&mb));
+    }
+
+    /* Test 2: Flush writes all pending */
+    mb_flush(&mb);
+    if (utimes_calls == 10 && mb_get_pending(&mb) == 0) {
+        printf("Test 2 (flush all): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (flush all): FAIL\n");
+    }
+
+    /* Test 3: Same file updates coalesced */
+    mb_init(&mb);
+    utimes_calls = 0;
+    for (int i = 0; i < 5; i++) {
+        mb_update_time(&mb, "/same/file.txt", 2000000 + i);
+    }
+    mb_flush(&mb);
+    if (utimes_calls == 1) {  /* Only one call for same file */
+        printf("Test 3 (coalesce): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (coalesce): FAIL (calls=%d)\n", utimes_calls);
+    }
+
+    /* Test 4: Auto-flush at capacity */
+    mb_init(&mb);
+    utimes_calls = 0;
+    for (int i = 0; i < MAX_PENDING + 10; i++) {
+        char path[64];
+        snprintf(path, sizeof(path), "/file%d.txt", i);
+        mb_update_time(&mb, path, 3000000 + i);
+    }
+    /* Should have auto-flushed at least once */
+    if (mb_get_flush_count(&mb) >= 1) {
+        printf("Test 4 (auto-flush): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (auto-flush): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed >= 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test: 25%
+- Pass threshold: 3/4 tests (75%)

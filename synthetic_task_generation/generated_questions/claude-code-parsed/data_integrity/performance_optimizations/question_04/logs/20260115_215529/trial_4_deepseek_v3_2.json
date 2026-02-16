@@ -1,0 +1,37 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-15T22:22:03.730791",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_215529",
+  "question_path": "data_integrity/performance_optimizations/question_04",
+  "input_tokens": 846,
+  "output_tokens": 6014,
+  "total_tokens": 6860,
+  "prompt_length": 3264,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n\n/* From dm-integrity.c - inline mode support */\n#define SB_FLAG_INLINE 0x20\n\n/* Helper function to verify tag in inline mode */\nstatic int verify_tag_inline(struct dm_integrity_c *ic, struct bio *bio, sector_t sector)\n{\n    /* Inline verification: data and tag are in same buffer */\n    /* Tag is at the end of the data block */\n    unsigned char *data = bio_data(bio);\n    unsigned int data_size = bio_sectors(bio) * SECTOR_SIZE;\n    unsigned char *tag_ptr = data + data_size - ic->tag_size;\n    unsigned char calc_tag[MAX_TAG_SIZE];\n    \n    /* Calculate checksum of data portion only */\n    ic->calc_tag(ic, data, data_size - ic->tag_size, sector, calc_tag);\n    \n    /* Compare with stored tag */\n    if (memcmp(tag_ptr, calc_tag, ic->tag_size) != 0) {\n        return -EIO; /* Integrity check failed */\n    }\n    \n    /* Strip tag from bio data for upper layers */\n    bio->bi_iter.bi_size = data_size - ic->tag_size;\n    return 0;\n}\n\n/* Read operation for inline mode */\nstatic int integrity_read_inline(struct dm_integrity_c *ic, struct bio *bio)\n{\n    sector_t sector = bio->bi_iter.bi_sector;\n    unsigned int sectors_per_block = ic->sectors_per_block;\n    unsigned int tag_sectors = (ic->tag_size + SECTOR_SIZE - 1) / SECTOR_SIZE;\n    \n    /* Calculate physical sector including tag space */\n    sector_t phys_sector = (sector / sectors_per_block) * \n                          (sectors_per_block + tag_sectors) + \n                          (sector % sectors_per_block);\n    \n    /* Adjust bio size to include tag */\n    unsigned int orig_sectors = bio_sectors(bio);\n    unsigned int total_sectors = orig_sectors + tag_sectors;\n    \n    /* Remap bio to physical device with expanded size */\n    bio->bi_iter.bi_sector = phys_sector;\n    bio->bi_iter.bi_size = total_sectors * SECTOR_SIZE;\n    \n    /* Submit expanded I/O to underlying device */\n    int ret = dm_submit_bio(bio);\n    if (ret) {\n        return ret;\n    }\n    \n    /* Verify integrity after read completes */\n    return verify_tag_inline(ic, bio, sector);\n}\n\n/* Configure inline mode from superblock */\nstatic int configure_inline_mode(struct dm_integrity_c *ic)\n{\n    if (le32_to_cpu(ic->sb->flags) & SB_FLAG_INLINE) {\n        ic->inline_mode = true;\n        ic->metadata_run = 0; /* No separate metadata runs */\n        \n        /* Adjust logical block size to include tag */\n        ic->sectors_per_block += (ic->tag_size + SECTOR_SIZE - 1) / SECTOR_SIZE;\n        \n        /* Update superblock with inline parameters */\n        ic->sb->log_sectors_per_block = \n            ilog2(ic->sectors_per_block * SECTOR_SIZE / ic->tag_size);\n        \n        return 0;\n    }\n    \n    ic->inline_mode = false;\n    return 0;\n}\n\n/* Write operation for inline mode */\nstatic int integrity_write_inline(struct dm_integrity_c *ic, struct bio *bio)\n{\n    sector_t sector = bio->bi_iter.bi_sector;\n    unsigned char *data = bio_data(bio);\n    unsigned int data_size = bio->bi_iter.bi_size;\n    unsigned char calc_tag[MAX_TAG_SIZE];\n    \n    /* Calculate and append tag */\n    ic->calc_tag(ic, data, data_size, sector, calc_tag);\n    \n    /* Expand bio to include tag */\n    unsigned int total_size = data_size + ic->tag_size;\n    unsigned int total_sectors = (total_size + SECTOR_SIZE - 1) / SECTOR_SIZE;\n    \n    /* Allocate buffer for data + tag */\n    unsigned char *combined_data = kmalloc(total_size, GFP_NOIO);\n    if (!combined_data) {\n        return -ENOMEM;\n    }\n    \n    /* Copy data and append tag */\n    memcpy(combined_data, data, data_size);\n    memcpy(combined_data + data_size, calc_tag, ic->tag_size);\n    \n    /* Remap bio to write combined data */\n    bio->bi_iter.bi_size = total_size;\n    bio->bi_io_vec[0].bv_len = total_size;\n    bio->bi_io_vec[0].bv_page = virt_to_page(combined_data);\n    \n    /* Calculate physical sector */\n    unsigned int sectors_per_block = ic->sectors_per_block;\n    unsigned int tag_sectors = (ic->tag_size + SECTOR_SIZE - 1) / SECTOR_SIZE;\n    sector_t phys_sector = (sector / sectors_per_block) * \n                          (sectors_per_block + tag_sectors) + \n                          (sector % sectors_per_block);\n    \n    bio->bi_iter.bi_sector = phys_sector;\n    \n    /* Submit to underlying device */\n    int ret = dm_submit_bio(bio);\n    \n    kfree(combined_data);\n    return ret;\n}\n\n/* I/O reduction calculation helper */\nstatic void calculate_io_reduction(struct dm_integrity_c *ic)\n{\n    /* Traditional mode: 2 I/Os per verified read (data + checksum) */\n    unsigned int traditional_ios = 2;\n    \n    /* Inline mode: 1 I/O per verified read (combined data+checksum) */\n    unsigned int inline_ios = 1;\n    \n    /* I/O reduction percentage */\n    unsigned int reduction = ((traditional_ios - inline_ios) * 100) / traditional_ios;\n    \n    ic->io_reduction_percent = reduction; /* Store for statistics */\n}\n"
+  },
+  "score": 0.85,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.85,
+    "layout_covered": true,
+    "io_reduction_covered": true,
+    "tradeoff_covered": false,
+    "layout_keywords_found": [
+      "inline",
+      "append",
+      "sector"
+    ],
+    "io_keywords_found": [
+      "reduction",
+      "2 i/o",
+      "combined"
+    ],
+    "tradeoff_keywords_found": [
+      "space"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

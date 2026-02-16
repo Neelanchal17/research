@@ -1,0 +1,126 @@
+# Client-side Open File Table
+
+## Background
+In NFS, the client maintains an open file table that maps file descriptors (integers used by applications) to NFS file handles and tracks file state. When an application calls open(), the client allocates a file descriptor and associates it with the NFS file handle. The table also tracks the current file position (offset) for read/write operations.
+
+This is part of NFS's stateless design - all state is kept on the client side, so if the server crashes, the client can simply retry operations using the stored file handle.
+
+## Required Implementation
+
+Implement a client-side open file table:
+
+```c
+/**
+ * Initialize the open file table with no open files.
+ * @param table Pointer to the open file table structure to initialize; must not be NULL
+ */
+void oft_init(open_file_table_t *table);
+
+/**
+ * Open a file and return a file descriptor for subsequent operations.
+ * @param table Pointer to the initialized open file table
+ * @param fh Pointer to the NFS file handle identifying the file to open
+ * @param flags Open flags (e.g., read/write mode); implementation-defined
+ * @return File descriptor (0 to MAX_OPEN_FILES-1) on success, -1 on error (table full)
+ */
+int oft_open(open_file_table_t *table, nfs_fh_t *fh, uint32_t flags);
+
+/**
+ * Get the file handle associated with a file descriptor.
+ * @param table Pointer to the initialized open file table
+ * @param fd File descriptor to query; valid range: 0 to MAX_OPEN_FILES-1
+ * @param fh_out Output parameter that receives the file handle; must not be NULL
+ * @return 0 on success with fh_out populated, -1 if fd is invalid or not in use
+ */
+int oft_get_fh(open_file_table_t *table, int fd, nfs_fh_t *fh_out);
+
+/**
+ * Update the file position (absolute seek) for a file descriptor.
+ * @param table Pointer to the initialized open file table
+ * @param fd File descriptor to update; valid range: 0 to MAX_OPEN_FILES-1
+ * @param offset New absolute position to set; must be non-negative
+ * @return New position on success, -1 on error (invalid fd or negative offset)
+ */
+int64_t oft_seek(open_file_table_t *table, int fd, int64_t offset);
+
+/**
+ * Duplicate a file descriptor by incrementing its reference count.
+ * @param table Pointer to the initialized open file table
+ * @param fd File descriptor to duplicate; valid range: 0 to MAX_OPEN_FILES-1
+ * @return The same fd on success (simplified dup), -1 if fd is invalid or not in use
+ */
+int oft_dup(open_file_table_t *table, int fd);
+
+/**
+ * Close a file descriptor by decrementing its reference count.
+ * @param table Pointer to the initialized open file table
+ * @param fd File descriptor to close; valid range: 0 to MAX_OPEN_FILES-1
+ * @return 0 on success (entry marked unused if ref_count reaches 0), -1 if fd is invalid or not in use
+ */
+int oft_close(open_file_table_t *table, int fd);
+```
+
+## Requirements
+1. `oft_init`: Initialize table with no open files
+2. `oft_open`: Find free slot, store fh and flags, set position=0, ref_count=1
+3. `oft_get_fh`: Return the file handle for the given descriptor
+4. `oft_seek`: Set position to offset (absolute seek)
+5. `oft_dup`: Increment ref_count and return same fd (simplified dup)
+6. `oft_close`: Decrement ref_count, if 0 then mark entry as not in_use
+
+## Scoring
+
+Total 6 points, Pass threshold 4/6 (67%)
+
+Provide your implementation of the six functions.
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define MAX_OPEN_FILES 64
+
+typedef struct {
+    uint32_t volume_id;
+    uint32_t inode_num;
+    uint32_t generation;
+} nfs_fh_t;
+
+typedef struct {
+    nfs_fh_t fh;
+    uint32_t flags;
+    int64_t position;
+    int ref_count;
+    bool in_use;
+} open_file_entry_t;
+
+typedef struct {
+    open_file_entry_t entries[MAX_OPEN_FILES];
+    int open_count;
+} open_file_table_t;
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

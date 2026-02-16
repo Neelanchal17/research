@@ -1,0 +1,25 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T22:34:25.195090",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "io_devices/performance_optimizations/question_02",
+  "input_tokens": 895,
+  "output_tokens": 2168,
+  "total_tokens": 3063,
+  "prompt_length": 3569,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <stddef.h>\n\n/* Initialize the adaptive coalescer with target latency (us) and max batch size */\nvoid coalescer_init(struct adaptive_coalescer *c, int n, int n2)\n{\n    if (!c)\n        return;\n    c->target_latency_us = (uint32_t)n;\n    c->max_batch_size = (uint32_t)n2;\n    c->current_batch_size = 1;                /* start with single\u2011event batches */\n    c->batch_start_time = 0;\n    c->total_events = 0;\n    c->total_interrupts = 0;\n    c->total_latency_us = 0;\n}\n\n/* Internal helper to fire an interrupt for the current batch */\nstatic void fire_interrupt(struct adaptive_coalescer *c, uint64_t now, uint32_t batch_cnt)\n{\n    uint64_t batch_latency = now - c->batch_start_time;\n    c->total_interrupts++;\n    c->total_latency_us += batch_latency * batch_cnt;\n    /* reset batch timing */\n    c->batch_start_time = now;\n    /* Adaptive tune: shrink if latency too high, grow if slack */\n    if (c->total_events > 0) {\n        uint64_t avg_latency = c->total_latency_us / c->total_events;\n        if (avg_latency > c->target_latency_us) {\n            if (c->current_batch_size > 1)\n                c->current_batch_size--;\n        } else {\n            if (c->current_batch_size < c->max_batch_size)\n                c->current_batch_size++;\n        }\n    }\n}\n\n/* Process an arriving event with timestamp \"i\" (microseconds). */\nvoid coalescer_event_arrived(struct adaptive_coalescer *c, int i)\n{\n    if (!c)\n        return;\n\n    uint64_t ts = (uint64_t)i;\n    c->total_events++;\n\n    /* Start a new batch if this is the first event after an interrupt */\n    if (c->batch_start_time == 0)\n        c->batch_start_time = ts;\n\n    /* Determine how many events are currently in this batch */\n    uint32_t batch_cnt = (uint32_t)(c->total_events - c->total_interrupts * c->current_batch_size);\n    if (batch_cnt == 0)\n        batch_cnt = 1; /* safety */\n\n    /* Fire interrupt if either latency budget exceeded or batch size reached */\n    if ((ts - c->batch_start_time) >= c->target_latency_us ||\n        (batch_cnt >= c->current_batch_size)) {\n        fire_interrupt(c, ts, batch_cnt);\n        /* After firing we consider the batch closed; start a fresh one */\n        c->batch_start_time = ts;\n    }\n}\n\n/* Return average batch size as an integer (rounded down). */\nint coalescer_get_avg_batch_size(struct adaptive_coalescer *c)\n{\n    if (!c || c->total_interrupts == 0)\n        return 0;\n    return (int)(c->total_events / c->total_interrupts);\n}\n\n/* Return average latency per event (microseconds), rounded down. */\nint coalescer_get_avg_latency(struct adaptive_coalescer *c)\n{\n    if (!c || c->total_events == 0)\n        return 0;\n    return (int)(c->total_latency_us / c->total_events);\n}\n\n/* Return interrupt rate scaled per\u2011thousand events (i.e., interrupts * 1000 / events). */\nint coalescer_get_interrupt_rate(struct adaptive_coalescer *c)\n{\n    if (!c || c->total_events == 0)\n        return 0;\n    return (int)((c->total_interrupts * 1000ULL) / c->total_events);\n}\n"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0,
+    "passed": 0,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1 (high rate reduction 999.00): FAIL (target: <0.25)\nTest 2 (latency SLO 429546.00 us): FAIL (target: <=100)\nTest 3 (low rate latency 1995.00 us): FAIL (target: <=50)\nTest 4 (batch size 1.00): FAIL (target: 2-64)\nTest 5 (bursty workload rate=999.00 lat=4295982.00): FAIL\nScore: 0/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

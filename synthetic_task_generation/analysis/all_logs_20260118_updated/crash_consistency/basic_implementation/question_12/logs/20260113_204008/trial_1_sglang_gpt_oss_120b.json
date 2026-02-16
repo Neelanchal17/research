@@ -1,0 +1,23 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-13T20:40:24.655402",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "crash_consistency/basic_implementation/question_12",
+  "input_tokens": 2004,
+  "output_tokens": 1179,
+  "llm_response": {
+    "code": "// Implementation of crash injector functions\n\n#include <stdbool.h>\n#include <stddef.h>\n#include <string.h>\n\n// Initialize the crash injector with a mock storage backend.\nvoid crash_injector_init(CrashInjector *ci, MockStorage *storage) {\n    // Clear the injector state\n    ci->storage = storage;\n    ci->crash_op = OP_WRITE; // default no crash\n    ci->crash_count = -1; // -1 means no crash scheduled.\n    ci->crashed = false;\n    for (int i = 0; i < 3; ++i) ci->op_counters[i] = 0;\n    // Clear pending cache\n    for (int i = 0; i < MAX_BLOCKS; ++i) {\n        ci->has_pending[i] = false;\n    }\n}\n\n// Set a crash to occur after 'n' operations of type 'op'.\nvoid crash_injector_set_crash_point(CrashInjector *ci, OpType op, int n) {\n    ci->crash_op = op;\n    ci->crash_count = n;\n    ci->crashed = false;\n    // Reset counters for a fresh start\n    for (int i = 0; i < 3; ++i) ci->op_counters[i] = 0;\n}\n\n// Helper to check and trigger crash if we have reached the crash point.\nstatic void maybe_crash(CrashInjector *ci, OpType op) {\n    if (ci->crashed) return; // Already crashed, nothing to do.\n    if (op != ci->crash_op) return; // Not the operation we are watching.\n    if (ci->crash_count < 0) return; // No crash scheduled.\n    // Increment counter for this operation type\n    ci->op_counters[op]++;\n    if (ci->op_counters[op] == ci->crash_count) {\n        // Crash!\n        ci->crashed = true;\n    }\n}\n\n// Submit a write operation. The write is first cached in the pending buffer.\nbool crash_injector_write(CrashInjector *ci, int block_id, uint8_t *data) {\n    if (ci->crashed) return false; // No further ops after crash.\n    if (block_id < 0 || block_id >= MAX_BLOCKS) return false;\n    // Cache the data in pending write buffer.\n    memcpy(ci->pending[block_id], data, BLOCK_SIZE);\n    ci->has_pending[block_id] = true;\n    // Check if this write triggers a crash.\n    maybe_crash(ci, OP_WRITE);\n    // If we crashed during this write, the pending data is considered lost.\n    if (ci->crashed) {\n        // In a real crash, pending cache would be lost, so we clear it.\n        ci->has_pending[block_id] = false;\n    }\n    return !ci->crashed;\n}\n\n// Sync (flush) pending writes to persistent storage.\nbool crash_injector_sync(CrashInjector *ci) {\n    if (ci->crashed) return false;\n    // First, check if a crash should happen BEFORE the flush.\n    maybe_crash(ci, OP_SYNC);\n    if (ci->crashed) {\n        // Crash before any data is persisted.\n        // Pending writes are lost.\n        for (int i = 0; i < MAX_BLOCKS; ++i) ci->has_pending[i] = false;\n        return false;\n    }\n    // Persist all pending writes.\n    for (int i = 0; i < MAX_BLOCKS; ++i) {\n        if (ci->has_pending[i]) {\n            memcpy(ci->storage->blocks[i], ci->pending[i], BLOCK_SIZE);\n            ci->storage->valid[i] = true;\n            ci->has_pending[i] = false;\n        }\n    }\n    // After persisting, check if a crash occurs after the flush.\n    maybe_crash(ci, OP_SYNC);\n    return !ci->crashed;\n}\n\nbool crash_injector_has_crashed(CrashInjector *ci) {\n    return ci->crashed;\n}\n\nbool crash_injector_get_persisted(CrashInjector *ci, int block_id, uint8_t *out) {\n    if (block_id < 0 || block_id >= MAX_BLOCKS) return false;\n    if (!ci->storage->valid[block_id]) return false;\n    memcpy(out, ci->storage->blocks[block_id], BLOCK_SIZE);\n    return true;\n}\n\nvoid crash_injector_reset(CrashInjector *ci) {\n    ci->crashed = false;\n    ci->crash_count = -1;\n    ci->crash_op = OP_WRITE;\n    for (int i = 0; i < 3; ++i) ci->op_counters[i] = 0;\n    // Clear pending cache \u2013 but keep persisted data intact.\n    for (int i = 0; i < MAX_BLOCKS; ++i) ci->has_pending[i] = false;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 4,
+    "total": 4,
+    "compiled": true,
+    "output": "Test 1: Crash after N writes... PASS\nTest 2: Check persisted... PASS\nTest 3: Reset... PASS\nTest 4: Crash on sync... PASS\n\nScore: 4/4\n"
+  },
+  "error": null,
+  "prompt_length": 3597,
+  "total_tokens": 3183
+}

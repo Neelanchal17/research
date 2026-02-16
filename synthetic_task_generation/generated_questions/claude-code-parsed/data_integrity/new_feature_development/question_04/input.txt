@@ -1,0 +1,171 @@
+# New Feature Development Question 4: Corruption Forensics for dm-integrity
+
+## Background
+Modern storage systems require comprehensive data integrity protection. The Linux kernel's dm-integrity target tracks mismatch statistics (atomic64_t number_of_mismatches). Analyzing corruption patterns helps identify root causes such as firmware bugs, cosmic rays, or misdirected writes. The kernel's tracing infrastructure (include/linux/tracepoint.h) can be used to collect corruption events.
+
+## Linux Source Files Reference
+- drivers/md/dm-integrity.c - Device mapper integrity target
+- include/linux/tracepoint.h - Kernel tracepoints
+- kernel/trace/trace.c - Tracing infrastructure
+
+## Feature Request
+Design a system to analyze and categorize storage corruption for root cause analysis.
+
+## Requirements
+- Identify corruption patterns (bit flips, misdirected writes, etc.)
+- Correlate with hardware events
+- Generate diagnostic reports
+- Historical trend analysis
+
+## Expected Design
+```c
+/* Kernel-compatible corruption forensics design */
+#include <linux/list.h>
+#include <linux/time.h>
+
+enum corruption_pattern {
+    PATTERN_UNKNOWN,
+    PATTERN_SINGLE_BIT_FLIP,
+    PATTERN_MULTI_BIT_FLIP,
+    PATTERN_ZEROED_BLOCK,
+    PATTERN_MISDIRECTED_WRITE,
+    PATTERN_TORN_WRITE,
+    PATTERN_RANDOM,
+};
+
+enum likely_cause {
+    CAUSE_UNKNOWN,
+    CAUSE_COSMIC_RAY,
+    CAUSE_MEMORY_ERROR,
+    CAUSE_LOST_WRITE,
+    CAUSE_CONTROLLER_BUG,
+    CAUSE_POWER_FAILURE,
+    CAUSE_FIRMWARE_BUG,
+};
+
+struct corruption_event {
+    struct list_head list;
+    sector_t sector;
+    unsigned long timestamp_jiffies;
+    enum corruption_pattern pattern;
+    enum likely_cause cause;
+    u32 bit_diff_count;
+    u8 expected_sample[64];  /* First 64 bytes of expected data */
+    u8 actual_sample[64];    /* First 64 bytes of actual data */
+};
+
+struct corruption_forensics {
+    struct list_head events;
+    spinlock_t lock;
+    atomic_t event_count;
+    atomic_t by_pattern[8];  /* Count by pattern type */
+    /* Device identification */
+    char device_name[32];
+    u64 device_wwid;
+};
+
+/*
+ * forensics_init - Initialize forensics context
+ * @cf: forensics structure
+ * @device_name: name of device being monitored
+ */
+static void forensics_init(struct corruption_forensics *cf,
+                            const char *device_name)
+{
+    INIT_LIST_HEAD(&cf->events);
+    spin_lock_init(&cf->lock);
+    atomic_set(&cf->event_count, 0);
+    strscpy(cf->device_name, device_name, sizeof(cf->device_name));
+}
+
+/*
+ * forensics_analyze - Analyze corruption and categorize
+ * @cf: forensics context
+ * @sector: corrupted sector
+ * @expected: expected data
+ * @actual: actual data
+ * @len: data length
+ *
+ * Return: Pointer to allocated corruption_event on success (event categorized
+ *         by pattern and likely cause, added to event list). NULL on failure
+ *         (memory allocation failed).
+ */
+static struct corruption_event *forensics_analyze(
+    struct corruption_forensics *cf,
+    sector_t sector,
+    const u8 *expected, const u8 *actual, size_t len)
+{
+    struct corruption_event *event;
+    size_t i;
+    int bit_diff = 0;
+
+    event = kmalloc(sizeof(*event), GFP_ATOMIC);
+    if (!event)
+        return NULL;
+
+    event->sector = sector;
+    event->timestamp_jiffies = jiffies;
+
+    /* Count bit differences */
+    for (i = 0; i < len; i++) {
+        u8 xor = expected[i] ^ actual[i];
+        bit_diff += hweight8(xor);
+    }
+    event->bit_diff_count = bit_diff;
+
+    /* Identify pattern */
+    if (bit_diff <= 3) {
+        event->pattern = PATTERN_SINGLE_BIT_FLIP;
+        event->cause = CAUSE_COSMIC_RAY;
+    } else if (is_all_zeros(actual, len)) {
+        event->pattern = PATTERN_ZEROED_BLOCK;
+        event->cause = CAUSE_LOST_WRITE;
+    } else if (is_valid_but_wrong_sector(expected, actual, len)) {
+        event->pattern = PATTERN_MISDIRECTED_WRITE;
+        event->cause = CAUSE_CONTROLLER_BUG;
+    } else if (has_partial_write_signature(expected, actual, len)) {
+        event->pattern = PATTERN_TORN_WRITE;
+        event->cause = CAUSE_POWER_FAILURE;
+    } else {
+        event->pattern = PATTERN_RANDOM;
+        event->cause = CAUSE_UNKNOWN;
+    }
+
+    /* Store samples for later analysis */
+    memcpy(event->expected_sample, expected, min(len, (size_t)64));
+    memcpy(event->actual_sample, actual, min(len, (size_t)64));
+
+    /* Add to event list */
+    spin_lock(&cf->lock);
+    list_add_tail(&event->list, &cf->events);
+    atomic_inc(&cf->event_count);
+    atomic_inc(&cf->by_pattern[event->pattern]);
+    spin_unlock(&cf->lock);
+
+    pr_warn("dm-integrity: corruption at sector %llu, pattern=%d, cause=%d\n",
+            (unsigned long long)sector, event->pattern, event->cause);
+
+    return event;
+}
+```
+
+## Linux Source Files to Modify
+- drivers/md/dm-integrity.c (add corruption_forensics to dm_integrity_c)
+
+## Evaluation Criteria
+- Pattern identification algorithms (35%)
+- Root cause categorization (25%)
+- Correlation with hardware (20%)
+- Reporting capability (20%)
+
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

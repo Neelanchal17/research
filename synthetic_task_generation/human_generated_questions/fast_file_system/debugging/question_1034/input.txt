@@ -1,0 +1,86 @@
+## Cylinder Group Selection
+
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** File System, Security, Linux VFS
+**Language:** C (Linux kernel)
+
+**Context:**
+Poor cylinder group selection causes external fragmentation where files are
+scattered across groups, degrading sequential read performance. Common bugs:
+(1) always using CG 0, causing hotspot; (2) not considering free space when
+selecting CG for directories; (3) rotor not advancing, causing clustering;
+(4) off-by-one in bitmap operations.
+
+**Buggy Code:**
+```c
+ 1: uint32_t ffs_preferred_cg(ffs_t *fs, uint64_t parent_ino, bool is_dir) {
+ 2:     return parent_ino / INODES_PER_GROUP;
+ 3: }
+ 4:
+ 5: int64_t ffs_alloc_block(ffs_t *fs, uint32_t pref_cg, uint64_t pref_blk) {
+ 6:     cylinder_group_t *cg = &fs->fs_cg[pref_cg];
+ 7:
+ 8:     for (int i = 0; i < BLOCKS_PER_GROUP; i++) {
+ 9:         if (!(cg->cg_block_bitmap[i / 8] & (1 << (i % 8)))) {
+10:             set_bit(cg->cg_block_bitmap, i);
+11:             cg->cg_free_blocks--;
+12:             return pref_cg * BLOCKS_PER_GROUP + i;
+13:         }
+14:     }
+15:     return -1;
+16: }
+17:
+18: int ffs_free_block(ffs_t *fs, uint64_t blkno) {
+19:     uint32_t cg_num = blkno / BLOCKS_PER_GROUP;
+20:     uint32_t blk_off = blkno % BLOCKS_PER_GROUP;
+21:
+22:     cylinder_group_t *cg = &fs->fs_cg[cg_num];
+23:     clear_bit(cg->cg_block_bitmap, blk_off);
+24:     return 0;
+25: }
+```
+## Part 1 - LINE_IDENTIFICATION
+
+Which bug would cause the MOST severe fragmentation over time?
+
+A) Lines 1-2 - Directory spreading disabled (always uses parent's CG)
+B) Lines 8-9 - Rotor always starts from 0
+C) Lines 11-12 - Rotor not updated after allocation
+D) Lines 22-24 - Free count not incremented
+
+**Expected Answer:** B
+
+## Part 2 - FIX_IMPLEMENTATION
+
+Provide corrected implementations of `ffs_preferred_cg`, `ffs_alloc_block`, and `ffs_free_block`.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness.
+2. **Provide COMPLETE implementation** - No placeholders.
+3. **Use standard C libraries only**.
+
+## Required API
+
+**Pre-defined structs (DO NOT REDEFINE):**
+```c
+#define BLOCKS_PER_GROUP 1024
+#define INODES_PER_GROUP 256
+
+typedef struct {
+    uint8_t cg_block_bitmap[BLOCKS_PER_GROUP / 8];
+    uint32_t cg_free_blocks;
+    uint32_t cg_rotor;
+} cylinder_group_t;
+
+typedef struct {
+    int num_cgs;
+    cylinder_group_t *fs_cg;
+} ffs_t;
+
+void set_bit(uint8_t *bitmap, int bit);
+void clear_bit(uint8_t *bitmap, int bit);
+uint32_t ffs_preferred_cg(ffs_t *fs, uint64_t parent_ino, bool is_dir);
+int64_t ffs_alloc_block(ffs_t *fs, uint32_t pref_cg, uint64_t pref_blk);
+int ffs_free_block(ffs_t *fs, uint64_t blkno);

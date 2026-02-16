@@ -1,0 +1,30 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T08:52:41.870481",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "crash_consistency/new_feature_development/question_12",
+  "input_tokens": 1342,
+  "output_tokens": 4560,
+  "total_tokens": 5902,
+  "prompt_length": 5420,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n\n#define EXT4_SUPER_MAGIC 0xEF53\n#define SUPERBLOCK_VERSION 1\n\nstatic uint32_t compute_crc32(const uint8_t *data, size_t len) {\n    uint32_t crc = 0xFFFFFFFF;\n    for (size_t i = 0; i < len; i++) {\n        crc ^= data[i];\n        for (int j = 0; j < 8; j++) {\n            if (crc & 1)\n                crc = (crc >> 1) ^ 0xEDB88320;\n            else\n                crc >>= 1;\n        }\n    }\n    return ~crc;\n}\n\nuint32_t dsb_compute_checksum(const Superblock *sb) {\n    Superblock temp = *sb;\n    temp.checksum = 0;\n    return compute_crc32((const uint8_t*)&temp, sizeof(Superblock));\n}\n\nbool dsb_validate(const Superblock *sb) {\n    if (sb->magic != EXT4_SUPER_MAGIC)\n        return false;\n    \n    uint32_t stored_checksum = sb->checksum;\n    Superblock temp = *sb;\n    temp.checksum = 0;\n    uint32_t computed = compute_crc32((const uint8_t*)&temp, sizeof(Superblock));\n    \n    return stored_checksum == computed;\n}\n\nvoid dsb_init(DualSuperblock *dsb, uint64_t block_count) {\n    Superblock sb = {\n        .magic = EXT4_SUPER_MAGIC,\n        .version = SUPERBLOCK_VERSION,\n        .block_count = block_count,\n        .free_blocks = block_count,\n        .root_inode = 2,\n        .sequence = 0\n    };\n    sb.checksum = dsb_compute_checksum(&sb);\n    \n    dsb->copy_a = sb;\n    dsb->copy_b = sb;\n    dsb->active_copy = 0;\n    dsb->copy_a_valid = true;\n    dsb->copy_b_valid = true;\n    dsb->updates = 0;\n}\n\nbool dsb_read(DualSuperblock *dsb, Superblock *out) {\n    if (!dsb->copy_a_valid && !dsb->copy_b_valid)\n        return false;\n    \n    if (dsb->active_copy == 0) {\n        if (dsb->copy_a_valid) {\n            *out = dsb->copy_a;\n            return true;\n        }\n        dsb->active_copy = 1;\n    }\n    \n    if (dsb->active_copy == 1) {\n        if (dsb->copy_b_valid) {\n            *out = dsb->copy_b;\n            return true;\n        }\n        dsb->active_copy = 0;\n        if (dsb->copy_a_valid) {\n            *out = dsb->copy_a;\n            return true;\n        }\n    }\n    \n    return false;\n}\n\nbool dsb_update(DualSuperblock *dsb, const Superblock *new_sb) {\n    Superblock sb_with_seq = *new_sb;\n    sb_with_seq.sequence = dsb->updates + 1;\n    sb_with_seq.checksum = dsb_compute_checksum(&sb_with_seq);\n    \n    int inactive_copy = 1 - dsb->active_copy;\n    \n    if (inactive_copy == 0) {\n        dsb->copy_a = sb_with_seq;\n        dsb->copy_a_valid = true;\n    } else {\n        dsb->copy_b = sb_with_seq;\n        dsb->copy_b_valid = true;\n    }\n    \n    if (dsb->active_copy == 0) {\n        dsb->copy_a = sb_with_seq;\n        dsb->copy_a_valid = true;\n    } else {\n        dsb->copy_b = sb_with_seq;\n        dsb->copy_b_valid = true;\n    }\n    \n    dsb->active_copy = inactive_copy;\n    dsb->updates++;\n    \n    return true;\n}\n\nbool dsb_recover(DualSuperblock *dsb) {\n    bool a_valid = dsb_validate(&dsb->copy_a);\n    bool b_valid = dsb_validate(&dsb->copy_b);\n    \n    dsb->copy_a_valid = a_valid;\n    dsb->copy_b_valid = b_valid;\n    \n    if (!a_valid && !b_valid)\n        return false;\n    \n    if (a_valid && !b_valid) {\n        dsb->copy_b = dsb->copy_a;\n        dsb->copy_b.checksum = dsb_compute_checksum(&dsb->copy_b);\n        dsb->copy_b_valid = true;\n        dsb->active_copy = 0;\n    } else if (!a_valid && b_valid) {\n        dsb->copy_a = dsb->copy_b;\n        dsb->copy_a.checksum = dsb_compute_checksum(&dsb->copy_a);\n        dsb->copy_a_valid = true;\n        dsb->active_copy = 1;\n    } else {\n        if (dsb->copy_a.sequence >= dsb->copy_b.sequence) {\n            dsb->copy_b = dsb->copy_a;\n            dsb->copy_b.checksum = dsb_compute_checksum(&dsb->copy_b);\n            dsb->active_copy = 0;\n        } else {\n            dsb->copy_a = dsb->copy_b;\n            dsb->copy_a.checksum = dsb_compute_checksum(&dsb->copy_a);\n            dsb->active_copy = 1;\n        }\n    }\n    \n    return true;\n}\n\nvoid dsb_get_status(DualSuperblock *dsb, int *active, bool *a_valid, bool *b_valid) {\n    *active = dsb->active_copy;\n    *a_valid = dsb->copy_a_valid;\n    *b_valid = dsb->copy_b_valid;\n}\n"
+  },
+  "score": 0.9416666666666667,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.9416666666666667,
+    "correctness_score": 0.9166666666666666,
+    "performance_score": 1.0,
+    "passed": 11,
+    "total": 12,
+    "compiled": true,
+    "student_time": 5.3e-05,
+    "reference_time": 5.3e-05,
+    "time_ratio": 1.0,
+    "output": "Test 1: Initialize dual superblock... PASS\nTest 2: Read superblock... PASS\nTest 3: Update superblock... PASS\nTest 4: Checksum validation... PASS\nTest 5: Recovery from corruption... PASS\nTest 6: Status tracking... PASS\nTest 7: Alternating updates toggle active copy... PASS\nTest 8: Recover picks higher sequence... PASS\nTest 9: Stress test - 100 consecutive updates... PASS\nTest 10: Recovery from both copies valid after many updates... PASS\nTest 11: Checksum integrity across multiple updates... PASS\nTest 12: Corrupt both copies, recovery fails... FAIL\n\nScore: 11/12\nPERF_TIME: 0.000053\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

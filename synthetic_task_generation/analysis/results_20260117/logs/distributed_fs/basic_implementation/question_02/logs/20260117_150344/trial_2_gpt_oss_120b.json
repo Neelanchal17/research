@@ -1,0 +1,25 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T15:57:43.746291",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "distributed_fs/basic_implementation/question_02",
+  "input_tokens": 1248,
+  "output_tokens": 1583,
+  "total_tokens": 2831,
+  "prompt_length": 5011,
+  "llm_response": {
+    "code": "#include <stddef.h>\n#include <string.h>\n#include <stdbool.h>\n#include <time.h>\n#include <errno.h>\n\n/* Helper to compare two NFS file handles */\nstatic bool fh_equal(const nfs_fh_t *a, const nfs_fh_t *b)\n{\n    return a->volume_id == b->volume_id &&\n           a->inode_num  == b->inode_num &&\n           a->generation == b->generation;\n}\n\nvoid attr_cache_init(attr_cache_t *cache, int timeout_sec)\n{\n    if (!cache || timeout_sec <= 0) {\n        /* Invalid arguments \u2013 nothing to initialise */\n        return;\n    }\n\n    cache->timeout_sec = timeout_sec;\n    cache->entry_count = 0;\n    for (int i = 0; i < MAX_CACHE_ENTRIES; ++i) {\n        cache->entries[i].valid = false;\n    }\n}\n\nint attr_cache_store(attr_cache_t *cache, nfs_fh_t *fh, file_attrs_t *attrs, time_t current_time)\n{\n    if (!cache || !fh || !attrs)\n        return -1;\n\n    /* If an entry for the same file already exists, reuse it */\n    for (int i = 0; i < MAX_CACHE_ENTRIES; ++i) {\n        if (cache->entries[i].valid && fh_equal(&cache->entries[i].fh, fh)) {\n            cache->entries[i].attrs = *attrs;\n            cache->entries[i].cache_time = current_time;\n            return 0;\n        }\n    }\n\n    /* Search for a free (invalid) slot */\n    for (int i = 0; i < MAX_CACHE_ENTRIES; ++i) {\n        if (!cache->entries[i].valid) {\n            cache->entries[i].fh = *fh;\n            cache->entries[i].attrs = *attrs;\n            cache->entries[i].cache_time = current_time;\n            cache->entries[i].valid = true;\n            cache->entry_count++;\n            return 0;\n        }\n    }\n\n    /* No free slot available */\n    return -1;\n}\n\nint attr_cache_lookup(attr_cache_t *cache, nfs_fh_t *fh, file_attrs_t *attrs_out, time_t current_time)\n{\n    if (!cache || !fh || !attrs_out)\n        return -1;\n\n    for (int i = 0; i < MAX_CACHE_ENTRIES; ++i) {\n        if (cache->entries[i].valid && fh_equal(&cache->entries[i].fh, fh)) {\n            /* Check expiration */\n            if ((time_t)(cache->entries[i].cache_time + cache->timeout_sec) > current_time) {\n                *attrs_out = cache->entries[i].attrs;\n                return 0; // found and fresh\n            } else {\n                /* Entry expired \u2013 treat as miss */\n                return -1;\n            }\n        }\n    }\n\n    return -1; // not found\n}\n\nint attr_cache_invalidate(attr_cache_t *cache, nfs_fh_t *fh)\n{\n    if (!cache || !fh)\n        return -1;\n\n    for (int i = 0; i < MAX_CACHE_ENTRIES; ++i) {\n        if (cache->entries[i].valid && fh_equal(&cache->entries[i].fh, fh)) {\n            cache->entries[i].valid = false;\n            cache->entry_count--;\n            return 0;\n        }\n    }\n    return -1; // not present\n}\n\nbool attr_cache_file_changed(attr_cache_t *cache, nfs_fh_t *fh, time_t server_mtime, time_t current_time)\n{\n    if (!cache || !fh)\n        return true; // unable to verify \u2013 assume changed\n\n    file_attrs_t cached_attrs;\n    if (attr_cache_lookup(cache, fh, &cached_attrs, current_time) != 0) {\n        /* No valid cached entry => consider the file changed */\n        return true;\n    }\n\n    /* Cached entry is valid; compare modification times */\n    return cached_attrs.mtime != server_mtime;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "code_compiled": true,
+    "tests_passed": 6,
+    "tests_total": 6,
+    "output": "Test 1 (init): PASS\nTest 2 (store): PASS\nTest 3 (lookup valid): PASS\nTest 4 (lookup expired): PASS\nTest 5 (file changed): PASS\nTest 6 (invalidate): PASS\nScore: 6/6\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

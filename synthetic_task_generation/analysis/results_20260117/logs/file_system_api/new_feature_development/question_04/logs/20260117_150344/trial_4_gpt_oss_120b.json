@@ -1,0 +1,45 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T15:25:07.923458",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "file_system_api/new_feature_development/question_04",
+  "input_tokens": 1541,
+  "output_tokens": 2466,
+  "total_tokens": 4007,
+  "prompt_length": 6004,
+  "llm_response": {
+    "code": "/*\n * File lease management implementation compatible with a Linux\u2011like VFS.\n * The implementation operates on a simple in\u2011memory lease system consisting\n * of a fixed\u2011size array (MAX_LEASES) of lease_entry_t structures.  Each entry\n * tracks the inode, the PID of the holder, the lease type, and optional break\n * state.\n *\n * The semantics follow the Linux fcntl(2) lease rules:\n *   - LEASE_READ (shared) may coexist with other LEASE_READ holders.\n *   - LEASE_WRITE (exclusive) conflicts with any existing lease held by a\n *     different process.\n *   - A process may upgrade/downgrade its own lease without conflict.\n *   - Lease breaks are represented by the 'breaking' flag and a target level\n *     (break_to).  The holder must later call lease_break_complete() to\n *     acknowledge the break.\n */\n\n#include <errno.h>\n#include <stdbool.h>\n#include <stddef.h>\n\n/* Kernel\u2011style types and constants are provided by the harness */\n/* #include <...> not needed */\n\n/* Forward declarations \u2013 the structures are defined in the harness */\n/* typedef struct { ... } lease_entry_t; */\n/* typedef struct { ... } lease_system_t; */\n\n/* ------------------------------------------------------------ */\n/* Initialise an empty lease system.                           */\nvoid lease_init(lease_system_t *ls)\n{\n    if (!ls)\n        return; /* caller guarantees non\u2011NULL, but be defensive */\n    ls->count = 0;\n    /* Zero the array for debugging / safety \u2013 not strictly required */\n    for (int i = 0; i < MAX_LEASES; ++i) {\n        ls->leases[i].inode = 0;\n        ls->leases[i].holder_pid = 0;\n        ls->leases[i].lease_type = LEASE_NONE;\n        ls->leases[i].breaking = false;\n        ls->leases[i].break_to = LEASE_NONE;\n    }\n}\n\n/* ------------------------------------------------------------ */\n/* Helper: find an entry index for a given inode/pid. Returns -1 if not found. */\nstatic int find_entry(const lease_system_t *ls, u32 inode, s32 pid)\n{\n    for (int i = 0; i < ls->count; ++i) {\n        if ((u32)ls->leases[i].inode == inode && (s32)ls->leases[i].holder_pid == pid)\n            return i;\n    }\n    return -1;\n}\n\n/* Helper: check conflicts for a requested lease. Returns 0 if no conflict,\n   otherwise returns the pid of a conflicting holder. */\nstatic s32 conflict_pid(const lease_system_t *ls, u32 inode, s32 lease_type, s32 requesting_pid)\n{\n    for (int i = 0; i < ls->count; ++i) {\n        const lease_entry_t *e = &ls->leases[i];\n        if ((u32)e->inode != inode)\n            continue;\n        if ((s32)e->holder_pid == requesting_pid)\n            continue;   /* same process \u2013 not a conflict */\n        if (lease_type == LEASE_WRITE) {\n            /* Any existing lease blocks a write lease */\n            return e->holder_pid;\n        } else { /* LEASE_READ */\n            if (e->lease_type == LEASE_WRITE)\n                return e->holder_pid;\n        }\n    }\n    return 0;\n}\n\n/* ------------------------------------------------------------ */\nint lease_request(lease_system_t *ls, u32 inode, s32 pid, s32 lease_type)\n{\n    if (!ls)\n        return -EINVAL;\n    if (lease_type != LEASE_READ && lease_type != LEASE_WRITE)\n        return -EINVAL;\n\n    /* Conflict detection */\n    s32 conflict = conflict_pid(ls, inode, lease_type, pid);\n    if (conflict != 0)\n        return -EWOULDBLOCK;   /* another holder blocks us */\n\n    /* Check if this process already holds a lease on this inode */\n    int idx = find_entry(ls, inode, pid);\n    if (idx >= 0) {\n        /* Update the lease type (upgrade/downgrade) */\n        ls->leases[idx].lease_type = lease_type;\n        ls->leases[idx].breaking = false;   /* clear any stale break state */\n        ls->leases[idx].break_to = LEASE_NONE;\n        return 0;\n    }\n\n    /* Need a new entry \u2013 ensure we have space */\n    if (ls->count >= MAX_LEASES)\n        return -ENOSPC;\n\n    lease_entry_t *e = &ls->leases[ls->count];\n    e->inode = (int)inode;\n    e->holder_pid = (int)pid;\n    e->lease_type = lease_type;\n    e->breaking = false;\n    e->break_to = LEASE_NONE;\n    ls->count++;\n    return 0;\n}\n\n/* ------------------------------------------------------------ */\nint lease_release(lease_system_t *ls, u32 inode, s32 pid)\n{\n    if (!ls)\n        return -EINVAL;\n    int idx = find_entry(ls, inode, pid);\n    if (idx < 0)\n        return -EINVAL;   /* no such lease */\n\n    /* Remove entry by swapping with the last one */\n    ls->leases[idx] = ls->leases[ls->count - 1];\n    ls->count--;\n    return 0;\n}\n\n/* ------------------------------------------------------------ */\nstatic s32 lease_check_conflict_internal(const lease_system_t *ls, u32 inode, s32 lease_type)\n{\n    return conflict_pid(ls, inode, lease_type, -1); /* -1 means \"any pid\" */\n}\n\ns32 lease_check_conflict(lease_system_t *ls, u32 inode, s32 lease_type)\n{\n    if (!ls)\n        return 0;\n    if (lease_type != LEASE_READ && lease_type != LEASE_WRITE)\n        return 0;\n    return lease_check_conflict_internal(ls, inode, lease_type);\n}\n\n/* ------------------------------------------------------------ */\nint lease_break(lease_system_t *ls, u32 inode, s32 break_to)\n{\n    if (!ls)\n        return -EINVAL;\n    if (break_to != LEASE_NONE && break_to != LEASE_READ)\n        return -EINVAL;\n\n    /* Find any lease holder for the inode (pick the first). */\n    for (int i = 0; i < ls->count; ++i) {\n        lease_entry_t *e = &ls->leases[i];\n        if ((u32)e->inode != inode)\n            continue;\n        e->breaking = true;\n        e->break_to = break_to;\n        return 0;\n    }\n    return -EINVAL;   /* no lease to break */\n}\n\n/* ------------------------------------------------------------ */\nint lease_break_complete(lease_system_t *ls, u32 inode, s32 pid)\n{\n    if (!ls)\n        return -EINVAL;\n    int idx = find_entry(ls, inode, pid);\n    if (idx < 0)\n        return -EINVAL;\n    lease_entry_t *e = &ls->leases[idx];\n    if (!e->breaking)\n        return -EINVAL;   /* not in break state */\n\n    if (e->break_to == LEASE_NONE) {\n        /* Lease is released as part of the break */\n        ls->leases[idx] = ls->leases[ls->count - 1];\n        ls->count--;\n    } else {\n        /* Downgrade to the requested level */\n        e->lease_type = e->break_to;\n        e->breaking = false;\n        e->break_to = LEASE_NONE;\n    }\n    return 0;\n}\n\n/* ------------------------------------------------------------ */\nint lease_get_type(lease_system_t *ls, u32 inode, s32 pid)\n{\n    if (!ls)\n        return LEASE_NONE;\n    int idx = find_entry(ls, inode, pid);\n    if (idx < 0)\n        return LEASE_NONE;\n    return ls->leases[idx].lease_type;\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "compiled": true,
+    "tests_passed": 12,
+    "tests_total": 12,
+    "passed_tests": [
+      "write lease",
+      "conflict detect",
+      "blocked",
+      "release/re-grant",
+      "multiple reads",
+      "write vs read",
+      "lease break",
+      "stress 500 ops",
+      "state consistency",
+      "lease upgrade",
+      "multiple files",
+      "release non-existent"
+    ],
+    "failed_tests": [],
+    "correctness_score": 1.0,
+    "performance_score": 0.0,
+    "student_time": 0.018325,
+    "reference_time": 0.001843,
+    "performance_ratio": 9.943027672273468,
+    "output": "Test 1 (write lease): PASS\nTest 2 (conflict detect): PASS\nTest 3 (blocked): PASS\nTest 4 (release/re-grant): PASS\nTest 5 (multiple reads): PASS\nTest 6 (write vs read): PASS\nTest 7 (lease break): PASS\nTest 8 (stress 500 ops): PASS\nTest 9 (state consistency): PASS\nTest 10 (lease upgrade): PASS\nTest 11 (multiple files): PASS\nTest 12 (release non-existent): PASS\nScore: 12/12\nPERF_TIME: 0.018325\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

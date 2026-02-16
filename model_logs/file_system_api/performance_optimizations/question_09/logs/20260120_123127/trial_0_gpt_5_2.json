@@ -1,0 +1,37 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-20T12:34:40.857870",
+  "model": "gpt-5.2",
+  "run_timestamp": "20260120_123127",
+  "question_path": "file_system_api/performance_optimizations/question_09",
+  "input_tokens": 1158,
+  "output_tokens": 1731,
+  "total_tokens": 2889,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Implementations only (structs/types are provided by the harness) */\n\nvoid sched_init(struct read_scheduler *sched)\n{\n    if (!sched)\n        return;\n    sched->count = 0;\n    sched->seeks_performed = 0;\n    sched->bytes_read = 0;\n    /* Not strictly required, but keeps state clean */\n    memset(sched->requests, 0, sizeof(sched->requests));\n}\n\nint sched_add_read(struct read_scheduler *sched, u64 offset, size_t size, void *buffer)\n{\n    if (!sched)\n        return -1;\n\n    if (sched->count >= (int)MAX_REQUESTS)\n        return -1;\n\n    /* If size is zero, accept as a no-op request (still tracked) */\n    struct read_request *rq = &sched->requests[sched->count++];\n    rq->offset = (uint64_t)offset;\n    rq->size = size;\n    rq->buffer = buffer;\n    rq->completed = 0;\n    return 0;\n}\n\n/* Sort helper: insertion sort by offset (N<=64; fast, low overhead) */\nstatic void sort_requests_by_offset(struct read_request *rqs, int n)\n{\n    for (int i = 1; i < n; i++) {\n        struct read_request key = rqs[i];\n        int j = i - 1;\n        while (j >= 0 && rqs[j].offset > key.offset) {\n            rqs[j + 1] = rqs[j];\n            j--;\n        }\n        rqs[j + 1] = key;\n    }\n}\n\n/* Portable positioned read: prefer pread; otherwise lseek+read */\nstatic ssize_t do_pread_compat(int fd, void *buf, size_t count, uint64_t off)\n{\n#if defined(_POSIX_VERSION)\n    /* pread is POSIX; declare to avoid extra headers */\n    extern ssize_t pread(int, void *, size_t, off_t);\n    return pread(fd, buf, count, (off_t)off);\n#else\n    extern off_t lseek(int, off_t, int);\n    extern ssize_t read(int, void *, size_t);\n    if (lseek(fd, (off_t)off, 0 /* SEEK_SET */) == (off_t)-1)\n        return -1;\n    return read(fd, buf, count);\n#endif\n}\n\nint sched_execute(struct read_scheduler *sched, int fd)\n{\n    if (!sched)\n        return 0;\n\n    const int n = sched->count;\n    if (n <= 0) {\n        sched->seeks_performed = 0;\n        sched->bytes_read = 0;\n        return 0;\n    }\n\n    /* Reset stats for this execution */\n    sched->seeks_performed = 0;\n    sched->bytes_read = 0;\n\n    /* Sort pending requests by file offset to minimize seeks */\n    sort_requests_by_offset(sched->requests, n);\n\n    /* Execute in sorted order, coalescing adjacent/overlapping ranges */\n    int seeks = 0;\n    uint64_t cur_off = 0;\n    uint64_t cur_end = 0;\n    int have_range = 0;\n\n    for (int i = 0; i < n; ) {\n        /* Find next not-yet-completed request */\n        if (sched->requests[i].completed) {\n            i++;\n            continue;\n        }\n\n        /* Start a new coalesced range */\n        uint64_t start = sched->requests[i].offset;\n        uint64_t end = start + (uint64_t)sched->requests[i].size;\n\n        /* Count a seek when starting a new range after finishing a previous one */\n        if (!have_range) {\n            seeks++;\n        } else {\n            /* if new start is not contiguous/overlapping, it's a new seek */\n            if (start > cur_end) {\n                seeks++;\n            }\n        }\n\n        /* Extend range to include all adjacent/overlapping requests */\n        cur_off = start;\n        cur_end = end;\n        have_range = 1;\n\n        int j = i + 1;\n        for (; j < n; j++) {\n            if (sched->requests[j].completed)\n                continue;\n            uint64_t s = sched->requests[j].offset;\n            uint64_t e = s + (uint64_t)sched->requests[j].size;\n            if (s <= cur_end) {\n                if (e > cur_end)\n                    cur_end = e;\n            } else {\n                /* Not adjacent/overlapping; stop coalescing */\n                break;\n            }\n        }\n\n        /* Issue reads for each request within [i, j) individually using positioned I/O.\n         * (We still benefit from ordering and seek counting/coalescing.)\n         */\n        for (int k = i; k < j; k++) {\n            struct read_request *rq = &sched->requests[k];\n            if (rq->completed)\n                continue;\n\n            size_t want = rq->size;\n            if (want == 0) {\n                rq->completed = 1;\n                continue;\n            }\n\n            /* Read loop to handle short reads */\n            size_t done = 0;\n            while (done < want) {\n                ssize_t r = do_pread_compat(fd, (char *)rq->buffer + done,\n                                           want - done, rq->offset + (uint64_t)done);\n                if (r < 0) {\n                    /* On error, stop processing further reads; return bytes read so far */\n                    sched->seeks_performed = seeks;\n                    return (int)sched->bytes_read;\n                }\n                if (r == 0) {\n                    /* EOF */\n                    break;\n                }\n                done += (size_t)r;\n                sched->bytes_read += (size_t)r;\n            }\n            rq->completed = 1;\n        }\n\n        /* Continue from j (first request outside the coalesced region) */\n        i = j;\n\n        /* After finishing this coalesced region, set cur_end so next range\n         * can be checked for adjacency. */\n        /* cur_end already set */\n    }\n\n    sched->seeks_performed = seeks;\n\n    /* All pending requests executed; clear queue */\n    sched->count = 0;\n\n    return (int)sched->bytes_read;\n}\n\nu32 sched_get_seeks(struct read_scheduler *sched)\n{\n    if (!sched)\n        return 0;\n    if (sched->seeks_performed < 0)\n        return 0;\n    return (u32)sched->seeks_performed;\n}\n\nfloat sched_efficiency(struct read_scheduler *sched)\n{\n    if (!sched)\n        return 0.0f;\n    if (sched->seeks_performed <= 0)\n        return (sched->bytes_read > 0) ? (float)sched->bytes_read : 0.0f;\n    return (float)sched->bytes_read / (float)sched->seeks_performed;\n}\n"
+  },
+  "score": 0.5249999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5249999999999999,
+    "compiled": true,
+    "tests_passed": 3,
+    "tests_total": 4,
+    "passed_tests": [
+      "add requests",
+      "sorted order",
+      "coalesce"
+    ],
+    "failed_tests": [
+      "efficiency 0.0"
+    ],
+    "correctness_score": 0.75,
+    "performance_score": 0.0,
+    "student_time": 0.000257,
+    "reference_time": 5.6e-05,
+    "performance_ratio": 4.589285714285714,
+    "output": "Test 1 (add requests): PASS\nTest 2 (sorted order): PASS (seeks=0)\nTest 3 (coalesce): PASS (seeks=0)\nTest 4 (efficiency 0.0): FAIL\nScore: 3/4\nPERF_TIME: 0.000257\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

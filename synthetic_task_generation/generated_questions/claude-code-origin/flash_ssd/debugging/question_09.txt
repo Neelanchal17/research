@@ -1,0 +1,120 @@
+# Flash SSD Debugging - Question 09
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** Flash SSD, Channel Deadlock
+**Language:** C
+
+**Context:**
+The code can deadlock when GC needs a channel that's already locked.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3  #include <pthread.h>
+  4
+  5  typedef struct {
+  6      pthread_mutex_t *channel_locks;
+  7      int num_channels;
+  8  } FTL;
+  9
+ 10  int get_channel(int64_t ppa);
+ 11  int get_block_channel(int victim);
+ 12  int select_victim_block(FTL *ftl);
+ 13  bool check_gc_needed(FTL *ftl);
+ 14  void execute_io(int channel, void *req);
+ 15
+ 16  void perform_gc(FTL *ftl) {
+ 17      int victim = select_victim_block(ftl);
+ 18      int victim_channel = get_block_channel(victim);
+ 19      pthread_mutex_lock(&ftl->channel_locks[victim_channel]);  /* LINE 19: BUG */
+ 20      /* GC operations */
+ 21      pthread_mutex_unlock(&ftl->channel_locks[victim_channel]);
+ 22  }
+ 23
+ 24  void submit_io(FTL *ftl, void *req, int64_t ppa) {
+ 25      int channel = get_channel(ppa);
+ 26      pthread_mutex_lock(&ftl->channel_locks[channel]);     /* LINE 26 */
+ 27
+ 28      if (check_gc_needed(ftl)) {
+ 29          perform_gc(ftl);  /* May need OTHER channels! */
+ 30      }
+ 31
+ 32      execute_io(channel, req);
+ 33      pthread_mutex_unlock(&ftl->channel_locks[channel]);
+ 34  }
+```
+
+**Question 1:** What concurrency bug exists?
+
+**Expected Answer:** Deadlock when GC needs a channel that's already locked.
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdlib.h>
+
+typedef struct {
+    int *channel_locked;
+    int num_channels;
+    int deadlock_detected;
+} FTL;
+
+int get_channel(int64_t ppa) { return ppa % 4; }
+int get_block_channel(int victim) { return victim % 4; }
+int select_victim_block(FTL *ftl) { return 1; }
+
+bool try_lock_channel(FTL *ftl, int channel) {
+    if (ftl->channel_locked[channel]) {
+        ftl->deadlock_detected = 1;
+        return false;
+    }
+    ftl->channel_locked[channel] = 1;
+    return true;
+}
+
+void unlock_channel(FTL *ftl, int channel) {
+    ftl->channel_locked[channel] = 0;
+}
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+int main() {
+    FTL ftl;
+    int passed = 0;
+    ftl.num_channels = 4;
+    ftl.channel_locked = calloc(4, sizeof(int));
+    ftl.deadlock_detected = 0;
+
+    ftl.channel_locked[0] = 1;
+    perform_gc(&ftl);
+
+    if (ftl.deadlock_detected == 0) {
+        printf("Test 1 (no deadlock): PASS\n"); passed++;
+    } else {
+        printf("Test 1 (no deadlock): FAIL\n");
+    }
+
+    ftl.deadlock_detected = 0;
+    for (int i = 0; i < 4; i++) ftl.channel_locked[i] = 0;
+    perform_gc(&ftl);
+
+    if (ftl.deadlock_detected == 0) {
+        printf("Test 2 (GC works): PASS\n"); passed++;
+    } else {
+        printf("Test 2 (GC works): FAIL\n");
+    }
+
+    free(ftl.channel_locked);
+    printf("Score: %d/2\n", passed);
+    return 0;
+}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

@@ -1,0 +1,25 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-16T11:45:44.866834",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "crash_consistency/performance_optimizations/question_03",
+  "input_tokens": 825,
+  "output_tokens": 2300,
+  "total_tokens": 3125,
+  "prompt_length": 3185,
+  "llm_response": {
+    "code": "/*\n * EXT4 Journal Placement Optimizer\n * Implements zone management and journal location selection.\n */\n\n#include <stdint.h>\n#include <stddef.h>\n#include <stdlib.h>\n#include <math.h>\n\n/* Assumed block size: 4 KiB */\n#define BLOCK_SIZE_BYTES 4096ULL\n\n/* Bandwidth mapping per zone type (in MB/s) */\n#define BW_OUTER 200.0\n#define BW_MIDDLE 150.0\n#define BW_INNER 100.0\n\n/* Seek conversion factor: milliseconds per block.\n * Approximate value chosen to give realistic <4ms seeks for\n * typical distances on modern HDDs.\n */\n#define MS_PER_BLOCK 0.0004\n\nvoid jp_add_zone(JournalPlacement *jp, uint64_t start, uint64_t end, ZoneType type)\n{\n    if (!jp || jp->zone_count >= MAX_ZONES || start > end)\n        return;\n\n    DiskZone *z = &jp->zones[jp->zone_count];\n    z->start_lba = start;\n    z->end_lba   = end;\n    z->type      = type;\n    switch (type) {\n        case ZONE_OUTER:  z->bandwidth_mbps = BW_OUTER;  break;\n        case ZONE_MIDDLE: z->bandwidth_mbps = BW_MIDDLE; break;\n        case ZONE_INNER:  z->bandwidth_mbps = BW_INNER;  break;\n        default:          z->bandwidth_mbps = BW_INNER;  break;\n    }\n    jp->zone_count++;\n}\n\nstatic double _zone_overlap(const DiskZone *z, uint64_t start, uint64_t end)\n{\n    uint64_t ov_start = (start > z->start_lba) ? start : z->start_lba;\n    uint64_t ov_end   = (end   < z->end_lba)   ? end   : z->end_lba;\n    if (ov_end < ov_start)\n        return 0.0;\n    return (double)(ov_end - ov_start + 1);\n}\n\ndouble jp_estimate_bandwidth(JournalPlacement *jp)\n{\n    if (!jp || jp->journal_size_blocks == 0)\n        return 0.0;\n\n    double weighted_bw = 0.0;\n    double total_overlap = 0.0;\n    uint64_t j_start = jp->journal_start;\n    uint64_t j_end   = jp->journal_end;\n\n    for (int i = 0; i < jp->zone_count; i++) {\n        const DiskZone *z = &jp->zones[i];\n        double ov = _zone_overlap(z, j_start, j_end);\n        if (ov > 0.0) {\n            weighted_bw += ov * z->bandwidth_mbps;\n            total_overlap += ov;\n        }\n    }\n\n    if (total_overlap == 0.0)\n        return 0.0;\n    return weighted_bw / total_overlap;\n}\n\ndouble jp_estimate_seek_distance(JournalPlacement *jp, uint64_t data_start, uint64_t data_end)\n{\n    if (!jp || jp->journal_size_blocks == 0)\n        return 0.0;\n\n    uint64_t data_mid = data_start + (data_end - data_start) / 2;\n    uint64_t journal_mid = jp->journal_start + (jp->journal_end - jp->journal_start) / 2;\n\n    double distance_blocks = (double) llabs((long long)journal_mid - (long long)data_mid);\n    return distance_blocks * MS_PER_BLOCK; /* return milliseconds */\n}\n\nvoid jp_init(JournalPlacement *jp, uint64_t journal_size_mb)\n{\n    if (!jp)\n        return;\n\n    jp->zone_count = 0;\n    jp->journal_start = 0;\n    jp->journal_end = 0;\n    jp->journal_size_blocks = (journal_size_mb * 1024ULL * 1024ULL) / BLOCK_SIZE_BYTES;\n}\n\nvoid jp_select_location(JournalPlacement *jp)\n{\n    if (!jp || jp->journal_size_blocks == 0)\n        return;\n\n    int best_idx = -1;\n    double best_bw = -1.0;\n    for (int i = 0; i < jp->zone_count; i++) {\n        const DiskZone *z = &jp->zones[i];\n        uint64_t zone_len = z->end_lba - z->start_lba + 1;\n        if (zone_len < jp->journal_size_blocks)\n            continue; /* not enough space */\n        if (z->bandwidth_mbps > best_bw) {\n            best_bw = z->bandwidth_mbps;\n            best_idx = i;\n        }\n    }\n\n    if (best_idx >= 0) {\n        const DiskZone *z = &jp->zones[best_idx];\n        jp->journal_start = z->start_lba;\n        jp->journal_end   = jp->journal_start + jp->journal_size_blocks - 1;\n    } else {\n        /* Fallback: place at beginning of device (inner zone) */\n        jp->journal_start = 0;\n        jp->journal_end   = jp->journal_size_blocks - 1;\n    }\n}\n"
+  },
+  "score": 0.8,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8,
+    "passed": 4,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Initialize journal placement... PASS\nTest 2: Add disk zones... PASS\nTest 3: Select optimal location (outer zone)... PASS\nTest 4: Estimate bandwidth... PASS\nTest 5: Estimate seek distance... FAIL\n\nScore: 4/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

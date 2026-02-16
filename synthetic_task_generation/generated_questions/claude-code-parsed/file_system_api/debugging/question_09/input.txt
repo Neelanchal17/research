@@ -1,0 +1,89 @@
+# Debugging Question 9: String Termination Issue (Linux VFS Compatible)
+
+## Background
+String handling in the Linux kernel requires careful null-termination. The kernel provides safe string functions like `strscpy()` (replacing `strlcpy()`) that guarantee null-termination. Buffer reads from userspace via `copy_from_user()` do not automatically null-terminate. The `strnlen()` function safely determines string length with a maximum. When reading filenames, the kernel uses `getname()` in `fs/namei.c` which ensures proper termination. Missing null terminators can lead to buffer over-reads and information disclosure.
+
+## Linux Source Files Reference
+- `include/linux/string.h` - strscpy, strnlen, memcpy
+- `fs/namei.c` - getname, putname for safe filename handling
+- `lib/string.c` - Safe string function implementations
+- `include/linux/uaccess.h` - copy_from_user without auto-termination
+
+## Context
+A file locking mechanism allows two processes to both acquire what should be an exclusive lock. The race condition is reproducible under high contention.
+
+
+## Buggy Code
+
+The following code contains a bug:
+
+```c
+ 1  #include <stdio.h>
+ 2  #include <string.h>
+ 3  #include <unistd.h>
+ 4
+ 5  #define MAX_NAME 255
+ 6
+ 7  int read_filename(int fd, char *name, size_t max_len) {
+ 8      ssize_t n = read(fd, name, max_len);
+ 9
+10      if (n < 0) {
+11          return -1;
+12      }
+13
+14      if (n == 0) {
+15          name[0] = '\0';
+16          return 0;
+17      }
+18
+19      if (name[n-1] == '\n') {
+20          name[n-1] = '\0';
+21      }
+22
+23      return n;
+24  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Lock timeout too short at line 8
+B) Missing null terminator at lines 19-21 - string not terminated when no newline present
+C) Wrong lock mode at line 19
+D) File descriptor reuse at line 11
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_NAME 255
+
+/**
+ * Reads a filename from a file descriptor and ensures null-termination.
+ * @param fd File descriptor to read from
+ * @param name Buffer to store the filename (must not be NULL)
+ * @param max_len Maximum number of bytes to read; must leave room for null terminator
+ * @return Number of bytes read on success, 0 if empty, -1 on read error; name is always null-terminated
+ */
+int read_filename(int fd, char *name, size_t max_len);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

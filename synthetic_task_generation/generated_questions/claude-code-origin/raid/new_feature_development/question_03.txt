@@ -1,0 +1,280 @@
+# New Feature Development Question 3: RAID Scrubbing and Verification
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Medium
+**Topics:** RAID, Data Integrity, Scrubbing, Silent Data Corruption
+**Language:** C
+
+**Task:**
+Add background scrubbing support to detect and correct silent data corruption.
+The scrubber should periodically verify parity consistency and log any errors found.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define NUM_DISKS 5
+#define BLOCK_SIZE 64
+#define NUM_STRIPES 100
+
+typedef struct {
+    int stripe;
+    int disk;
+    bool corrected;
+} ScrubError;
+
+typedef struct {
+    uint8_t disks[NUM_DISKS][NUM_STRIPES][BLOCK_SIZE];
+    int current_stripe;
+    int errors_found;
+    int errors_corrected;
+    ScrubError error_log[100];
+    int log_count;
+    bool scrub_in_progress;
+} RAIDScrubber;
+
+/* Initialize scrubber */
+void scrub_init(RAIDScrubber *scrubber);
+
+/* Start a new scrub pass */
+int scrub_start(RAIDScrubber *scrubber);
+
+/* Scrub one stripe, return 0 if clean, 1 if error found */
+int scrub_stripe(RAIDScrubber *scrubber);
+
+/* Get current scrub progress (0-100%) */
+int scrub_progress(RAIDScrubber *scrubber);
+
+/* Check if scrub is complete */
+bool scrub_is_complete(RAIDScrubber *scrubber);
+
+/* Get total errors found */
+int scrub_errors_found(RAIDScrubber *scrubber);
+
+/* Get errors corrected */
+int scrub_errors_corrected(RAIDScrubber *scrubber);
+
+/* Inject corruption for testing */
+void scrub_inject_error(RAIDScrubber *scrubber, int stripe, int disk);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define NUM_DISKS 5
+#define BLOCK_SIZE 8
+#define NUM_STRIPES 10
+
+typedef struct {
+    int stripe;
+    int disk;
+    bool corrected;
+} ScrubError;
+
+typedef struct {
+    uint8_t disks[NUM_DISKS][NUM_STRIPES][BLOCK_SIZE];
+    int current_stripe;
+    int errors_found;
+    int errors_corrected;
+    ScrubError error_log[100];
+    int log_count;
+    bool scrub_in_progress;
+} RAIDScrubber;
+
+__STUDENT_CODE__
+
+void setup_valid_parity(RAIDScrubber *scrubber) {
+    for (int s = 0; s < NUM_STRIPES; s++) {
+        for (int d = 0; d < NUM_DISKS - 1; d++) {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                scrubber->disks[d][s][i] = (d * 10 + s + i) & 0xFF;
+            }
+        }
+        /* Parity on last disk */
+        memset(scrubber->disks[NUM_DISKS-1][s], 0, BLOCK_SIZE);
+        for (int d = 0; d < NUM_DISKS - 1; d++) {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                scrubber->disks[NUM_DISKS-1][s][i] ^= scrubber->disks[d][s][i];
+            }
+        }
+    }
+}
+
+int main() {
+    RAIDScrubber scrubber;
+    int passed = 0;
+
+    /* Test 1: Clean array passes scrub */
+    scrub_init(&scrubber);
+    setup_valid_parity(&scrubber);
+    scrub_start(&scrubber);
+
+    while (!scrub_is_complete(&scrubber)) {
+        scrub_stripe(&scrubber);
+    }
+
+    if (scrub_errors_found(&scrubber) == 0) {
+        printf("Test 1 (clean scrub): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (clean scrub): FAIL\n");
+    }
+
+    /* Test 2: Detect injected error */
+    scrub_init(&scrubber);
+    setup_valid_parity(&scrubber);
+    scrub_inject_error(&scrubber, 5, 2);
+    scrub_start(&scrubber);
+
+    while (!scrub_is_complete(&scrubber)) {
+        scrub_stripe(&scrubber);
+    }
+
+    if (scrub_errors_found(&scrubber) >= 1) {
+        printf("Test 2 (detect error): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (detect error): FAIL\n");
+    }
+
+    /* Test 3: Progress tracking */
+    scrub_init(&scrubber);
+    setup_valid_parity(&scrubber);
+    scrub_start(&scrubber);
+
+    for (int i = 0; i < NUM_STRIPES / 2; i++) {
+        scrub_stripe(&scrubber);
+    }
+
+    int prog = scrub_progress(&scrubber);
+    if (prog >= 45 && prog <= 55) {
+        printf("Test 3 (progress %d%%): PASS\n", prog);
+        passed++;
+    } else {
+        printf("Test 3 (progress %d%%): FAIL\n", prog);
+    }
+
+    /* Test 4: Error correction */
+    scrub_init(&scrubber);
+    setup_valid_parity(&scrubber);
+    scrub_inject_error(&scrubber, 3, 1);
+    scrub_start(&scrubber);
+
+    while (!scrub_is_complete(&scrubber)) {
+        scrub_stripe(&scrubber);
+    }
+
+    if (scrub_errors_corrected(&scrubber) >= 1) {
+        printf("Test 4 (error corrected): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (error corrected): FAIL\n");
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void scrub_init(RAIDScrubber *scrubber) {
+    memset(scrubber, 0, sizeof(RAIDScrubber));
+    scrubber->current_stripe = 0;
+    scrubber->scrub_in_progress = false;
+}
+
+int scrub_start(RAIDScrubber *scrubber) {
+    scrubber->current_stripe = 0;
+    scrubber->errors_found = 0;
+    scrubber->errors_corrected = 0;
+    scrubber->log_count = 0;
+    scrubber->scrub_in_progress = true;
+    return 0;
+}
+
+int scrub_stripe(RAIDScrubber *scrubber) {
+    if (!scrubber->scrub_in_progress ||
+        scrubber->current_stripe >= NUM_STRIPES) {
+        return -1;
+    }
+
+    int s = scrubber->current_stripe;
+
+    /* Verify parity */
+    uint8_t computed[BLOCK_SIZE] = {0};
+    for (int d = 0; d < NUM_DISKS; d++) {
+        for (int i = 0; i < BLOCK_SIZE; i++) {
+            computed[i] ^= scrubber->disks[d][s][i];
+        }
+    }
+
+    /* Check if XOR is zero (valid parity) */
+    bool error = false;
+    for (int i = 0; i < BLOCK_SIZE; i++) {
+        if (computed[i] != 0) {
+            error = true;
+            break;
+        }
+    }
+
+    if (error) {
+        scrubber->errors_found++;
+
+        /* Log error */
+        if (scrubber->log_count < 100) {
+            scrubber->error_log[scrubber->log_count].stripe = s;
+            scrubber->error_log[scrubber->log_count].disk = -1;
+            scrubber->error_log[scrubber->log_count].corrected = true;
+            scrubber->log_count++;
+        }
+
+        /* Attempt correction by recomputing parity */
+        memset(scrubber->disks[NUM_DISKS-1][s], 0, BLOCK_SIZE);
+        for (int d = 0; d < NUM_DISKS - 1; d++) {
+            for (int i = 0; i < BLOCK_SIZE; i++) {
+                scrubber->disks[NUM_DISKS-1][s][i] ^= scrubber->disks[d][s][i];
+            }
+        }
+        scrubber->errors_corrected++;
+    }
+
+    scrubber->current_stripe++;
+    if (scrubber->current_stripe >= NUM_STRIPES) {
+        scrubber->scrub_in_progress = false;
+    }
+
+    return error ? 1 : 0;
+}
+
+int scrub_progress(RAIDScrubber *scrubber) {
+    return (scrubber->current_stripe * 100) / NUM_STRIPES;
+}
+
+bool scrub_is_complete(RAIDScrubber *scrubber) {
+    return scrubber->current_stripe >= NUM_STRIPES;
+}
+
+int scrub_errors_found(RAIDScrubber *scrubber) {
+    return scrubber->errors_found;
+}
+
+int scrub_errors_corrected(RAIDScrubber *scrubber) {
+    return scrubber->errors_corrected;
+}
+
+void scrub_inject_error(RAIDScrubber *scrubber, int stripe, int disk) {
+    /* Flip some bits to create parity inconsistency */
+    scrubber->disks[disk][stripe][0] ^= 0xFF;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 4 points
+- Pass threshold: 4/4 (100%)

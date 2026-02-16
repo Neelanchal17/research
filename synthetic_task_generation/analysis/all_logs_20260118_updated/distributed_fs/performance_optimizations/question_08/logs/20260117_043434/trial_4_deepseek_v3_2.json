@@ -1,0 +1,30 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T09:47:23.557733",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "distributed_fs/performance_optimizations/question_08",
+  "input_tokens": 1190,
+  "output_tokens": 8101,
+  "total_tokens": 9291,
+  "prompt_length": 5028,
+  "llm_response": {
+    "code": "#include <errno.h>\n\nvoid validator_init(file_handle_validator_t *validator, int hash_table_size) {\n    validator->hash_table_size = hash_table_size;\n    validator->next_inode = 1;\n    validator->validation_count = 0;\n    validator->validation_time_ms = 0.0;\n    \n    for (int i = 0; i < hash_table_size; i++) {\n        validator->files[i].in_use = false;\n        validator->files[i].inode = 0;\n    }\n}\n\nstatic int find_slot(file_handle_validator_t *validator, uint32_t inode, bool for_insert) {\n    int start_idx = inode % validator->hash_table_size;\n    int idx = start_idx;\n    \n    do {\n        if (!validator->files[idx].in_use) {\n            if (for_insert) {\n                return idx;\n            }\n            break;\n        }\n        \n        if (validator->files[idx].inode == inode) {\n            return idx;\n        }\n        \n        idx = (idx + 1) % validator->hash_table_size;\n    } while (idx != start_idx);\n    \n    return for_insert ? -1 : -1;\n}\n\nint create_file(file_handle_validator_t *validator, const char *name, int size,\n                uint32_t *inode_out, uint32_t *generation_out) {\n    if (validator->next_inode == 0) {\n        errno = ERANGE;\n        return -1;\n    }\n    \n    uint32_t new_inode = validator->next_inode++;\n    int slot = find_slot(validator, new_inode, true);\n    \n    if (slot == -1) {\n        errno = ENOSPC;\n        return -1;\n    }\n    \n    file_entry_t *entry = &validator->files[slot];\n    entry->inode = new_inode;\n    entry->generation = 1;\n    entry->size = size;\n    entry->in_use = true;\n    \n    strncpy(entry->name, name, MAX_FILENAME - 1);\n    entry->name[MAX_FILENAME - 1] = '\\0';\n    \n    *inode_out = new_inode;\n    *generation_out = 1;\n    return 0;\n}\n\nint delete_file(file_handle_validator_t *validator, uint32_t inode, uint32_t generation) {\n    int slot = find_slot(validator, inode, false);\n    \n    if (slot == -1 || !validator->files[slot].in_use) {\n        errno = ENOENT;\n        return -1;\n    }\n    \n    file_entry_t *entry = &validator->files[slot];\n    if (entry->generation != generation) {\n        errno = EINVAL;\n        return -1;\n    }\n    \n    entry->in_use = false;\n    entry->generation++;\n    return 0;\n}\n\nint validate_handle(file_handle_validator_t *validator, uint32_t inode, uint32_t generation,\n                    file_entry_t *entry_out) {\n    double start_time = get_time_ms();\n    \n    int slot = find_slot(validator, inode, false);\n    \n    if (slot == -1 || !validator->files[slot].in_use) {\n        validator->validation_count++;\n        validator->validation_time_ms += (get_time_ms() - start_time);\n        errno = ENOENT;\n        return -1;\n    }\n    \n    file_entry_t *entry = &validator->files[slot];\n    if (entry->generation != generation) {\n        validator->validation_count++;\n        validator->validation_time_ms += (get_time_ms() - start_time);\n        errno = EINVAL;\n        return -1;\n    }\n    \n    *entry_out = *entry;\n    \n    validator->validation_count++;\n    validator->validation_time_ms += (get_time_ms() - start_time);\n    return 0;\n}\n\nvoid get_stats(file_handle_validator_t *validator, validation_stats_t *stats_out) {\n    stats_out->validation_count = validator->validation_count;\n    stats_out->total_validation_time_ms = validator->validation_time_ms;\n    \n    if (validator->validation_count > 0) {\n        stats_out->avg_validation_time_ms = \n            validator->validation_time_ms / validator->validation_count;\n    } else {\n        stats_out->avg_validation_time_ms = 0.0;\n    }\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "code_compiled": true,
+    "output": "Test 1 (Basic validation): PASS\nTest 2 (Generation check): PASS - Old generation rejected\nTest 3 (Invalid handle): PASS\nTest 4 (Performance): PASS - 0.0811ms for 1000 validations (66.4x of baseline)\nTest 5 (O(1) scaling): PASS - 0.7444ms vs 0.7454ms\nScore: 5/5\nPERF_TIME: 0.004017\n",
+    "tests_passed": 5,
+    "tests_total": 5,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "student_time": 0.004017,
+    "reference_time": 0.006015,
+    "performance_ratio": 0.6678304239401496
+  },
+  "error": null,
+  "error_traceback": null
+}

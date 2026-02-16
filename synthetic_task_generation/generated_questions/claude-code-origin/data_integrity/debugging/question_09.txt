@@ -1,0 +1,160 @@
+# Debugging Question 9: Scrubbing Missed Corruption
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** Scrubbing, Coverage
+**Language:** C
+
+**Context:**
+Why are some blocks never scrubbed?
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3
+  4  struct disk_scrubber {
+  5      uint32_t total_blocks;
+  6      uint32_t current_position;
+  7      uint32_t *pending_verify;
+  8      uint32_t pending_count;
+  9  };
+ 10
+ 11  void scrub_batch(struct disk_scrubber *s, uint32_t batch_size) {
+ 12      uint32_t end = s->current_position + batch_size;
+ 13      if (end > s->total_blocks) end = s->total_blocks;
+ 14
+ 15      for (uint32_t i = s->current_position; i < end; i++) {
+ 16          verify_block(i);
+ 17      }
+ 18
+ 19      s->current_position = end;
+ 20
+ 21      /* BUG: Reset without handling newly allocated blocks */
+ 22      if (s->current_position >= s->total_blocks) {
+ 23          s->current_position = 0;
+ 24      }
+ 25  }
+ 26
+ 27  uint32_t allocate_block(struct disk_scrubber *s) {
+ 28      /* BUG: New blocks behind scrubber position are skipped! */
+ 29      return get_free_block();
+ 30  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 28-29 (newly allocated blocks not tracked for verification)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+uint32_t allocate_block(struct disk_scrubber *s) {
+    uint32_t block = get_free_block();
+
+    /* Track newly allocated blocks for priority verification */
+    if (block < s->current_position) {
+        s->pending_verify[s->pending_count++] = block;
+    }
+
+    return block;
+}
+
+void scrub_batch(struct disk_scrubber *s, uint32_t batch_size) {
+    /* First verify any pending newly-allocated blocks */
+    while (s->pending_count > 0 && batch_size > 0) {
+        verify_block(s->pending_verify[--s->pending_count]);
+        batch_size--;
+    }
+
+    /* Then continue normal scrub */
+    uint32_t end = s->current_position + batch_size;
+    if (end > s->total_blocks) end = s->total_blocks;
+
+    for (uint32_t i = s->current_position; i < end; i++) {
+        verify_block(i);
+    }
+
+    s->current_position = end;
+    if (s->current_position >= s->total_blocks) {
+        s->current_position = 0;
+    }
+}
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+static uint32_t verified_blocks[1000];
+static uint32_t verify_count = 0;
+static uint32_t next_free_block = 50;
+
+void verify_block(uint32_t block_id) {
+    verified_blocks[verify_count++] = block_id;
+}
+
+uint32_t get_free_block(void) {
+    return next_free_block++;
+}
+
+struct disk_scrubber {
+    uint32_t total_blocks;
+    uint32_t current_position;
+    uint32_t pending_verify[100];
+    uint32_t pending_count;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct disk_scrubber s = {100, 60, {0}, 0};
+
+    /* Test 1: Normal scrub */
+    verify_count = 0;
+    scrub_batch(&s, 10);
+    if (verify_count == 10) {
+        printf("Test 1 (normal scrub): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (normal scrub): FAIL\n");
+    }
+
+    /* Test 2: Allocate block behind position gets tracked */
+    s.current_position = 60;
+    next_free_block = 30;
+    uint32_t new_block = allocate_block(&s);
+    if (s.pending_count == 1 && s.pending_verify[0] == 30) {
+        printf("Test 2 (track new block): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (track new block): FAIL\n");
+    }
+
+    /* Test 3: Pending blocks verified first */
+    verify_count = 0;
+    scrub_batch(&s, 5);
+    bool found_pending = false;
+    for (uint32_t i = 0; i < verify_count; i++) {
+        if (verified_blocks[i] == 30) found_pending = true;
+    }
+    if (found_pending) {
+        printf("Test 3 (pending first): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (pending first): FAIL\n");
+    }
+
+    printf("Score: %d/3\n", passed);
+    return passed == 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

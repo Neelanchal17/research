@@ -1,0 +1,165 @@
+BTRFS-Style Copy-on-Write Snapshot System
+
+## Background
+The Linux kernel's Btrfs filesystem implements copy-on-write (COW) snapshots that share data blocks between snapshots and the live filesystem. When creating a snapshot, no data is copied - only the metadata tree is duplicated. When a block is modified after a snapshot, Btrfs allocates a new physical location for the new version while preserving the original at its old location. Reference counting tracks which physical extents are shared between snapshots, allowing space to be reclaimed when snapshots are deleted. This follows patterns from fs/btrfs/extent-tree.c and fs/btrfs/ctree.c.
+
+**Language:** C (Linux Kernel Style)
+**Difficulty:** Hard
+**Topics:** Copy-on-Write, Snapshots, Btrfs Patterns
+
+Implement instant snapshots using Copy-on-Write semantics following Btrfs patterns.
+
+## Linux Source Files to Reference
+- fs/btrfs/extent-tree.c - Reference counting for extents
+- fs/btrfs/ctree.c - COW B-tree operations
+- fs/btrfs/ioctl.c - Snapshot creation (btrfs_ioctl_snap_create)
+- include/uapi/linux/btrfs.h - Snapshot structures
+
+## Your Task
+
+Implement all the functions declared above following Btrfs COW patterns:
+- btrfs_cow_init: Initialize the COW filesystem
+- btrfs_cow_write_block: Write a block using COW if snapshots exist
+- btrfs_cow_read_block: Read a block from current state
+- btrfs_cow_create_snapshot: Create an instant snapshot (share mappings)
+- btrfs_cow_read_from_snapshot: Read a block from a specific snapshot
+- btrfs_cow_delete_snapshot: Delete snapshot and decrement refcounts
+- btrfs_cow_list_snapshots: List all valid snapshot IDs
+- btrfs_cow_get_space_usage: Report space usage statistics
+
+
+**Output:** Provide complete C code implementing all required functions. Do not include explanations, only output the C function implementations.
+
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, crash recovery works
+2. **Durability (30%)**: No data loss on crash
+3. **Efficiency (30%)**: Write overhead, recovery time
+
+Different journaling/logging approaches may achieve different efficiency scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define BLOCK_SIZE 4096
+#define MAX_BLOCKS 512
+#define MAX_SNAPSHOTS 16
+#define MAX_COW_BLOCKS 256
+
+typedef struct {
+    uint8_t data[BLOCK_SIZE];
+    int ref_count;
+} PhysicalBlock;
+
+typedef struct {
+    int physical_block;  // -1 if unmapped
+} BlockMapping;
+
+typedef struct {
+    int id;
+    char name[64];
+    time_t timestamp;
+    BlockMapping mappings[MAX_BLOCKS];
+    bool valid;
+} Snapshot;
+
+typedef struct {
+    PhysicalBlock physical[MAX_COW_BLOCKS];
+    int physical_count;
+    BlockMapping current[MAX_BLOCKS];
+    Snapshot snapshots[MAX_SNAPSHOTS];
+    int snapshot_count;
+    int next_snapshot_id;
+    int freed_blocks;
+} SnapshotFS;
+
+/* Function prototypes */
+
+/**
+ * Initializes the snapshot filesystem with COW support.
+ * @param fs Pointer to the snapshot filesystem structure to initialize (must not be NULL)
+ */
+void sfs_init(SnapshotFS *fs);
+
+/**
+ * Writes a block using copy-on-write semantics if snapshots exist.
+ * @param fs Pointer to the snapshot filesystem structure (must not be NULL)
+ * @param block_id Logical block ID to write (0 to MAX_BLOCKS-1)
+ * @param data Pointer to BLOCK_SIZE bytes of data to write (must not be NULL)
+ * @return true if write succeeded, false on failure (invalid block_id or out of physical blocks)
+ */
+bool sfs_write_block(SnapshotFS *fs, int block_id, const uint8_t *data);
+
+/**
+ * Reads a block from the current filesystem state.
+ * @param fs Pointer to the snapshot filesystem structure (must not be NULL)
+ * @param block_id Logical block ID to read (0 to MAX_BLOCKS-1)
+ * @param out Output buffer to receive block data (must be BLOCK_SIZE bytes)
+ * @return true if read succeeded (returns zeros for unmapped blocks), false on invalid block_id
+ */
+bool sfs_read_block(SnapshotFS *fs, int block_id, uint8_t *out);
+
+/**
+ * Creates an instant snapshot by sharing block mappings with current state.
+ * @param fs Pointer to the snapshot filesystem structure (must not be NULL)
+ * @param name Name for the snapshot (max 63 characters)
+ * @return Snapshot ID on success, or -1 on failure (max snapshots reached)
+ */
+int sfs_create_snapshot(SnapshotFS *fs, const char *name);
+
+/**
+ * Reads a block from a specific snapshot.
+ * @param fs Pointer to the snapshot filesystem structure (must not be NULL)
+ * @param snap_id Snapshot ID to read from
+ * @param block_id Logical block ID to read (0 to MAX_BLOCKS-1)
+ * @param out Output buffer to receive block data (must be BLOCK_SIZE bytes)
+ * @return true if read from snapshot succeeded, false if invalid snapshot ID or block_id
+ */
+bool sfs_read_from_snapshot(SnapshotFS *fs, int snap_id, int block_id, uint8_t *out);
+
+/**
+ * Deletes a snapshot and decrements reference counts on shared blocks.
+ * @param fs Pointer to the snapshot filesystem structure (must not be NULL)
+ * @param snap_id Snapshot ID to delete
+ * @return Number of blocks freed (>= 0), or -1 on error (invalid snapshot ID)
+ */
+int sfs_delete_snapshot(SnapshotFS *fs, int snap_id);
+
+/**
+ * Lists all valid snapshot IDs.
+ * @param fs Pointer to the snapshot filesystem structure (must not be NULL)
+ * @param out_ids Output array to receive snapshot IDs (must not be NULL)
+ * @param max Maximum number of IDs to return (size of out_ids array)
+ * @return Number of valid snapshots written to out_ids array
+ */
+int sfs_list_snapshots(SnapshotFS *fs, int *out_ids, int max);
+
+/**
+ * Reports space usage statistics for the filesystem.
+ * @param fs Pointer to the snapshot filesystem structure (must not be NULL)
+ * @param total Output for total physical blocks used
+ * @param unique Output for blocks used by only one snapshot/current state
+ * @param shared Output for blocks shared between snapshots
+ */
+void sfs_get_space_usage(SnapshotFS *fs, int *total, int *unique, int *shared);
+```

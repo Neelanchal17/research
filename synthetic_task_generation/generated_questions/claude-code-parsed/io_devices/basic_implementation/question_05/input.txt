@@ -1,0 +1,191 @@
+# Basic Implementation Question 5: I/O Request Queue
+
+## Background
+Device drivers often need to manage multiple pending I/O requests, especially when devices are slower than the rate at which applications generate requests. A request queue allows the driver to accept new I/O operations while previous ones are still being processed. Requests typically follow a FIFO order and progress through states: pending, in-progress, and completed (or error). This queuing mechanism enables the overlap of computation and I/O, as processes can submit requests and continue working while waiting for completion.
+
+## Linux Kernel Reference
+This task is modeled after the Linux block layer request queue. See:
+- `include/linux/blk-mq.h` - Block multi-queue definitions
+- `block/blk-mq.c` - Block layer request queue implementation
+- `include/linux/blkdev.h` - Block device request structures
+
+## Task
+
+Implement an I/O request queue that manages pending device operations using Linux kernel compatible patterns.
+
+## Required Implementation
+
+```c
+#include <linux/types.h>
+#include <linux/slab.h>
+#include <linux/list.h>
+
+#define REQ_STATUS_PENDING     0
+#define REQ_STATUS_IN_PROGRESS 1
+#define REQ_STATUS_COMPLETED   2
+#define REQ_STATUS_ERROR       3
+#define REQ_STATUS_CANCELLED   4
+
+#define REQ_OP_READ  0
+#define REQ_OP_WRITE 1
+
+struct io_request {
+    u32 request_id;
+    int operation;         /* REQ_OP_READ or REQ_OP_WRITE */
+    u32 block;
+    u8 *data;
+    size_t data_len;
+    int status;
+    struct list_head list; /* For linking in request queue */
+};
+
+struct io_request_queue {
+    struct io_request **requests;
+    int max_size;
+    int head;
+    int tail;
+    int count;
+    struct io_request **all_requests;  /* Track all requests for status lookup */
+    int all_count;
+};
+
+/**
+ * Initialize the I/O request queue with the specified maximum capacity.
+ * @param q Pointer to the io_request_queue structure to initialize; must not be NULL
+ * @param max_size Maximum number of requests the queue can hold; must be > 0
+ */
+void queue_init(struct io_request_queue *q, int max_size);
+
+/**
+ * Free all resources allocated by the request queue.
+ * @param q Pointer to the io_request_queue structure to destroy; must not be NULL
+ */
+void queue_destroy(struct io_request_queue *q);
+
+/**
+ * Submit a new I/O request to the queue.
+ * @param q Pointer to the io_request_queue structure; must not be NULL
+ * @param req Pointer to the io_request to submit; request should have status REQ_STATUS_PENDING
+ * @return 0 if request was accepted and added to queue, -1 if queue is full
+ */
+int queue_submit(struct io_request_queue *q, struct io_request *req);
+
+/**
+ * Get the next pending request to process in FIFO order and mark it as IN_PROGRESS.
+ * @param q Pointer to the io_request_queue structure; must not be NULL
+ * @return Pointer to the next pending request (now marked IN_PROGRESS), or NULL if no pending requests
+ */
+struct io_request *queue_get_next(struct io_request_queue *q);
+
+/**
+ * Mark a request as completed or failed based on the success flag.
+ * @param q Pointer to the io_request_queue structure; must not be NULL
+ * @param request_id Unique identifier of the request to complete
+ * @param success true to mark as REQ_STATUS_COMPLETED, false to mark as REQ_STATUS_ERROR
+ * @return 0 on success after updating the request status
+ */
+int queue_complete(struct io_request_queue *q, uint32_t request_id, bool success);
+
+/**
+ * Get the current status of a request by its ID.
+ * @param q Pointer to the io_request_queue structure; must not be NULL
+ * @param request_id Unique identifier of the request to query
+ * @return Request status (REQ_STATUS_PENDING, REQ_STATUS_IN_PROGRESS, etc.), or -1 if request_id not found
+ */
+int queue_get_status(struct io_request_queue *q, u32 request_id);
+
+/**
+ * Count the number of requests currently in pending state.
+ * @param q Pointer to the io_request_queue structure; must not be NULL
+ * @return Number of requests with REQ_STATUS_PENDING status
+ */
+int queue_pending_count(struct io_request_queue *q);
+
+/**
+ * Cancel a pending request (cannot cancel in-progress or completed requests).
+ * @param q Pointer to the io_request_queue structure; must not be NULL
+ * @param request_id Unique identifier of the request to cancel
+ * @return 0 on success if pending request was cancelled, -1 (-22) if request not found or not in pending state
+ */
+int queue_cancel(struct io_request_queue *q, u32 request_id);
+
+```
+
+
+**Output:** Provide complete C code implementing all required functions. Do not include explanations, only output the C function implementations.
+
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define REQ_STATUS_PENDING     0
+#define REQ_STATUS_IN_PROGRESS 1
+#define REQ_STATUS_COMPLETED   2
+#define REQ_STATUS_ERROR       3
+#define REQ_STATUS_CANCELLED   4
+#define REQ_OP_READ  0
+#define REQ_OP_WRITE 1
+
+struct io_request {
+    uint32_t request_id;
+    int operation;
+    uint32_t block;
+    uint8_t *data;
+    size_t data_len;
+    int status;
+};
+
+struct io_request_queue {
+    struct io_request **requests;
+    int max_size;
+    int head;
+    int tail;
+    int count;
+    struct io_request **all_requests;
+    int all_count;
+};
+
+/* Function prototypes */
+
+/* Returns: 0 on success if pending request was cancelled,
+ *          -1 (-22) if request not found or not in pending state. */
+int queue_cancel(struct io_request_queue *q, uint32_t request_id);
+
+/* Returns: 0 on success after marking request as COMPLETED or ERROR based on success flag. */
+int queue_complete(struct io_request_queue *q, uint32_t request_id, bool success);
+
+void queue_destroy(struct io_request_queue *q);
+
+/* Returns: Pointer to next pending request (marked as IN_PROGRESS),
+ *          NULL if queue is empty or no pending requests. */
+struct io_request *queue_get_next(struct io_request_queue *q);
+
+/* Returns: Request status (REQ_STATUS_PENDING, REQ_STATUS_IN_PROGRESS, etc.),
+ *          -1 if request_id not found. */
+int queue_get_status(struct io_request_queue *q, uint32_t request_id);
+
+void queue_init(struct io_request_queue *q, int max_size);
+
+/* Returns: Number of requests in pending state. */
+int queue_pending_count(struct io_request_queue *q);
+
+/* Returns: 0 if request was accepted and added to queue,
+ *          -1 if queue is full. */
+int queue_submit(struct io_request_queue *q, struct io_request *req);
+```

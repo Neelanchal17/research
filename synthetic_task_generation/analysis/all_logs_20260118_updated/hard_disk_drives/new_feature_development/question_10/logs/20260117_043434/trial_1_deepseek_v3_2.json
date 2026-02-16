@@ -1,0 +1,30 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-17T06:09:33.532153",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "hard_disk_drives/new_feature_development/question_10",
+  "input_tokens": 1010,
+  "output_tokens": 6205,
+  "total_tokens": 7215,
+  "prompt_length": 4399,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n\n/* Helper function to check if two requests are mergeable */\nstatic bool can_merge(const DiskRequest *a, const DiskRequest *b, int min_gap) {\n    if (a->is_read != b->is_read) return false;\n    if (!a->active || !b->active) return false;\n    \n    /* Check adjacency with gap tolerance */\n    int gap = b->start_sector - (a->start_sector + a->num_sectors);\n    return (gap >= 0 && gap <= min_gap);\n}\n\n/* Helper function to merge request b into a */\nstatic void merge_requests(DiskRequest *a, const DiskRequest *b) {\n    a->num_sectors += (b->start_sector + b->num_sectors) - (a->start_sector + a->num_sectors);\n}\n\nvoid reqmgr_init(DiskRequestManager *mgr, int max_request_size, int min_merge_gap) {\n    memset(mgr, 0, sizeof(*mgr));\n    mgr->next_id = 1;\n    mgr->max_request_size = max_request_size;\n    mgr->min_merge_gap = min_merge_gap;\n    mgr->stats = (MergeStats){0, 0, 0, 0};\n}\n\nstatic int add_new_request(DiskRequestManager *mgr, int start, int size, bool is_read) {\n    for (int i = 0; i < MAX_REQUESTS; i++) {\n        if (!mgr->requests[i].active) {\n            mgr->requests[i] = (DiskRequest){\n                .start_sector = start,\n                .num_sectors = size,\n                .is_read = is_read,\n                .request_id = mgr->next_id++,\n                .active = true\n            };\n            mgr->stats.current_pending++;\n            return mgr->requests[i].request_id;\n        }\n    }\n    return -1; /* No free slot */\n}\n\nint reqmgr_submit_request(DiskRequestManager *mgr, int start_sector, int num_sectors, bool is_read) {\n    mgr->stats.requests_submitted++;\n    \n    /* First split the request if too large */\n    int remaining = num_sectors;\n    int current_start = start_sector;\n    int first_id = -1;\n    \n    while (remaining > 0) {\n        int chunk_size = remaining;\n        if (chunk_size > mgr->max_request_size) {\n            chunk_size = mgr->max_request_size;\n            mgr->stats.requests_split++;\n        }\n        \n        /* Try to merge with existing requests */\n        bool merged = false;\n        for (int i = 0; i < MAX_REQUESTS && !merged; i++) {\n            if (!mgr->requests[i].active) continue;\n            if (mgr->requests[i].is_read != is_read) continue;\n            \n            DiskRequest *existing = &mgr->requests[i];\n            \n            /* Check if we're adjacent after existing request */\n            int gap = current_start - (existing->start_sector + existing->num_sectors);\n            if (gap >= 0 && gap <= mgr->min_merge_gap) {\n                int merged_size = existing->num_sectors + gap + chunk_size;\n                if (merged_size <= mgr->max_request_size) {\n                    existing->num_sectors = merged_size;\n                    mgr->stats.requests_merged++;\n                    merged = true;\n                }\n            }\n            \n            /* Check if we're adjacent before existing request */\n            if (!merged) {\n                gap = existing->start_sector - (current_start + chunk_size);\n                if (gap >= 0 && gap <= mgr->min_merge_gap) {\n                    int merged_size = existing->num_sectors + gap + chunk_size;\n                    if (merged_size <= mgr->max_request_size) {\n                        existing->start_sector = current_start;\n                        existing->num_sectors = merged_size;\n                        mgr->stats.requests_merged++;\n                        merged = true;\n                    }\n                }\n            }\n        }\n        \n        /* If not merged, add as new request */\n        if (!merged) {\n            int new_id = add_new_request(mgr, current_start, chunk_size, is_read);\n            if (new_id < 0) return -1; /* Out of space */\n            if (first_id < 0) first_id = new_id;\n        }\n        \n        current_start += chunk_size;\n        remaining -= chunk_size;\n    }\n    \n    return (first_id >= 0) ? first_id : 0; /* 0 if all chunks merged */\n}\n\nint reqmgr_get_pending_requests(DiskRequestManager *mgr, DiskRequest *out, int max_count) {\n    int count = 0;\n    for (int i = 0; i < MAX_REQUESTS && count < max_count; i++) {\n        if (mgr->requests[i].active) {\n            out[count++] = mgr->requests[i];\n        }\n    }\n    return count;\n}\n\nMergeStats reqmgr_get_merge_stats(DiskRequestManager *mgr) {\n    return mgr->stats;\n}\n"
+  },
+  "score": 0.8727272727272728,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8727272727272728,
+    "correctness_score": 0.8181818181818182,
+    "performance_score": 1.0,
+    "passed": 9,
+    "total": 11,
+    "compiled": true,
+    "output": "Test 1 (merge adjacent): PASS\nTest 2 (no merge with gap): PASS\nTest 3 (split large): FAIL (count=1)\nTest 4 (stats): PASS\nTest 5 (no merge read/write): PASS\nTest 6 (single sector): PASS\nTest 7 (many merges): PASS\nTest 8 (200 requests stress): PASS\nTest 9 (100 mixed read/write): PASS\nTest 10 (large split): FAIL (count=1, splits=0)\nTest 11 (merge with gap): PASS\nScore: 9/11\nPERF_TIME: 0.111476\n",
+    "student_time": 0.111476,
+    "reference_time": 0.170019,
+    "time_ratio": 0.6556678959410419
+  },
+  "error": null,
+  "error_traceback": null
+}

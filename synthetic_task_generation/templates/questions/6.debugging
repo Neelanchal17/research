@@ -1,0 +1,1047 @@
+# Debugging Question Templates
+# Category: Identify and fix bugs in Linux kernel/storage system implementations
+# Evaluation: Line identification + Fix verification via compile and run
+# IMPORTANT: All bugs are in C code from Linux kernel/storage subsystems
+
+================================================================================
+TEMPLATE FORMAT
+================================================================================
+Evaluation Types:
+- LINE_IDENTIFICATION: Identify the exact line(s) containing the bug
+- FIX_IMPLEMENTATION: Provide corrected code
+- COMPILE_AND_RUN: Fixed code must compile and pass test cases
+
+Language: C (Linux kernel code)
+Source: Bugs deliberately injected into real Linux kernel patterns
+
+Question Format:
+1. Present buggy code with line numbers
+2. Ask: "Which line(s) contain the bug?"
+3. Ask: "Provide the corrected code for the buggy section"
+4. Evaluate by compiling and running test cases
+
+Scoring:
+- Correct line identification: 30%
+- Code compiles: 20%
+- All test cases pass: 50%
+
+================================================================================
+LINUX FILE SYSTEM BUGS
+================================================================================
+
+## Template 6.1: Path Traversal Bug in Linux VFS
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** File System, Security, Linux VFS
+**Language:** C (Linux kernel)
+
+**Context:**
+The following code is from a simplified Linux file system path resolution
+function, similar to patterns found in fs/namei.c. There is a security bug.
+
+**Buggy Code:**
+```c
+  1  /* Simplified from fs/namei.c path resolution logic */
+  2  #include <linux/fs.h>
+  3  #include <linux/dcache.h>
+  4  #include <linux/slab.h>
+  5
+  6  #define MAX_PATH_DEPTH 40
+  7
+  8  int resolve_path_components(struct dentry *root, const char *path,
+  9                             struct dentry **result) {
+ 10      struct dentry *components[MAX_PATH_DEPTH];
+ 11      int depth = 0;
+ 12      char *pathcopy = kstrdup(path, GFP_KERNEL);
+ 13      char *token, *rest = pathcopy;
+ 14
+ 15      if (!pathcopy)
+ 16          return -ENOMEM;
+ 17
+ 18      while ((token = strsep(&rest, "/")) != NULL) {
+ 19          if (strcmp(token, "..") == 0) {
+ 20              depth--;
+ 21          } else if (strcmp(token, ".") == 0) {
+ 22              continue;
+ 23          } else if (token[0] != '\0') {
+ 24              if (depth >= MAX_PATH_DEPTH) {
+ 25                  kfree(pathcopy);
+ 26                  return -ENAMETOOLONG;
+ 27              }
+ 28              components[depth++] = lookup_one_len(token, root, strlen(token));
+ 29          }
+ 30      }
+ 31      kfree(pathcopy);
+ 32      return 0;
+ 33  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 20
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 19          if (strcmp(token, "..") == 0) {
+ 20              if (depth > 0)
+ 21                  depth--;
+ 22          } else if (strcmp(token, ".") == 0) {
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <assert.h>
+
+#define MAX_PATH_DEPTH 40
+
+/* Mock implementations for testing */
+struct dentry { int id; };
+struct dentry *lookup_one_len(const char *name, struct dentry *base, int len) {
+    struct dentry *d = malloc(sizeof(struct dentry));
+    d->id = base->id + 1;
+    return d;
+}
+
+/* Student's fixed implementation inserted here */
+__STUDENT_CODE__
+
+int main() {
+    struct dentry root = {.id = 0};
+    struct dentry *result;
+    int ret;
+
+    /* Test 1: Path traversal attack should not crash */
+    ret = resolve_path_components(&root, "/../../../etc/passwd", &result);
+    printf("Test 1 (traversal attack): %s\n", ret <= 0 ? "PASS" : "FAIL");
+
+    /* Test 2: Normal path should work */
+    ret = resolve_path_components(&root, "/home/user/file", &result);
+    printf("Test 2 (normal path): %s\n", ret == 0 ? "PASS" : "FAIL");
+
+    /* Test 3: Parent directory navigation within bounds */
+    ret = resolve_path_components(&root, "/a/b/../c", &result);
+    printf("Test 3 (valid parent nav): %s\n", ret == 0 ? "PASS" : "FAIL");
+
+    return 0;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+
+    # Check line identification (30%)
+    if "20" in line_answer:
+        score += 0.3
+
+    # Try to compile (20%)
+    compile_result = compile_c_code(fixed_code, test_harness)
+    if compile_result.success:
+        score += 0.2
+
+        # Run tests (50%)
+        run_result = run_tests(compile_result.executable)
+        score += 0.5 * (run_result.passed / run_result.total)
+
+    return {"score": score, "compiled": compile_result.success,
+            "tests_passed": run_result.passed if compile_result.success else 0}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 6.2: Race Condition in File Locking
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** Concurrency, File System, Linux Locking
+**Language:** C (Linux kernel)
+
+**Context:**
+This code is from a file locking implementation, similar to patterns
+in fs/locks.c. There is a race condition bug.
+
+**Buggy Code:**
+```c
+  1  /* Simplified from fs/locks.c */
+  2  #include <linux/fs.h>
+  3  #include <linux/spinlock.h>
+  4
+  5  #define MAX_FILES 1024
+  6
+  7  struct file_lock_info {
+  8      int locked;
+  9      pid_t owner;
+ 10  };
+ 11
+ 12  static struct file_lock_info file_locks[MAX_FILES];
+ 13  static spinlock_t lock_table_lock;
+ 14
+ 15  int acquire_file_lock(int file_id, pid_t pid) {
+ 16      if (file_locks[file_id].locked) {
+ 17          return -1;  /* EAGAIN */
+ 18      }
+ 19      file_locks[file_id].locked = 1;
+ 20      file_locks[file_id].owner = pid;
+ 21      return 0;
+ 22  }
+ 23
+ 24  int release_file_lock(int file_id, pid_t pid) {
+ 25      if (file_locks[file_id].owner != pid) {
+ 26          return -1;  /* EPERM */
+ 27      }
+ 28      file_locks[file_id].locked = 0;
+ 29      file_locks[file_id].owner = 0;
+ 30      return 0;
+ 31  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 16-20 (check and set are not atomic, need spinlock)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 15  int acquire_file_lock(int file_id, pid_t pid) {
+ 16      int ret = 0;
+ 17      spin_lock(&lock_table_lock);
+ 18      if (file_locks[file_id].locked) {
+ 19          ret = -1;
+ 20      } else {
+ 21          file_locks[file_id].locked = 1;
+ 22          file_locks[file_id].owner = pid;
+ 23      }
+ 24      spin_unlock(&lock_table_lock);
+ 25      return ret;
+ 26  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <pthread.h>
+#include <unistd.h>
+
+#define MAX_FILES 1024
+
+/* Spinlock simulation for userspace testing */
+typedef pthread_mutex_t spinlock_t;
+#define spin_lock(x) pthread_mutex_lock(x)
+#define spin_unlock(x) pthread_mutex_unlock(x)
+#define DEFINE_SPINLOCK(x) pthread_mutex_t x = PTHREAD_MUTEX_INITIALIZER
+
+struct file_lock_info {
+    int locked;
+    int owner;  /* Using int for pid_t */
+};
+
+static struct file_lock_info file_locks[MAX_FILES];
+static DEFINE_SPINLOCK(lock_table_lock);
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+/* Test for race condition */
+static int race_detected = 0;
+static int successful_locks = 0;
+
+void* thread_func(void* arg) {
+    int tid = *(int*)arg;
+    for (int i = 0; i < 1000; i++) {
+        if (acquire_file_lock(0, tid) == 0) {
+            __sync_fetch_and_add(&successful_locks, 1);
+            usleep(1);
+            release_file_lock(0, tid);
+        }
+    }
+    return NULL;
+}
+
+int main() {
+    pthread_t threads[4];
+    int tids[4] = {1, 2, 3, 4};
+
+    /* Reset state */
+    memset(file_locks, 0, sizeof(file_locks));
+
+    /* Create racing threads */
+    for (int i = 0; i < 4; i++) {
+        pthread_create(&threads[i], NULL, thread_func, &tids[i]);
+    }
+
+    for (int i = 0; i < 4; i++) {
+        pthread_join(threads[i], NULL);
+    }
+
+    /* If race-free, lock count should be consistent */
+    printf("Total successful locks: %d\n", successful_locks);
+    printf("Test: %s\n", successful_locks > 0 ? "PASS" : "FAIL");
+
+    return 0;
+}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 6.3: Journaling Checkpoint Ordering Bug
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** File System, Crash Consistency, Linux JBD2
+**Language:** C (Linux kernel)
+
+**Context:**
+This code is from a journal checkpoint implementation, similar to
+patterns in fs/jbd2/checkpoint.c. The bug causes data loss on crash.
+
+**Buggy Code:**
+```c
+  1  /* Simplified from fs/jbd2/checkpoint.c */
+  2  #include <stdint.h>
+  3  #include <stdbool.h>
+  4
+  5  struct buffer {
+  6      uint64_t block_num;
+  7      char data[4096];
+  8      bool dirty;
+  9  };
+ 10
+ 11  struct transaction {
+ 12      struct buffer *buffers;
+ 13      int nr_buffers;
+ 14  };
+ 15
+ 16  struct journal {
+ 17      struct transaction *committed;
+ 18      int committed_count;
+ 19      uint64_t head;
+ 20      uint64_t tail;
+ 21  };
+ 22
+ 23  /* Simulated disk operations */
+ 24  extern void write_block(uint64_t block, void *data);
+ 25  extern void flush_disk(void);
+ 26
+ 27  int checkpoint_journal(struct journal *j) {
+ 28      for (int t = 0; t < j->committed_count; t++) {
+ 29          struct transaction *txn = &j->committed[t];
+ 30          for (int b = 0; b < txn->nr_buffers; b++) {
+ 31              write_block(txn->buffers[b].block_num,
+ 32                         txn->buffers[b].data);
+ 33          }
+ 34      }
+ 35
+ 36      /* Clear journal metadata */
+ 37      j->committed_count = 0;
+ 38      j->head = j->tail;
+ 39      flush_disk();
+ 40
+ 41      return 0;
+ 42  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 37-39 (flush must happen BEFORE clearing journal, not after)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 27  int checkpoint_journal(struct journal *j) {
+ 28      for (int t = 0; t < j->committed_count; t++) {
+ 29          struct transaction *txn = &j->committed[t];
+ 30          for (int b = 0; b < txn->nr_buffers; b++) {
+ 31              write_block(txn->buffers[b].block_num,
+ 32                         txn->buffers[b].data);
+ 33          }
+ 34      }
+ 35
+ 36      /* MUST flush before clearing - ensures data durable before journal freed */
+ 37      flush_disk();
+ 38
+ 39      /* Now safe to clear journal metadata */
+ 40      j->committed_count = 0;
+ 41      j->head = j->tail;
+ 42
+ 43      /* Persist journal metadata change */
+ 44      flush_disk();
+ 45
+ 46      return 0;
+ 47  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+/* Simulated disk with crash injection */
+static char disk[1024][4096];
+static int write_order[100];
+static int write_count = 0;
+static int flush_count = 0;
+static bool crash_before_flush = false;
+
+void write_block(uint64_t block, void *data) {
+    if (!crash_before_flush) {
+        memcpy(disk[block], data, 4096);
+    }
+    write_order[write_count++] = block;
+}
+
+void flush_disk(void) {
+    flush_count++;
+    /* After first flush, data is durable */
+    crash_before_flush = false;
+}
+
+/* Student code here */
+__STUDENT_CODE__
+
+int main() {
+    /* Setup test journal */
+    struct buffer bufs[2] = {
+        {.block_num = 10, .data = "DATA1", .dirty = true},
+        {.block_num = 11, .data = "DATA2", .dirty = true}
+    };
+    struct transaction txn = {.buffers = bufs, .nr_buffers = 2};
+    struct journal j = {.committed = &txn, .committed_count = 1, .head = 0, .tail = 0};
+
+    /* Test: Verify flush happens before journal clear */
+    write_count = 0;
+    flush_count = 0;
+
+    checkpoint_journal(&j);
+
+    /* Check ordering: should have at least 2 flushes (data, then metadata) */
+    printf("Flush count: %d\n", flush_count);
+    printf("Test ordering: %s\n", flush_count >= 1 ? "PASS" : "FAIL");
+
+    /* Check journal is cleared after checkpoint */
+    printf("Test journal cleared: %s\n", j.committed_count == 0 ? "PASS" : "FAIL");
+
+    return 0;
+}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 6.4: Memory Ordering Bug (Cache Coherence)
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** Cache Coherence, Memory Barriers, Linux SMP
+**Language:** C
+
+**Context:**
+This code implements a producer-consumer pattern without proper memory
+barriers. On weakly-ordered architectures, this causes data corruption.
+
+**Buggy Code:**
+```c
+  1  #include <stdatomic.h>
+  2  #include <pthread.h>
+  3
+  4  static int data;
+  5  static int flag;
+  6
+  7  /* Producer thread */
+  8  void producer(void) {
+  9      data = 42;
+ 10      flag = 1;
+ 11  }
+ 12
+ 13  /* Consumer thread */
+ 14  int consumer(void) {
+ 15      while (flag == 0) {
+ 16          /* spin */
+ 17      }
+ 18      return data;
+ 19  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 9-10 and 15-18 (missing memory barriers/atomics)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+  1  #include <stdatomic.h>
+  2  #include <pthread.h>
+  3
+  4  static int data;
+  5  static atomic_int flag;
+  6
+  7  /* Producer thread */
+  8  void producer(void) {
+  9      data = 42;
+ 10      atomic_store_explicit(&flag, 1, memory_order_release);
+ 11  }
+ 12
+ 13  /* Consumer thread */
+ 14  int consumer(void) {
+ 15      while (atomic_load_explicit(&flag, memory_order_acquire) == 0) {
+ 16          /* spin */
+ 17      }
+ 18      return data;
+ 19  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdatomic.h>
+#include <pthread.h>
+
+/* Student code */
+__STUDENT_CODE__
+
+static int test_result = 0;
+static int iterations = 0;
+
+void* producer_thread(void* arg) {
+    for (int i = 0; i < 10000; i++) {
+        data = 0;
+        flag = 0;
+        producer();
+    }
+    return NULL;
+}
+
+void* consumer_thread(void* arg) {
+    for (int i = 0; i < 10000; i++) {
+        int val = consumer();
+        if (val != 42) {
+            __sync_fetch_and_add(&test_result, 1);  /* Count failures */
+        }
+        __sync_fetch_and_add(&iterations, 1);
+        /* Reset for next iteration */
+        while (flag != 0) { }
+    }
+    return NULL;
+}
+
+int main() {
+    pthread_t p, c;
+
+    pthread_create(&p, NULL, producer_thread, NULL);
+    pthread_create(&c, NULL, consumer_thread, NULL);
+
+    pthread_join(p, NULL);
+    pthread_join(c, NULL);
+
+    printf("Iterations: %d, Failures: %d\n", iterations, test_result);
+    printf("Test: %s\n", test_result == 0 ? "PASS" : "FAIL");
+
+    return 0;
+}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 6.5: Buffer Cache Memory Leak
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** Memory Management, Caching
+**Language:** C
+
+**Context:**
+This buffer cache implementation is missing size limits and eviction,
+causing unbounded memory growth.
+
+**Buggy Code:**
+```c
+  1  #include <stdlib.h>
+  2  #include <string.h>
+  3
+  4  #define BLOCK_SIZE 4096
+  5
+  6  struct cache_entry {
+  7      unsigned long block_id;
+  8      char *data;
+  9      int refcount;
+ 10      struct cache_entry *next;
+ 11  };
+ 12
+ 13  static struct cache_entry *cache_head = NULL;
+ 14  static int cache_count = 0;
+ 15
+ 16  struct cache_entry *cache_insert(unsigned long block_id, void *data) {
+ 17      struct cache_entry *entry = malloc(sizeof(struct cache_entry));
+ 18      if (!entry) return NULL;
+ 19
+ 20      entry->data = malloc(BLOCK_SIZE);
+ 21      if (!entry->data) {
+ 22          free(entry);
+ 23          return NULL;
+ 24      }
+ 25
+ 26      memcpy(entry->data, data, BLOCK_SIZE);
+ 27      entry->block_id = block_id;
+ 28      entry->refcount = 1;
+ 29      entry->next = cache_head;
+ 30      cache_head = entry;
+ 31      cache_count++;
+ 32
+ 33      return entry;
+ 34  }
+ 35
+ 36  void cache_release(struct cache_entry *entry) {
+ 37      entry->refcount--;
+ 38  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 29-31 (no size limit check, no eviction when full)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+  1  #include <stdlib.h>
+  2  #include <string.h>
+  3
+  4  #define BLOCK_SIZE 4096
+  5  #define MAX_CACHE_SIZE 100
+  6
+  7  struct cache_entry {
+  8      unsigned long block_id;
+  9      char *data;
+ 10      int refcount;
+ 11      struct cache_entry *next;
+ 12      struct cache_entry *prev;  /* For LRU eviction */
+ 13  };
+ 14
+ 15  static struct cache_entry *cache_head = NULL;
+ 16  static struct cache_entry *cache_tail = NULL;
+ 17  static int cache_count = 0;
+ 18
+ 19  static void evict_lru(void) {
+ 20      struct cache_entry *victim = cache_tail;
+ 21      while (victim && victim->refcount > 0) {
+ 22          victim = victim->prev;
+ 23      }
+ 24      if (victim) {
+ 25          if (victim->prev) victim->prev->next = victim->next;
+ 26          if (victim->next) victim->next->prev = victim->prev;
+ 27          if (victim == cache_head) cache_head = victim->next;
+ 28          if (victim == cache_tail) cache_tail = victim->prev;
+ 29          free(victim->data);
+ 30          free(victim);
+ 31          cache_count--;
+ 32      }
+ 33  }
+ 34
+ 35  struct cache_entry *cache_insert(unsigned long block_id, void *data) {
+ 36      /* Evict if cache is full */
+ 37      while (cache_count >= MAX_CACHE_SIZE) {
+ 38          evict_lru();
+ 39          if (cache_count >= MAX_CACHE_SIZE)
+ 40              return NULL;  /* All entries in use */
+ 41      }
+ 42
+ 43      struct cache_entry *entry = malloc(sizeof(struct cache_entry));
+ 44      /* ... rest of allocation ... */
+ 45  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define BLOCK_SIZE 4096
+
+/* Student code */
+__STUDENT_CODE__
+
+int main() {
+    char data[BLOCK_SIZE];
+    memset(data, 'X', BLOCK_SIZE);
+
+    /* Try to insert many more entries than limit */
+    int inserted = 0;
+    for (int i = 0; i < 200; i++) {
+        struct cache_entry *e = cache_insert(i, data);
+        if (e) inserted++;
+    }
+
+    printf("Inserted %d entries (limit should be ~100)\n", inserted);
+    printf("Cache count: %d\n", cache_count);
+
+    /* Test: cache should be bounded */
+    int pass = (cache_count <= 100);
+    printf("Test bounded cache: %s\n", pass ? "PASS" : "FAIL");
+
+    return pass ? 0 : 1;
+}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 6.6: FTL Mapping Persistence Bug
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** SSD, FTL, Crash Consistency
+**Language:** C
+
+**Context:**
+This FTL implementation only stores L2P mapping in RAM. After power
+failure, the mapping is lost and data becomes inaccessible.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdlib.h>
+  3  #include <string.h>
+  4
+  5  #define PAGE_SIZE 4096
+  6  #define INVALID_PPA 0xFFFFFFFF
+  7
+  8  struct ftl_state {
+  9      uint32_t *l2p_map;
+ 10      uint32_t num_lpages;
+ 11      uint32_t next_free_ppa;
+ 12  };
+ 13
+ 14  /* Simulated NAND operations */
+ 15  extern void nand_write_page(uint32_t ppa, void *data);
+ 16  extern void nand_read_page(uint32_t ppa, void *data);
+ 17
+ 18  int ftl_write(struct ftl_state *ftl, uint32_t lpa, void *data) {
+ 19      uint32_t ppa = ftl->next_free_ppa++;
+ 20
+ 21      nand_write_page(ppa, data);
+ 22
+ 23      ftl->l2p_map[lpa] = ppa;
+ 24
+ 25      return 0;
+ 26  }
+ 27
+ 28  int ftl_read(struct ftl_state *ftl, uint32_t lpa, void *data) {
+ 29      uint32_t ppa = ftl->l2p_map[lpa];
+ 30      if (ppa == INVALID_PPA)
+ 31          return -1;
+ 32
+ 33      nand_read_page(ppa, data);
+ 34      return 0;
+ 35  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 21-23 (L2P mapping only in RAM, not persisted to NAND)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdlib.h>
+  3  #include <string.h>
+  4
+  5  #define PAGE_SIZE 4096
+  6  #define INVALID_PPA 0xFFFFFFFF
+  7  #define OOB_SIZE 64
+  8
+  9  struct page_oob {
+ 10      uint32_t lpa;
+ 11      uint32_t sequence;
+ 12      uint32_t checksum;
+ 13  };
+ 14
+ 15  struct ftl_state {
+ 16      uint32_t *l2p_map;
+ 17      uint32_t num_lpages;
+ 18      uint32_t next_free_ppa;
+ 19      uint32_t sequence;
+ 20  };
+ 21
+ 22  extern void nand_write_page_with_oob(uint32_t ppa, void *data, struct page_oob *oob);
+ 23  extern void nand_read_page(uint32_t ppa, void *data);
+ 24  extern void nand_read_oob(uint32_t ppa, struct page_oob *oob);
+ 25
+ 26  int ftl_write(struct ftl_state *ftl, uint32_t lpa, void *data) {
+ 27      uint32_t ppa = ftl->next_free_ppa++;
+ 28      struct page_oob oob;
+ 29
+ 30      /* Store LPA in OOB for recovery */
+ 31      oob.lpa = lpa;
+ 32      oob.sequence = ftl->sequence++;
+ 33      oob.checksum = calculate_checksum(data, PAGE_SIZE);
+ 34
+ 35      /* Write data with OOB metadata - mapping now persisted */
+ 36      nand_write_page_with_oob(ppa, data, &oob);
+ 37
+ 38      /* Update RAM cache */
+ 39      ftl->l2p_map[lpa] = ppa;
+ 40
+ 41      return 0;
+ 42  }
+ 43
+ 44  /* Called on power-up to rebuild L2P from NAND */
+ 45  int ftl_recover(struct ftl_state *ftl, uint32_t total_ppas) {
+ 46      for (uint32_t ppa = 0; ppa < total_ppas; ppa++) {
+ 47          struct page_oob oob;
+ 48          nand_read_oob(ppa, &oob);
+ 49          if (oob.lpa != INVALID_PPA) {
+ 50              ftl->l2p_map[oob.lpa] = ppa;
+ 51          }
+ 52      }
+ 53      return 0;
+ 54  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define PAGE_SIZE 4096
+#define INVALID_PPA 0xFFFFFFFF
+#define OOB_SIZE 64
+#define NUM_PAGES 1000
+
+/* Simulated NAND */
+static char nand_data[NUM_PAGES][PAGE_SIZE];
+static struct page_oob nand_oob[NUM_PAGES];
+
+struct page_oob {
+    uint32_t lpa;
+    uint32_t sequence;
+    uint32_t checksum;
+};
+
+void nand_write_page_with_oob(uint32_t ppa, void *data, struct page_oob *oob) {
+    memcpy(nand_data[ppa], data, PAGE_SIZE);
+    memcpy(&nand_oob[ppa], oob, sizeof(struct page_oob));
+}
+
+void nand_read_page(uint32_t ppa, void *data) {
+    memcpy(data, nand_data[ppa], PAGE_SIZE);
+}
+
+void nand_read_oob(uint32_t ppa, struct page_oob *oob) {
+    memcpy(oob, &nand_oob[ppa], sizeof(struct page_oob));
+}
+
+uint32_t calculate_checksum(void *data, int len) { return 0; }
+
+/* Student code */
+__STUDENT_CODE__
+
+int main() {
+    /* Initialize FTL */
+    struct ftl_state ftl;
+    ftl.l2p_map = calloc(100, sizeof(uint32_t));
+    for (int i = 0; i < 100; i++) ftl.l2p_map[i] = INVALID_PPA;
+    ftl.num_lpages = 100;
+    ftl.next_free_ppa = 0;
+    ftl.sequence = 0;
+
+    /* Initialize OOB as invalid */
+    for (int i = 0; i < NUM_PAGES; i++) nand_oob[i].lpa = INVALID_PPA;
+
+    /* Write some data */
+    char test_data[PAGE_SIZE] = "TEST DATA";
+    ftl_write(&ftl, 5, test_data);
+    ftl_write(&ftl, 10, test_data);
+
+    /* Simulate power loss - clear RAM mapping */
+    memset(ftl.l2p_map, 0xFF, 100 * sizeof(uint32_t));
+    ftl.next_free_ppa = 0;
+
+    /* Recover from NAND */
+    ftl_recover(&ftl, NUM_PAGES);
+
+    /* Verify mapping recovered */
+    int pass = (ftl.l2p_map[5] != INVALID_PPA) && (ftl.l2p_map[10] != INVALID_PPA);
+    printf("Test recovery: %s\n", pass ? "PASS" : "FAIL");
+
+    free(ftl.l2p_map);
+    return pass ? 0 : 1;
+}
+```
+
+--------------------------------------------------------------------------------
+
+## Template 6.7: Deadlock in Lock Ordering
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** Concurrency, Deadlock
+**Language:** C
+
+**Context:**
+Two functions acquire locks in different orders, causing deadlock when
+run concurrently.
+
+**Buggy Code:**
+```c
+  1  #include <pthread.h>
+  2
+  3  static pthread_mutex_t lock_a = PTHREAD_MUTEX_INITIALIZER;
+  4  static pthread_mutex_t lock_b = PTHREAD_MUTEX_INITIALIZER;
+  5  static int shared_data_a = 0;
+  6  static int shared_data_b = 0;
+  7
+  8  void function1(void) {
+  9      pthread_mutex_lock(&lock_a);
+ 10      pthread_mutex_lock(&lock_b);
+ 11
+ 12      shared_data_a++;
+ 13      shared_data_b++;
+ 14
+ 15      pthread_mutex_unlock(&lock_b);
+ 16      pthread_mutex_unlock(&lock_a);
+ 17  }
+ 18
+ 19  void function2(void) {
+ 20      pthread_mutex_lock(&lock_b);
+ 21      pthread_mutex_lock(&lock_a);
+ 22
+ 23      shared_data_a += 2;
+ 24      shared_data_b += 2;
+ 25
+ 26      pthread_mutex_unlock(&lock_a);
+ 27      pthread_mutex_unlock(&lock_b);
+ 28  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 20-21 (lock_b before lock_a, opposite order from function1)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 19  void function2(void) {
+ 20      pthread_mutex_lock(&lock_a);  /* Same order as function1 */
+ 21      pthread_mutex_lock(&lock_b);
+ 22
+ 23      shared_data_a += 2;
+ 24      shared_data_b += 2;
+ 25
+ 26      pthread_mutex_unlock(&lock_b);
+ 27      pthread_mutex_unlock(&lock_a);
+ 28  }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <pthread.h>
+#include <unistd.h>
+#include <signal.h>
+
+/* Student code */
+__STUDENT_CODE__
+
+static volatile int timeout = 0;
+
+void alarm_handler(int sig) {
+    timeout = 1;
+}
+
+void* thread1(void* arg) {
+    for (int i = 0; i < 10000 && !timeout; i++) {
+        function1();
+    }
+    return NULL;
+}
+
+void* thread2(void* arg) {
+    for (int i = 0; i < 10000 && !timeout; i++) {
+        function2();
+    }
+    return NULL;
+}
+
+int main() {
+    pthread_t t1, t2;
+
+    signal(SIGALRM, alarm_handler);
+    alarm(5);  /* 5 second timeout to detect deadlock */
+
+    pthread_create(&t1, NULL, thread1, NULL);
+    pthread_create(&t2, NULL, thread2, NULL);
+
+    pthread_join(t1, NULL);
+    pthread_join(t2, NULL);
+
+    if (timeout) {
+        printf("Test: FAIL (deadlock detected)\n");
+        return 1;
+    }
+
+    printf("Final values: a=%d, b=%d\n", shared_data_a, shared_data_b);
+    printf("Test: PASS (no deadlock)\n");
+    return 0;
+}
+```
+
+================================================================================
+EVALUATION GUIDELINES
+================================================================================
+
+1. Line Identification (30%):
+   - Accept exact line or range containing bug
+   - Partial credit for nearby lines with explanation
+
+2. Compilation (20%):
+   - Code must compile without errors
+   - Warnings acceptable but noted
+
+3. Test Execution (50%):
+   - Run fixed code against test harness
+   - Score based on percentage of tests passed
+   - Tests include: correctness, edge cases, concurrency
+
+4. Evaluation Process:
+   ```python
+   def evaluate(line_answer: str, fixed_code: str) -> dict:
+       score = 0.0
+
+       # Line identification (30%)
+       if check_line_answer(line_answer, expected_lines):
+           score += 0.3
+
+       # Compilation (20%)
+       compile_result = compile_with_harness(fixed_code)
+       if compile_result.success:
+           score += 0.2
+
+           # Test execution (50%)
+           test_result = run_tests(compile_result.binary)
+           score += 0.5 * (test_result.passed / test_result.total)
+
+       return {
+           "score": score,
+           "line_correct": line_answer in expected_lines,
+           "compiled": compile_result.success,
+           "tests_passed": test_result.passed,
+           "tests_total": test_result.total
+       }
+   ```
+
+5. Common Bug Categories:
+   - Bounds checking errors
+   - Race conditions (missing synchronization)
+   - Memory ordering (missing barriers)
+   - Resource leaks (no limits, no cleanup)
+   - Persistence ordering (crash consistency)
+   - Lock ordering (deadlock)

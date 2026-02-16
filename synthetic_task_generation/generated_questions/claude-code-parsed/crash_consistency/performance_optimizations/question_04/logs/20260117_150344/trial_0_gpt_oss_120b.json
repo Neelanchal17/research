@@ -1,0 +1,30 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-17T15:47:24.126289",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "crash_consistency/performance_optimizations/question_04",
+  "input_tokens": 1141,
+  "output_tokens": 2260,
+  "total_tokens": 3401,
+  "prompt_length": 4414,
+  "llm_response": {
+    "code": "// Write Coalescing Optimizer Implementation\n#include <stdlib.h>\n#include <string.h>\n#include <stdint.h>\n\n#define OVERHEAD_PER_BIO 128  // Assumed bio header overhead in bytes\n\n/* Pre\u2011declared structures (do not redefine) */\n/*\n#define MAX_PENDING 256\n#define BLOCK_SIZE 4096\n\ntypedef struct {\n    uint64_t start_block;\n    uint64_t block_count;\n    uint8_t *data;\n} WriteExtent;\n\ntypedef struct {\n    WriteExtent pending[MAX_PENDING];\n    int pending_count;\n    int total_writes;\n    int coalesced_writes;\n    uint64_t bytes_saved;\n} WriteCoalescer;\n*/\n\nstatic int compare_pending(const void *a, const void *b)\n{\n    const WriteExtent *wa = (const WriteExtent *)a;\n    const WriteExtent *wb = (const WriteExtent *)b;\n    if (wa->start_block < wb->start_block) return -1;\n    if (wa->start_block > wb->start_block) return 1;\n    return 0;\n}\n\nvoid wc_init(WriteCoalescer *wc)\n{\n    wc->pending_count = 0;\n    wc->total_writes = 0;\n    wc->coalesced_writes = 0;\n    wc->bytes_saved = 0;\n    /* No need to zero the pending array itself; entries will be filled as needed */\n}\n\nvoid wc_add_write(WriteCoalescer *wc, uint64_t block_id, const uint8_t *data, size_t len)\n{\n    if (!wc || !data || len == 0)\n        return; // silently ignore invalid parameters\n\n    /* Ensure length is a multiple of BLOCK_SIZE */\n    if (len % BLOCK_SIZE != 0)\n        return; // invalid length, ignore\n\n    if (wc->pending_count >= MAX_PENDING)\n        return; // queue full, drop write (could also flush, but spec does not require)\n\n    WriteExtent *we = &wc->pending[wc->pending_count];\n    we->start_block = block_id;\n    we->block_count = len / BLOCK_SIZE;\n    we->data = (uint8_t *)malloc(len);\n    if (!we->data)\n        return; // allocation failure, ignore\n    memcpy(we->data, data, len);\n\n    wc->pending_count++;\n    wc->total_writes++;\n}\n\nvoid wc_destroy(WriteCoalescer *wc)\n{\n    if (!wc)\n        return;\n    for (int i = 0; i < wc->pending_count; ++i) {\n        free(wc->pending[i].data);\n        wc->pending[i].data = NULL;\n    }\n    wc->pending_count = 0;\n    wc->total_writes = 0;\n    wc->coalesced_writes = 0;\n    wc->bytes_saved = 0;\n}\n\nint wc_flush(WriteCoalescer *wc, WriteExtent *out_extents, int max_extents)\n{\n    if (!wc || !out_extents || max_extents <= 0)\n        return 0;\n\n    if (wc->pending_count == 0)\n        return 0;\n\n    /* Sort pending writes by start block to make coalescing easy */\n    qsort(wc->pending, wc->pending_count, sizeof(WriteExtent), compare_pending);\n\n    int out_idx = 0;\n    int i = 0;\n    while (i < wc->pending_count && out_idx < max_extents) {\n        WriteExtent cur = wc->pending[i];\n        int merges = 0;\n        /* Try to merge with subsequent contiguous entries */\n        while (i + 1 < wc->pending_count) {\n            WriteExtent *next = &wc->pending[i + 1];\n            if (next->start_block == cur.start_block + cur.block_count) {\n                /* Contiguous \u2013 merge */\n                uint64_t new_blocks = cur.block_count + next->block_count;\n                size_t new_len = new_blocks * BLOCK_SIZE;\n                uint8_t *new_buf = (uint8_t *)malloc(new_len);\n                if (!new_buf) {\n                    /* Allocation failure \u2013 stop merging */\n                    break;\n                }\n                memcpy(new_buf, cur.data, cur.block_count * BLOCK_SIZE);\n                memcpy(new_buf + cur.block_count * BLOCK_SIZE, next->data, next->block_count * BLOCK_SIZE);\n\n                free(cur.data);\n                free(next->data);\n\n                cur.data = new_buf;\n                cur.block_count = new_blocks;\n                cur.start_block = cur.start_block; /* unchanged */\n\n                i++; /* consume the next entry */\n                merges++;\n                wc->bytes_saved += OVERHEAD_PER_BIO;\n            } else {\n                break; /* not contiguous */\n            }\n        }\n        /* Record statistics */\n        if (merges > 0) {\n            wc->coalesced_writes += merges; // count of actual merges performed\n        }\n        /* Store the resulting extent */\n        out_extents[out_idx] = cur;\n        out_idx++;\n        i++;\n    }\n\n    /* Any remaining pending entries that could not be returned because of max_extents\n       need their buffers freed to avoid leaks. */\n    while (i < wc->pending_count) {\n        free(wc->pending[i].data);\n        i++;\n    }\n\n    wc->pending_count = 0; // all pending processed\n    return out_idx;\n}\n\nvoid wc_get_stats(WriteCoalescer *wc, int *total, int *coalesced, uint64_t *bytes_saved)\n{\n    if (!wc)\n        return;\n    if (total)\n        *total = wc->total_writes;\n    if (coalesced)\n        *coalesced = wc->coalesced_writes;\n    if (bytes_saved)\n        *bytes_saved = wc->bytes_saved;\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "correctness_score": 1.0,
+    "performance_score": 0.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "student_time": 0.170063,
+    "reference_time": 0.013013,
+    "time_ratio": 13.06870053023899,
+    "output": "Test 1: Initialize write coalescer... PASS\nTest 2: Add single write... PASS\nTest 3: Coalesce adjacent writes... PASS\nTest 4: Non-adjacent writes remain separate... PASS\nTest 5: Statistics tracking... PASS\n\nScore: 5/5\nPERF_TIME: 0.170063\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

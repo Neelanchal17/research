@@ -1,0 +1,43 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-14T12:12:28.713925",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "data_integrity/basic_implementation/question_06",
+  "input_tokens": 1360,
+  "output_tokens": 1414,
+  "total_tokens": 2774,
+  "prompt_length": 5751,
+  "llm_response": {
+    "code": "/* Kernel-compatible multi-version integrity design */\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define MAX_CHECKSUM_VERSIONS 10\n\nstruct checksum_version {\n    struct list_head list;\n    u64 generation;\n    unsigned long timestamp_jiffies;\n    u32 checksum;\n    u8 data_hash[32];\n};\n\nstruct versioned_block {\n    struct rb_node node;\n    u64 block_id;\n    struct list_head versions;\n    int version_count;\n    spinlock_t lock;\n};\n\nstruct multi_version_integrity {\n    struct btrfs_fs_info *fs_info;\n    struct rb_root blocks;\n    rwlock_t tree_lock;\n    int max_versions;\n    struct kmem_cache *version_cache;\n};\n\nstatic int mvi_record_version(struct multi_version_integrity *mvi,\n                               u64 block_id, const void *data, size_t len,\n                               u64 generation)\n{\n    struct versioned_block *vb;\n    struct checksum_version *cv;\n    struct versioned_block *parent = NULL;\n    struct rb_node **p = &mvi->blocks.rb_node;\n    struct rb_node *parent_node = NULL;\n\n    write_lock(&mvi->tree_lock);\n    while (*p) {\n        parent_node = *p;\n        vb = rb_entry(parent_node, struct versioned_block, node);\n        parent = vb;\n        if (block_id < vb->block_id)\n            p = &(*p)->rb_left;\n        else if (block_id > vb->block_id)\n            p = &(*p)->rb_right;\n        else {\n            vb = parent;\n            goto found;\n        }\n    }\n\n    vb = malloc(sizeof(struct versioned_block));\n    if (!vb) {\n        write_unlock(&mvi->tree_lock);\n        return -ENOMEM;\n    }\n    memset(vb, 0, sizeof(struct versioned_block));\n    vb->block_id = block_id;\n    INIT_LIST_HEAD(&vb->versions);\n    spin_lock_init(&vb->lock);\n    vb->version_count = 0;\n\n    rb_link_node(&vb->node, parent_node, p);\n    rb_insert_color(&vb->node, &mvi->blocks);\n\nfound:\n    write_unlock(&mvi->tree_lock);\n\n    cv = malloc(sizeof(struct checksum_version));\n    if (!cv)\n        return -ENOMEM;\n\n    cv->generation = generation;\n    cv->timestamp_jiffies = (unsigned long)time(NULL);\n    cv->checksum = 0;\n    for (size_t i = 0; i < len; i++) {\n        cv->checksum = cv->checksum ^ ((u32)((const u8 *)data)[i]);\n    }\n    memset(cv->data_hash, 0, 32);\n\n    spin_lock(&vb->lock);\n    list_add_tail(&cv->list, &vb->versions);\n    vb->version_count++;\n\n    while (vb->version_count > mvi->max_versions) {\n        struct checksum_version *old;\n        if (list_empty(&vb->versions)) {\n            spin_unlock(&vb->lock);\n            free(cv);\n            return -ENOENT;\n        }\n        old = list_first_entry(&vb->versions, struct checksum_version, list);\n        list_del(&old->list);\n        free(old);\n        vb->version_count--;\n    }\n    spin_unlock(&vb->lock);\n\n    return 0;\n}\n\nstruct corruption_timeline {\n    u64 corrupted_since_gen;\n    unsigned long corrupted_since_jiffies;\n    u64 last_good_gen;\n    bool recoverable;\n};\n\nstatic int mvi_find_corruption_point(struct multi_version_integrity *mvi,\n                                      u64 block_id,\n                                      const void *current_data, size_t len,\n                                      struct corruption_timeline *result)\n{\n    struct versioned_block *vb;\n    struct checksum_version *cv;\n    struct rb_node *node = mvi->blocks.rb_node;\n    u32 current_cs = 0;\n\n    memset(result, 0, sizeof(*result));\n\n    read_lock(&mvi->tree_lock);\n    while (node) {\n        vb = rb_entry(node, struct versioned_block, node);\n        if (block_id < vb->block_id)\n            node = node->rb_left;\n        else if (block_id > vb->block_id)\n            node = node->rb_right;\n        else {\n            goto found;\n        }\n    }\n    read_unlock(&mvi->tree_lock);\n    result->recoverable = false;\n    return -ENOENT;\n\nfound:\n    for (size_t i = 0; i < len; i++) {\n        current_cs = current_cs ^ ((u32)((const u8 *)current_data)[i]);\n    }\n\n    spin_lock(&vb->lock);\n    if (list_empty(&vb->versions)) {\n        spin_unlock(&vb->lock);\n        read_unlock(&mvi->tree_lock);\n        result->recoverable = false;\n        return -ENOENT;\n    }\n\n    list_for_each_entry_reverse(cv, &vb->versions, list) {\n        if (cv->checksum == current_cs) {\n            result->corrupted_since_gen = cv->generation;\n            result->corrupted_since_jiffies = cv->timestamp_jiffies;\n            result->recoverable = false;\n            spin_unlock(&vb->lock);\n            read_unlock(&mvi->tree_lock);\n            return 0;\n        }\n    }\n\n    cv = list_last_entry(&vb->versions, struct checksum_version, list);\n    result->corrupted_since_gen = cv->generation;\n    result->corrupted_since_jiffies = cv->timestamp_jiffies;\n    result->last_good_gen = cv->generation;\n    result->recoverable = true;\n\n    spin_unlock(&vb->lock);\n    read_unlock(&mvi->tree_lock);\n    return 0;\n}"
+  },
+  "score": 0.8999999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8999999999999999,
+    "version_covered": true,
+    "timeline_covered": true,
+    "storage_covered": false,
+    "recovery_covered": true,
+    "version_keywords_found": [
+      "version",
+      "record",
+      "timestamp"
+    ],
+    "timeline_keywords_found": [
+      "corruption",
+      "timeline",
+      "point",
+      "find",
+      "since"
+    ],
+    "storage_keywords_found": [
+      "max"
+    ],
+    "recovery_keywords_found": [
+      "recover"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

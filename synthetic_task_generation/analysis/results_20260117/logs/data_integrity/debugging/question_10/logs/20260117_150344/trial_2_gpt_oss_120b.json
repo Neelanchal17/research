@@ -1,0 +1,27 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-17T15:04:31.420137",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "data_integrity/debugging/question_10",
+  "input_tokens": 1122,
+  "output_tokens": 1595,
+  "total_tokens": 2717,
+  "prompt_length": 4207,
+  "llm_response": {
+    "answer": "B",
+    "code": "/*\n * Reed\u2011Solomon style parity implementation for a single\u2011parity RAID\u20115 like scheme.\n * The test harness provides the definition of struct reed_solomon and the required\n * type aliases.  We only need to implement three functions:\n *   1. compute_parity() \u2013 XOR all data shards into the first parity shard.\n *   2. verify_integrity() \u2013 Re\u2011compute the parity and compare it to the stored one.\n *   3. reconstruct_shard() \u2013 Re\u2011build a missing shard (data or parity) by XOR\u2011ing\n *      all the surviving shards.\n *\n * The implementation follows the kernel\u2011style semantics described in the problem\n * statement while staying within pure user\u2011space C.  All arguments are validated\n * and appropriate error codes are returned when something is wrong.\n */\n\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\n#include <errno.h>\n\n/* Compute parity for a Reed\u2011Solomon object.\n * The parity shard is assumed to be allocated and located at rs->shards[rs->data_shards].\n * The function XORs every byte of each data shard into this parity buffer.\n */\nvoid compute_parity(struct reed_solomon *rs)\n{\n    if (!rs || rs->data_shards <= 0 || rs->shard_size == 0)\n        return;                         // undefined behaviour \u2013 caller error\n\n    u8 *parity = rs->shards[rs->data_shards];\n    if (!parity)\n        return;                         // no buffer to write parity into\n\n    /* Initialise parity buffer to zero before XORing. */\n    memset(parity, 0, rs->shard_size);\n\n    for (int d = 0; d < rs->data_shards; ++d) {\n        const u8 *data = rs->shards[d];\n        if (!data)\n            continue;   // a missing data shard would mean we cannot produce correct parity\n        for (size_t i = 0; i < rs->shard_size; ++i) {\n            parity[i] ^= data[i];\n        }\n    }\n}\n\n/* Verify integrity by recomputing parity and comparing it to the stored parity.\n * Returns true when the stored parity matches the recomputed value.\n */\nbool verify_integrity(struct reed_solomon *rs)\n{\n    if (!rs || rs->data_shards <= 0 || rs->shard_size == 0)\n        return false;\n\n    const u8 *stored_parity = rs->shards[rs->data_shards];\n    if (!stored_parity)\n        return false;\n\n    /* Allocate a temporary buffer for the recomputed parity. */\n    u8 *calc = (u8 *)malloc(rs->shard_size);\n    if (!calc)\n        return false;   // allocation failure \u2013 treat as integrity failure\n\n    memset(calc, 0, rs->shard_size);\n\n    for (int d = 0; d < rs->data_shards; ++d) {\n        const u8 *data = rs->shards[d];\n        if (!data) {\n            free(calc);\n            return false;   // missing data shard \u2013 cannot verify correctly\n        }\n        for (size_t i = 0; i < rs->shard_size; ++i) {\n            calc[i] ^= data[i];\n        }\n    }\n\n    bool ok = (memcmp(calc, stored_parity, rs->shard_size) == 0);\n    free(calc);\n    return ok;\n}\n\n/* Reconstruct a failed shard (data or parity) using XOR of all surviving shards.\n * Returns 0 on success, or a non\u2011zero errno value on failure.\n */\nint reconstruct_shard(struct reed_solomon *rs, int failed_shard)\n{\n    if (!rs || rs->data_shards <= 0 || rs->shard_size == 0)\n        return EINVAL;\n\n    int total_shards = rs->data_shards + rs->parity_shards; // parity_shards is expected to be >=1\n    if (failed_shard < 0 || failed_shard >= total_shards)\n        return EINVAL;\n\n    u8 *target = rs->shards[failed_shard];\n    if (!target) {\n        /* The caller must allocate the buffer for the missing shard before reconstruction. */\n        return ENOMEM;\n    }\n\n    /* Initialise target buffer to zero and XOR all other shards into it. */\n    memset(target, 0, rs->shard_size);\n\n    for (int s = 0; s < total_shards; ++s) {\n        if (s == failed_shard)\n            continue;   // skip the missing shard itself\n        const u8 *src = rs->shards[s];\n        if (!src) {\n            /* If any other shard is missing we cannot reconstruct uniquely. */\n            return EIO;   // insufficient data\n        }\n        for (size_t i = 0; i < rs->shard_size; ++i) {\n            target[i] ^= src[i];\n        }\n    }\n\n    return 0;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "mcq_correct": true,
+    "code_compiled": true,
+    "tests_passed": 4,
+    "tests_total": 4,
+    "output": "Test 1 (compute parity): PASS\nTest 2 (verify intact): PASS\nTest 3 (detect corruption): PASS\nTest 4 (reconstruct): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

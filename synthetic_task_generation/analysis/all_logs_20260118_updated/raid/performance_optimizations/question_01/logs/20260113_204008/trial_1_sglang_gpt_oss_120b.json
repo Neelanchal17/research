@@ -1,0 +1,19 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-13T21:16:51.244056",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "raid/performance_optimizations/question_01",
+  "input_tokens": 886,
+  "output_tokens": 776,
+  "llm_response": {
+    "code": "/*\nAssumptions:\n- The test harness provides the definitions for the structs and includes necessary headers.\n- The function write_stripe_optimized should perform a single logical write of BLOCK_SIZE bytes to one of the data disks\n  within the stripe. The `arg2` parameter indicates which data disk (0 to NUM_DATA_DISKS-1) is being written.\n- The `new_data` pointer points to BLOCK_SIZE bytes of new data for that disk.\n- The optimizer tracks total physical reads and writes to compute write amplification.\n- For the subtractive parity method we need the old data block and the old parity block.\n- We will read the old data block and parity block (if not already in memory) to compute the new parity without\n  reading the other data blocks in the stripe.\n- Physical reads: reading old data block and old parity block (2 reads). Physical writes: writing new data block and new parity block (2 writes).\n- This yields a write amplification of 2.0 for each logical write.\n- The function must update the stripe's data and parity arrays accordingly and update the optimizer counters.\n*/\n\n#include <stddef.h>   // for size_t\n#include <string.h>   // for memcpy\n#include <stdint.h>\n\nint optimizer_get_write_amplification(struct raid5_optimizer *opt) {\n    if (opt->logical_writes == 0)\n        return 0; // avoid division by zero, define amplification as 0 when no writes\n    // Multiply by 1000 to retain three decimal places without floating point.\n    // amplification = (total_reads + total_writes) / logical_writes\n    // return as integer representing amplification * 1000\n    int total_ops = opt->total_disk_reads + opt->total_disk_writes;\n    return (total_ops * 1000) / opt->logical_writes;\n}\n\nvoid optimizer_init(struct raid5_optimizer *opt) {\n    opt->total_disk_reads = 0;\n    opt->total_disk_writes = 0;\n    opt->logical_writes = 0;\n}\n\nvoid write_stripe_optimized(struct raid5_optimizer *opt, struct raid5_stripe *stripe, int arg2, uint8_t *new_data) {\n    // Validate disk index\n    if (arg2 < 0 || arg2 >= NUM_DATA_DISKS)\n        return; // invalid disk index; in real code we might set errno\n\n    // Simulate reading the old data block and old parity block from disk.\n    // In this in\u2011memory model they are already present, but we count them as reads.\n    opt->total_disk_reads += 2; // old data + old parity\n\n    // Compute new parity using subtractive method: P_new = P_old XOR D_old XOR D_new\n    // We'll perform XOR byte\u2011by\u2011byte.\n    for (size_t i = 0; i < BLOCK_SIZE; ++i) {\n        uint8_t old_data = stripe->data[arg2][i];\n        uint8_t old_parity = stripe->parity[i];\n        uint8_t nd = new_data[i];\n        stripe->parity[i] = old_parity ^ old_data ^ nd; // new parity\n        stripe->data[arg2][i] = nd;                    // write new data\n    }\n\n    // Count physical writes: one data block + one parity block.\n    opt->total_disk_writes += 2;\n    opt->logical_writes += 1;\n}\n"
+  },
+  "score": 0.6666666666666666,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6666666666666666
+  },
+  "error": null,
+  "prompt_length": 3072,
+  "total_tokens": 1662
+}

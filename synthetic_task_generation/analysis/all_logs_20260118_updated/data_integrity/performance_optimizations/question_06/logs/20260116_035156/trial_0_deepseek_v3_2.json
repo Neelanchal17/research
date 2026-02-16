@@ -1,0 +1,32 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-16T04:21:21.682771",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "data_integrity/performance_optimizations/question_06",
+  "input_tokens": 1049,
+  "output_tokens": 3350,
+  "total_tokens": 4399,
+  "prompt_length": 4053,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\nstruct list_head {\n    struct list_head *next, *prev;\n};\n\nstruct verify_item {\n    struct list_head list;\n    uint64_t sector;\n    void *data;\n    uint32_t stored_checksum;\n    bool valid;\n};\n\nstruct batch_verifier {\n    struct list_head pending;\n    int count;\n    int batch_size;\n    void *verify_wq;\n    void *verify_work;\n};\n\nstatic void INIT_LIST_HEAD(struct list_head *list) {\n    list->next = list;\n    list->prev = list;\n}\n\nstatic void list_add_tail(struct list_head *new, struct list_head *head) {\n    struct list_head *prev = head->prev;\n    new->next = head;\n    new->prev = prev;\n    prev->next = new;\n    head->prev = new;\n}\n\nstatic void list_splice_init(struct list_head *list, struct list_head *head) {\n    if (list->next == list) return;\n    struct list_head *first = list->next;\n    struct list_head *last = list->prev;\n    struct list_head *at = head->next;\n    first->prev = head;\n    head->next = first;\n    last->next = at;\n    at->prev = last;\n    INIT_LIST_HEAD(list);\n}\n\n#define list_for_each_entry_safe(pos, n, head, member) \\\n    for (pos = container_of((head)->next, typeof(*pos), member), \\\n         n = container_of(pos->member.next, typeof(*pos), member); \\\n         &pos->member != (head); \\\n         pos = n, n = container_of(n->member.next, typeof(*n), member))\n\n#define container_of(ptr, type, member) ({ \\\n        const typeof(((type *)0)->member) *__mptr = (ptr); \\\n        (type *)((char *)__mptr - offsetof(type, member)); })\n\nstatic uint32_t crc32(uint32_t crc, const void *buf, size_t size) {\n    static const uint32_t table[256] = {0};\n    if (table[0] == 0) {\n        for (uint32_t i = 0; i < 256; i++) {\n            uint32_t c = i;\n            for (int j = 0; j < 8; j++) {\n                if (c & 1) c = 0xedb88320 ^ (c >> 1);\n                else c = c >> 1;\n            }\n            table[i] = c;\n        }\n    }\n    const uint8_t *p = buf;\n    crc = crc ^ 0xffffffff;\n    for (size_t i = 0; i < size; i++) {\n        crc = table[(crc ^ p[i]) & 0xff] ^ (crc >> 8);\n    }\n    return crc ^ 0xffffffff;\n}\n\nstatic void do_batch_verify(void *work);\n\nvoid batch_verifier_init(struct batch_verifier *bv, int batch_size) {\n    INIT_LIST_HEAD(&bv->pending);\n    bv->count = 0;\n    bv->batch_size = batch_size;\n    bv->verify_wq = malloc(sizeof(int));\n    bv->verify_work = malloc(sizeof(int));\n}\n\nint queue_verification(struct batch_verifier *bv,\n                       uint64_t sector, void *data, uint32_t stored_cs) {\n    struct verify_item *item = malloc(sizeof(*item));\n    if (!item) return -ENOMEM;\n    item->sector = sector;\n    item->data = data;\n    item->stored_checksum = stored_cs;\n    item->valid = false;\n    INIT_LIST_HEAD(&item->list);\n    list_add_tail(&item->list, &bv->pending);\n    bv->count++;\n    if (bv->count >= bv->batch_size) {\n        do_batch_verify(bv->verify_work);\n    }\n    return 0;\n}\n\nstatic void do_batch_verify(void *work) {\n    struct batch_verifier *bv = container_of(work, struct batch_verifier, verify_work);\n    struct verify_item *item, *tmp;\n    struct list_head batch;\n    INIT_LIST_HEAD(&batch);\n    list_splice_init(&bv->pending, &batch);\n    bv->count = 0;\n    list_for_each_entry_safe(item, tmp, &batch, list) {\n        uint32_t computed = crc32(0, item->data, 4096);\n        item->valid = (computed == item->stored_checksum);\n        if (!item->valid) {\n            fprintf(stderr, \"Integrity check failed at sector %lu\\n\", item->sector);\n        }\n        list_del(&item->list);\n        free(item);\n    }\n}\n\nvoid list_del(struct list_head *entry) {\n    struct list_head *prev = entry->prev;\n    struct list_head *next = entry->next;\n    prev->next = next;\n    next->prev = prev;\n    entry->next = entry;\n    entry->prev = entry;\n}\n\nvoid batch_verifier_cleanup(struct batch_verifier *bv) {\n    struct verify_item *item, *tmp;\n    list_for_each_entry_safe(item, tmp, &bv->pending, list) {\n        list_del(&item->list);\n        free(item);\n    }\n    free(bv->verify_wq);\n    free(bv->verify_work);\n}\n"
+  },
+  "score": 0.4,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.4,
+    "batching_covered": true,
+    "async_covered": false,
+    "tradeoff_covered": false,
+    "batching_keywords_found": [
+      "batch",
+      "queue",
+      "pending",
+      "batch_size"
+    ],
+    "async_keywords_found": [],
+    "tradeoff_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

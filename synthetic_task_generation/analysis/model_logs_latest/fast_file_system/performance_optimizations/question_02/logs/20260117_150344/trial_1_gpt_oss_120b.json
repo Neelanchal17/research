@@ -1,0 +1,30 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-17T16:08:52.417148",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "fast_file_system/performance_optimizations/question_02",
+  "input_tokens": 902,
+  "output_tokens": 2100,
+  "total_tokens": 3002,
+  "prompt_length": 3436,
+  "llm_response": {
+    "code": "/*\n * Fragment manager implementation.\n *\n * The manager tracks fragment usage using a bitmap where each bit\n * represents one fragment.  There are FRAGS_PER_BLOCK fragments per\n * block and MAX_BLOCKS blocks, giving a total of MAX_BLOCKS *\n * FRAGS_PER_BLOCK fragments.\n *\n * Functions:\n *   fm_init          \u2013 clear the bitmap and counters.\n *   fm_alloc_frags   \u2013 find a contiguous run of free fragments of the\n *                       requested length, mark them used and update\n *                       statistics.\n *   fm_free_frags    \u2013 clear a previously allocated run, update usage\n *                       statistics and count coalescing events.\n *   fm_utilization   \u2013 compute the ratio of used fragments to the total\n *                       number of fragments.\n */\n\n#include <stdio.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <string.h>\n\n/* Constants provided by the harness */\n/* #define FRAGS_PER_BLOCK 8 */\n/* #define MAX_BLOCKS 32 */\n\n/* Structure provided by the harness */\n/* struct frag_manager { */\n/*     uint8_t frag_bitmap[MAX_BLOCKS]; */\n/*     int total_frags_used; */\n/*     int total_allocs; */\n/*     int coalesce_count; */\n/* }; */\n\n/* Helper macros */\n#define TOTAL_FRAGMENTS (MAX_BLOCKS * FRAGS_PER_BLOCK)\n\n/* Get the bitmap byte index and the bit mask for a fragment number */\nstatic inline int frag_to_block(int frag)\n{\n    return frag / FRAGS_PER_BLOCK;\n}\n\nstatic inline int frag_to_offset(int frag)\n{\n    return frag % FRAGS_PER_BLOCK;\n}\n\nstatic inline bool is_frag_used(const struct frag_manager *fm, int frag)\n{\n    int blk = frag_to_block(frag);\n    int off = frag_to_offset(frag);\n    return (fm->frag_bitmap[blk] >> off) & 0x1U;\n}\n\nstatic inline void set_frag(struct frag_manager *fm, int frag)\n{\n    int blk = frag_to_block(frag);\n    int off = frag_to_offset(frag);\n    fm->frag_bitmap[blk] |= (1U << off);\n}\n\nstatic inline void clear_frag(struct frag_manager *fm, int frag)\n{\n    int blk = frag_to_block(frag);\n    int off = frag_to_offset(frag);\n    fm->frag_bitmap[blk] &= ~(1U << off);\n}\n\n/**\n * Initialize the fragment manager.\n */\nvoid fm_init(struct frag_manager *fm)\n{\n    if (!fm)\n        return; /* Defensive \u2013 the harness guarantees non\u2011NULL */\n\n    memset(fm->frag_bitmap, 0, sizeof(fm->frag_bitmap));\n    fm->total_frags_used = 0;\n    fm->total_allocs = 0;\n    fm->coalesce_count = 0;\n}\n\n/**\n * Allocate a contiguous range of fragments.\n * Returns the starting fragment number or -1 on failure.\n */\nint fm_alloc_frags(struct frag_manager *fm, int count)\n{\n    int i, j;\n    int start = -1;\n\n    if (!fm || count <= 0 || count > TOTAL_FRAGMENTS)\n        return -1;\n\n    /* Simple first\u2011fit search */\n    for (i = 0; i <= TOTAL_FRAGMENTS - count; ++i) {\n        /* Check if the run starting at i is free */\n        bool ok = true;\n        for (j = 0; j < count; ++j) {\n            if (is_frag_used(fm, i + j)) {\n                ok = false;\n                break;\n            }\n        }\n        if (ok) {\n            start = i;\n            break;\n        }\n    }\n\n    if (start == -1)\n        return -1; /* No suitable space */\n\n    /* Mark the fragments as used */\n    for (i = 0; i < count; ++i)\n        set_frag(fm, start + i);\n\n    fm->total_frags_used += count;\n    fm->total_allocs += 1;\n\n    return start;\n}\n\n/**\n * Free a range of fragments.\n */\nvoid fm_free_frags(struct frag_manager *fm, int start, int count)\n{\n    int i;\n    int end;\n    bool left_free = false, right_free = false;\n\n    if (!fm || count <= 0)\n        return;\n\n    if (start < 0)\n        start = 0;\n    if (start + count > TOTAL_FRAGMENTS)\n        count = TOTAL_FRAGMENTS - start;\n\n    end = start + count - 1;\n\n    /* Determine whether freeing will merge with free fragments on either side */\n    if (start > 0 && !is_frag_used(fm, start - 1))\n        left_free = true;\n    if (end + 1 < TOTAL_FRAGMENTS && !is_frag_used(fm, end + 1))\n        right_free = true;\n\n    /* Clear the bits */\n    for (i = 0; i < count; ++i) {\n        clear_frag(fm, start + i);\n    }\n\n    fm->total_frags_used -= count;\n    if (fm->total_frags_used < 0)\n        fm->total_frags_used = 0;\n\n    if (left_free || right_free)\n        fm->coalesce_count += 1;\n}\n\n/**\n * Calculate the fragment utilization ratio.\n */\ndouble fm_utilization(struct frag_manager *fm)\n{\n    if (!fm)\n        return 0.0;\n    return (double)fm->total_frags_used / (double)TOTAL_FRAGMENTS;\n}\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "compiled": true,
+    "correctness_score": 1.0,
+    "perf_score": 0.0,
+    "student_time": 0.243322,
+    "ref_time": 0.069863,
+    "time_ratio": 3.4828449966362744,
+    "passed": 3,
+    "total": 3,
+    "output": "Test 1 (basic alloc): PASS\nTest 2 (reuse): PASS\nTest 3 (utilization 0.32): PASS\nScore: 3/3\nPERF_TIME: 0.243322\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

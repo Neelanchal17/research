@@ -1,0 +1,142 @@
+# New Feature Development Question 6: File Locking Support (Linux Kernel Compatible)
+
+## Background
+Linux implements POSIX file locking via `flock()` and `fcntl()`. The kernel tracks locks using `struct file_lock` with ranges (`fl_start`, `fl_end`), types (`F_RDLCK`, `F_WRLCK`), and owner PIDs. Ext4 uses generic VFS locking via `generic_file_llseek()`. Lock compatibility rules: shared locks allow other shared locks; exclusive locks block all others. The `locks_conflict()` function checks compatibility.
+
+**Linux Source Files Reference:**
+- `fs/locks.c` - File locking implementation (`vfs_lock_file`)
+- `include/linux/fs.h` - `struct file_lock` definition
+- `fs/ext4/file.c` - Uses generic locking
+
+## Task
+
+Add advisory file locking support with shared and exclusive locks.
+
+## Required Implementation
+
+You must implement the following functions in C using kernel-compatible types:
+
+```c
+#include <linux/types.h>
+
+#define EXT4_MAX_LOCKS 64
+#define F_RDLCK 0
+#define F_WRLCK 1
+#define F_UNLCK 2
+
+struct ext4_file_lock {
+    s32 fl_file;        /* File identifier */
+    pid_t fl_pid;       /* Lock owner */
+    u8 fl_type;         /* F_RDLCK, F_WRLCK, F_UNLCK */
+    loff_t fl_start;    /* Starting offset */
+    loff_t fl_end;      /* Ending offset (or OFFSET_MAX) */
+    bool fl_valid;
+};
+
+struct ext4_lock_table {
+    struct ext4_file_lock locks[EXT4_MAX_LOCKS];
+    u32 lock_count;
+};
+
+/**
+ * Initialize the lock table to an empty state.
+ * @param lt Pointer to the lock_table structure to initialize
+ */
+void lock_init(struct lock_table *lt);
+
+/**
+ * Acquire a lock on a file for a specific owner.
+ * @param lt Pointer to the lock_table structure
+ * @param file_id File identifier to lock
+ * @param owner Owner identifier (e.g., process ID)
+ * @param type Type of lock requested (LOCK_SHARED or LOCK_EXCLUSIVE)
+ * @return 0 on success, -1 if lock table full or conflicting lock exists
+ */
+int lock_acquire(struct lock_table *lt, int file_id, int owner, LockType type);
+
+/**
+ * Release a lock held by an owner on a file.
+ * @param lt Pointer to the lock_table structure
+ * @param file_id File identifier to unlock
+ * @param owner Owner identifier that holds the lock
+ * @return 0 on success, -1 if no matching lock found
+ */
+int lock_release(struct lock_table *lt, int file_id, int owner);
+
+/**
+ * Check if a lock type is available for a file without acquiring it.
+ * @param lt Pointer to the lock_table structure
+ * @param file_id File identifier to check
+ * @param requested Type of lock to check availability for
+ * @return true if requested lock type is available, false if blocked
+ */
+bool lock_check(struct lock_table *lt, int file_id, LockType requested);
+
+/**
+ * Count the number of lock holders for a file.
+ * @param lt Pointer to the lock_table structure
+ * @param file_id File identifier to count locks for
+ * @return Number of lock holders for the file
+ */
+int lock_count_holders(struct lock_table *lt, int file_id);
+```
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+#define MAX_LOCKS 32
+#define MAX_FILES 64
+
+typedef enum {
+    LOCK_NONE,
+    LOCK_SHARED,
+    LOCK_EXCLUSIVE
+} LockType;
+
+struct file_lock {
+    int file_id;
+    int owner;
+    LockType type;
+    bool valid;
+};
+
+struct lock_table {
+    struct file_lock locks[MAX_LOCKS];
+    int lock_count;
+};
+```
+
+
+## Evaluation Criteria
+
+Your implementation will be evaluated on:
+
+1. **Correctness (40%)**: All tests pass, file operations work correctly
+2. **Space Efficiency (30%)**: Fragmentation, utilization
+3. **Performance (30%)**: Read/write/seek times
+
+Different allocation and indexing algorithms may achieve different efficiency scores. You are free to choose any reasonable algorithm that meets the correctness requirements.
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

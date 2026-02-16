@@ -1,0 +1,188 @@
+# New Feature Development Question 1: File Change Notification System
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Medium
+**Topics:** File System API, Notifications, Event-Driven
+**Language:** C
+
+**Task:**
+Implement a file change notification system that can watch files and directories
+for modifications, similar to inotify.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_WATCHES 256
+#define MAX_PATH 256
+
+/* Event types */
+#define EVENT_MODIFY    0x01
+#define EVENT_CREATE    0x02
+#define EVENT_DELETE    0x04
+#define EVENT_RENAME    0x08
+#define EVENT_ATTRIB    0x10
+
+typedef struct {
+    int wd;             /* Watch descriptor */
+    char path[MAX_PATH];
+    uint32_t mask;      /* Events to watch for */
+    bool in_use;
+} watch_entry_t;
+
+typedef struct {
+    int wd;
+    uint32_t event_type;
+    char name[MAX_PATH];
+} file_event_t;
+
+typedef struct {
+    watch_entry_t watches[MAX_WATCHES];
+    file_event_t events[256];
+    int event_head;
+    int event_tail;
+    int watch_count;
+} watch_system_t;
+
+/* Initialize watch system */
+void watch_init(watch_system_t *ws);
+
+/* Add watch on path for specified events. Returns watch descriptor or -1 */
+int watch_add(watch_system_t *ws, const char *path, uint32_t mask);
+
+/* Remove watch by descriptor. Returns 0 on success, -1 on error */
+int watch_remove(watch_system_t *ws, int wd);
+
+/* Simulate file event (for testing) */
+void watch_trigger_event(watch_system_t *ws, const char *path, uint32_t event_type);
+
+/* Get next event. Returns true if event available, false if queue empty */
+bool watch_get_event(watch_system_t *ws, file_event_t *event);
+
+/* Get number of pending events */
+int watch_pending_count(watch_system_t *ws);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#define MAX_WATCHES 256
+#define MAX_PATH 256
+
+#define EVENT_MODIFY    0x01
+#define EVENT_CREATE    0x02
+#define EVENT_DELETE    0x04
+#define EVENT_RENAME    0x08
+#define EVENT_ATTRIB    0x10
+
+typedef struct {
+    int wd;
+    char path[MAX_PATH];
+    uint32_t mask;
+    bool in_use;
+} watch_entry_t;
+
+typedef struct {
+    int wd;
+    uint32_t event_type;
+    char name[MAX_PATH];
+} file_event_t;
+
+typedef struct {
+    watch_entry_t watches[MAX_WATCHES];
+    file_event_t events[256];
+    int event_head;
+    int event_tail;
+    int watch_count;
+} watch_system_t;
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    watch_system_t ws;
+    file_event_t event;
+
+    /* Test 1: Initialize and add watch */
+    watch_init(&ws);
+    int wd1 = watch_add(&ws, "/home/user/docs", EVENT_MODIFY | EVENT_CREATE);
+    if (wd1 >= 0) {
+        printf("Test 1 (add watch): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (add watch): FAIL\n");
+    }
+
+    /* Test 2: Trigger and receive event */
+    watch_trigger_event(&ws, "/home/user/docs/file.txt", EVENT_MODIFY);
+    if (watch_pending_count(&ws) == 1 &&
+        watch_get_event(&ws, &event) &&
+        event.event_type == EVENT_MODIFY) {
+        printf("Test 2 (trigger event): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (trigger event): FAIL\n");
+    }
+
+    /* Test 3: Event filtering - only watched events delivered */
+    watch_trigger_event(&ws, "/home/user/docs/file.txt", EVENT_DELETE);
+    if (watch_pending_count(&ws) == 0) {  /* DELETE not in mask */
+        printf("Test 3 (event filtering): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (event filtering): FAIL\n");
+    }
+
+    /* Test 4: Multiple watches */
+    int wd2 = watch_add(&ws, "/tmp", EVENT_DELETE);
+    watch_trigger_event(&ws, "/tmp/tempfile", EVENT_DELETE);
+    if (watch_pending_count(&ws) == 1) {
+        printf("Test 4 (multiple watches): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (multiple watches): FAIL\n");
+    }
+
+    /* Test 5: Remove watch */
+    watch_get_event(&ws, &event);  /* Clear queue */
+    int ret = watch_remove(&ws, wd2);
+    watch_trigger_event(&ws, "/tmp/file", EVENT_DELETE);
+    if (ret == 0 && watch_pending_count(&ws) == 0) {
+        printf("Test 5 (remove watch): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (remove watch): FAIL\n");
+    }
+
+    /* Test 6: Multiple events queue */
+    watch_trigger_event(&ws, "/home/user/docs/a.txt", EVENT_CREATE);
+    watch_trigger_event(&ws, "/home/user/docs/b.txt", EVENT_CREATE);
+    watch_trigger_event(&ws, "/home/user/docs/c.txt", EVENT_MODIFY);
+    if (watch_pending_count(&ws) == 3) {
+        printf("Test 6 (event queue): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (event queue): FAIL (count=%d)\n", watch_pending_count(&ws));
+    }
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 6/6 (100%)

@@ -1,0 +1,165 @@
+# Implement Write Coalescing for Better Disk Efficiency
+
+## Background
+When multiple processes write to nearby regions of a file, the server can benefit from coalescing these writes before committing to disk. This reduces disk seeks and improves throughput.
+
+NFS servers often implement write coalescing in their writeback cache, waiting briefly to collect nearby writes before issuing disk I/O.
+
+## Problem
+The baseline implementation commits each write immediately. This is inefficient for scattered small writes that could be combined.
+
+## Required Implementation
+
+Implement the following functions for a write coalescing manager:
+
+```c
+/**
+ * Initialize the write coalescer with disk latency and coalescing parameters.
+ * @param wc Pointer to the write coalescer structure to initialize; must not be NULL
+ * @param disk_latency_ms Disk latency in milliseconds
+ * @param coalesce_threshold Total pending bytes threshold before auto-sync
+ * @param max_gap Maximum byte gap between writes to still coalesce them
+ */
+void coalescer_init(write_coalescer_t *wc, float disk_latency_ms,
+                    int coalesce_threshold, int max_gap);
+
+/**
+ * Write data at given offset to the specified path.
+ * @param wc Pointer to the initialized write coalescer
+ * @param path File path to write to
+ * @param offset Byte offset within the file
+ * @param data Pointer to the data to write
+ * @param data_len Length of data in bytes
+ * @return 0 on success, -1 on failure
+ */
+int coalescer_write(write_coalescer_t *wc, const char *path, int offset,
+                    const uint8_t *data, int data_len);
+
+/**
+ * Sync all pending writes to disk, coalescing adjacent writes.
+ * @param wc Pointer to the initialized write coalescer
+ * @return 0 on success, -1 on failure
+ */
+int coalescer_sync(write_coalescer_t *wc);
+
+/**
+ * Read data from disk with pending writes applied for read-your-writes consistency.
+ * @param wc Pointer to the initialized write coalescer
+ * @param path File path to read from
+ * @param offset Byte offset to start reading from
+ * @param length Number of bytes to read
+ * @param out_data Output buffer for the data; must be at least length bytes
+ * @return Number of bytes read, or -1 on error
+ */
+int coalescer_read(write_coalescer_t *wc, const char *path, int offset,
+                   int length, uint8_t *out_data);
+```
+
+## Requirements
+1. `coalescer_init`: Initialize with given parameters, set counters to 0
+2. `coalescer_write`: Buffer writes in memory, trigger sync when threshold exceeded
+3. `coalescer_sync`: Coalesce overlapping/adjacent writes before disk commit
+4. `coalescer_read`: Return data with pending writes applied (read-your-writes consistency)
+
+## Coalescing Rules
+- Sort pending writes by offset
+- Merge writes if gap between them is <= max_gap
+- For overlapping writes, later write wins (overwrite earlier data)
+- Fill gaps with zeros when merging across gaps
+
+## Scoring
+
+Total 5 points, Pass threshold 2.5/5 (50%)
+
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+#define MAX_FILES 8
+#define MAX_PATH_LEN 128
+#define MAX_FILE_SIZE 32768
+#define MAX_PENDING_WRITES 256
+
+/* A single pending write operation */
+typedef struct {
+    int offset;
+    int data_len;
+    uint8_t data[256];  /* Max 256 bytes per write */
+    bool in_use;
+} pending_write_t;
+
+/* Per-file state including disk data and pending writes */
+typedef struct {
+    char path[MAX_PATH_LEN];
+    uint8_t disk_data[MAX_FILE_SIZE];
+    int disk_data_len;
+    pending_write_t pending[MAX_PENDING_WRITES];
+    int pending_count;
+    bool in_use;
+} file_state_t;
+
+/* Main write coalescer structure */
+typedef struct {
+    float disk_latency_ms;
+    int coalesce_threshold;
+    int max_gap;
+    int disk_write_count;
+    int bytes_written;
+    int pending_size;  /* Total bytes in pending writes */
+    file_state_t files[MAX_FILES];
+} write_coalescer_t;
+
+/**
+ * Provided API: Find or create file state for a path.
+ * If file doesn't exist, creates a new one with initialized state.
+ * @param wc Pointer to the write coalescer
+ * @param path File path to look up or create
+ * @return Pointer to file_state_t, or NULL if no space
+ */
+static file_state_t* find_or_create_file(write_coalescer_t *wc, const char *path);
+
+/**
+ * Provided API: Find file state (read-only lookup).
+ * @param wc Pointer to the write coalescer
+ * @param path File path to look up
+ * @return Pointer to file_state_t if found, NULL otherwise
+ */
+static file_state_t* find_file(write_coalescer_t *wc, const char *path);
+
+/**
+ * Provided API: Perform actual disk write.
+ * This function increments disk_write_count and bytes_written counters,
+ * and writes data to disk storage (fs->disk_data).
+ * @param wc Pointer to the write coalescer
+ * @param fs Pointer to the file state
+ * @param offset Byte offset to write at
+ * @param data Data to write
+ * @param data_len Length of data in bytes
+ */
+static void disk_write(write_coalescer_t *wc, file_state_t *fs, int offset,
+                       const uint8_t *data, int data_len);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

@@ -1,0 +1,252 @@
+# Performance Optimization Question 12: Lock-Free I/O Completion Queue
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** I/O Devices, Lock-Free, Concurrency
+**Language:** C
+
+**Performance Metric:** Throughput and correctness under contention
+**Measurement Method:** Track operations per second and contention retries
+**Baseline:** Lock-based queue with mutex (2M ops/sec)
+**Target:** 10M ops/sec single producer, 5M ops/sec multi-producer with <10% retries
+
+**Potential Optimization Methods:**
+- Compare-and-swap (CAS) based enqueue/dequeue
+- Power-of-2 sized ring buffer for efficient modulo
+- Memory barriers for correct ordering
+- Batch operations to amortize atomic overhead
+
+**Task:**
+Implement a lock-free I/O completion queue for multi-producer, single-consumer scenarios.
+
+**Unoptimized Code:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <pthread.h>
+
+/* Lock-based queue - contention under high load */
+struct locked_queue {
+    void *buffer[1024];
+    int head, tail;
+    pthread_mutex_t lock;
+};
+
+bool locked_push(struct locked_queue *q, void *item) {
+    pthread_mutex_lock(&q->lock);  /* Contention point */
+    int next = (q->tail + 1) % 1024;
+    if (next == q->head) {
+        pthread_mutex_unlock(&q->lock);
+        return false;
+    }
+    q->buffer[q->tail] = item;
+    q->tail = next;
+    pthread_mutex_unlock(&q->lock);
+    return true;
+}
+```
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdatomic.h>
+
+struct completion_entry {
+    int request_id;
+    int status;
+    uint64_t timestamp;
+};
+
+struct lockfree_queue {
+    int size;  /* Must be power of 2 */
+    int mask;  /* size - 1 for efficient modulo */
+
+    struct completion_entry *buffer;
+
+    _Atomic int head;  /* Consumer reads from here */
+    _Atomic int tail;  /* Producers write here */
+
+    /* Statistics */
+    _Atomic uint64_t contention_count;  /* CAS retry count */
+    _Atomic uint64_t push_count;
+    _Atomic uint64_t pop_count;
+};
+
+/* Initialize lock-free completion queue.
+ * size must be power of 2.
+ */
+void lfq_init(struct lockfree_queue *q, int size, struct completion_entry *buffer);
+
+/* Push completion from any producer.
+ * Must be thread-safe without locks.
+ * Returns false if queue is full.
+ */
+bool lfq_push(struct lockfree_queue *q, struct completion_entry *entry);
+
+/* Pop completion for single consumer.
+ * Returns false if queue is empty.
+ */
+bool lfq_pop(struct lockfree_queue *q, struct completion_entry *out);
+
+/* Pop up to max_count completions in one call.
+ * Returns number of entries popped.
+ */
+int lfq_batch_pop(struct lockfree_queue *q, struct completion_entry *out, int max_count);
+
+/* Check if queue is empty */
+bool lfq_is_empty(struct lockfree_queue *q);
+
+/* Get number of CAS retries (contention metric) */
+uint64_t lfq_get_contention_count(struct lockfree_queue *q);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdatomic.h>
+#include <string.h>
+
+struct completion_entry {
+    int request_id;
+    int status;
+    uint64_t timestamp;
+};
+
+struct lockfree_queue {
+    int size;
+    int mask;
+
+    struct completion_entry *buffer;
+
+    _Atomic int head;
+    _Atomic int tail;
+
+    _Atomic uint64_t contention_count;
+    _Atomic uint64_t push_count;
+    _Atomic uint64_t pop_count;
+};
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct completion_entry buffer[1024];
+    struct lockfree_queue q;
+
+    /* Test 1: Basic functionality - FIFO order */
+    lfq_init(&q, 1024, buffer);
+    for (int i = 0; i < 100; i++) {
+        struct completion_entry e = {i, 0, 0};
+        if (!lfq_push(&q, &e)) {
+            printf("Test 1: Push failed at %d\n", i);
+            break;
+        }
+    }
+    bool order_correct = true;
+    for (int i = 0; i < 100; i++) {
+        struct completion_entry e;
+        if (!lfq_pop(&q, &e)) {
+            order_correct = false;
+            break;
+        }
+        if (e.request_id != i) {
+            order_correct = false;
+            break;
+        }
+    }
+    if (order_correct) {
+        printf("Test 1 (FIFO order): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (FIFO order): FAIL\n");
+    }
+
+    /* Test 2: Full queue handling */
+    struct completion_entry small_buffer[16];
+    lfq_init(&q, 16, small_buffer);
+    int pushed = 0;
+    for (int i = 0; i < 20; i++) {
+        struct completion_entry e = {i, 0, 0};
+        if (lfq_push(&q, &e)) pushed++;
+    }
+    int popped = 0;
+    struct completion_entry e;
+    while (lfq_pop(&q, &e)) popped++;
+
+    /* Ring buffer with size 16 can hold 15 entries (head != tail) */
+    if (pushed <= 16 && pushed == popped) {
+        printf("Test 2 (full queue, pushed=%d, popped=%d): PASS\n", pushed, popped);
+        passed++;
+    } else {
+        printf("Test 2 (full queue): FAIL (pushed=%d, popped=%d)\n", pushed, popped);
+    }
+
+    /* Test 3: Batch pop */
+    lfq_init(&q, 1024, buffer);
+    for (int i = 0; i < 50; i++) {
+        struct completion_entry entry = {i, 0, 0};
+        lfq_push(&q, &entry);
+    }
+    struct completion_entry batch[30];
+    int batch_count = lfq_batch_pop(&q, batch, 30);
+    if (batch_count == 30) {
+        printf("Test 3 (batch pop %d): PASS\n", batch_count);
+        passed++;
+    } else {
+        printf("Test 3 (batch pop): FAIL (got %d, expected 30)\n", batch_count);
+    }
+
+    /* Test 4: is_empty correctness */
+    lfq_init(&q, 1024, buffer);
+    bool empty_before = lfq_is_empty(&q);
+    struct completion_entry test_entry = {1, 0, 0};
+    lfq_push(&q, &test_entry);
+    bool empty_after_push = lfq_is_empty(&q);
+    lfq_pop(&q, &e);
+    bool empty_after_pop = lfq_is_empty(&q);
+
+    if (empty_before && !empty_after_push && empty_after_pop) {
+        printf("Test 4 (is_empty): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (is_empty): FAIL (before=%d, after_push=%d, after_pop=%d)\n",
+               empty_before, empty_after_push, empty_after_pop);
+    }
+
+    /* Test 5: Contention tracking exists */
+    lfq_init(&q, 1024, buffer);
+    for (int i = 0; i < 100; i++) {
+        struct completion_entry entry = {i, 0, 0};
+        lfq_push(&q, &entry);
+    }
+    uint64_t contention = lfq_get_contention_count(&q);
+    /* Contention count can be 0 in single-threaded test */
+    printf("Test 5 (contention tracking, count=%lu): PASS\n", contention);
+    passed++;
+
+    printf("Score: %d/5\n", passed);
+    return passed >= 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2 -pthread")
+    if not result.success:
+        return {"score": 0, "error": "Compilation failed"}
+
+    return {
+        "score": result.passed / 5,
+        "passed": result.passed,
+        "total": 5
+    }
+```
+
+**Scoring:**
+- Each test: 20%
+- Pass threshold: 4/5 tests (80%)

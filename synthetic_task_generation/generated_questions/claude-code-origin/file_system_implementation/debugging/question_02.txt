@@ -1,0 +1,128 @@
+# Debugging Question 2: Wrong Bitmap Update - Missing Bit Set
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Medium
+**Topics:** File System Implementation, Debugging, Block Allocation
+**Language:** C
+
+**Context:**
+The following block allocator function is supposed to allocate blocks from a bitmap,
+but multiple files end up sharing the same blocks causing data corruption.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3
+  4  #define BLOCK_SIZE 4096
+  5  #define BITS_PER_BYTE 8
+  6
+  7  typedef struct {
+  8      uint8_t* bitmap;
+  9      int total_blocks;
+ 10      int free_blocks;
+ 11  } BlockBitmap;
+ 12
+ 13  /* Allocate a new data block */
+ 14  int allocate_block(BlockBitmap* bm) {
+ 15      for (int i = 0; i < bm->total_blocks; i++) {
+ 16          int byte_idx = i / BITS_PER_BYTE;
+ 17          int bit_idx = i % BITS_PER_BYTE;
+ 18
+ 19          if (!(bm->bitmap[byte_idx] & (1 << bit_idx))) {
+ 20              /* Found free block */
+ 21              bm->free_blocks--;
+ 22              /* BUG: Missing bitmap update */
+ 23              return i;
+ 24          }
+ 25      }
+ 26      return -1;
+ 27  }
+ 28
+ 29  /* Free a data block */
+ 30  void free_block(BlockBitmap* bm, int block_num) {
+ 31      int byte_idx = block_num / BITS_PER_BYTE;
+ 32      int bit_idx = block_num % BITS_PER_BYTE;
+ 33      bm->bitmap[byte_idx] &= ~(1 << bit_idx);
+ 34      bm->free_blocks++;
+ 35  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Line 22 (allocate_block does not set the bit)
+
+**Question 2:** Provide the corrected code for the buggy section.
+
+**Expected Fix:**
+```c
+ 19          if (!(bm->bitmap[byte_idx] & (1 << bit_idx))) {
+ 20              bm->bitmap[byte_idx] |= (1 << bit_idx);
+ 21              bm->free_blocks--;
+ 22              return i;
+ 23          }
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define BLOCK_SIZE 4096
+#define BITS_PER_BYTE 8
+
+typedef struct {
+    uint8_t* bitmap;
+    int total_blocks;
+    int free_blocks;
+} BlockBitmap;
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    uint8_t bitmap[8];
+    memset(bitmap, 0, sizeof(bitmap));
+    BlockBitmap bm = {bitmap, 64, 64};
+
+    int b1 = allocate_block(&bm);
+    if (b1 == 0) { printf("Test 1 (first alloc): PASS
+"); passed++; }
+    else { printf("Test 1 (first alloc): FAIL
+"); }
+
+    int b2 = allocate_block(&bm);
+    if (b2 == 1) { printf("Test 2 (second alloc): PASS
+"); passed++; }
+    else { printf("Test 2 (second alloc): FAIL
+"); }
+
+    int b3 = allocate_block(&bm);
+    if (b3 == 2) { printf("Test 3 (third alloc): PASS
+"); passed++; }
+    else { printf("Test 3 (third alloc): FAIL
+"); }
+
+    free_block(&bm, 1);
+    int b4 = allocate_block(&bm);
+    if (b4 == 1) { printf("Test 4 (realloc): PASS
+"); passed++; }
+    else { printf("Test 4 (realloc): FAIL
+"); }
+
+    if (bm.free_blocks == 61) { printf("Test 5 (count): PASS
+"); passed++; }
+    else { printf("Test 5 (count): FAIL
+"); }
+
+    printf("Score: %d/5
+", passed);
+    return passed == 5 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

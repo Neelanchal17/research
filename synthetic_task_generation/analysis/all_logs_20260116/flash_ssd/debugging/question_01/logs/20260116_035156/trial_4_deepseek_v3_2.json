@@ -1,0 +1,25 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-16T06:37:44.512460",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260116_035156",
+  "question_path": "flash_ssd/debugging/question_01",
+  "input_tokens": 1050,
+  "output_tokens": 5122,
+  "total_tokens": 6172,
+  "prompt_length": 3751,
+  "llm_response": {
+    "answer": "B",
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define INVALID_PPA -1\n#define NUM_PAGES 100\n\n/* Available helper functions - implemented elsewhere */\nextern void nand_write_with_metadata(int64_t ppa, void *data, uint64_t lba);\nextern void log_mapping_change(struct ftl *ftl, uint64_t lba, int64_t old_ppa, int64_t new_ppa);\nextern void mark_invalid(struct ftl *ftl, int64_t ppa);\n\n/* FTL initialization */\nstruct ftl *ftl_init(void) {\n    struct ftl *ftl = malloc(sizeof(struct ftl));\n    if (!ftl) {\n        return NULL;\n    }\n    \n    ftl->l2p_map = malloc(NUM_PAGES * sizeof(int64_t));\n    if (!ftl->l2p_map) {\n        free(ftl);\n        return NULL;\n    }\n    \n    ftl->log_entries = malloc(NUM_PAGES * 3 * sizeof(int64_t)); /* Store lba, old_ppa, new_ppa */\n    if (!ftl->log_entries) {\n        free(ftl->l2p_map);\n        free(ftl);\n        return NULL;\n    }\n    \n    /* Initialize all LBAs to invalid */\n    for (int i = 0; i < NUM_PAGES; i++) {\n        ftl->l2p_map[i] = INVALID_PPA;\n    }\n    \n    ftl->next_free_page = 0;\n    ftl->log_count = 0;\n    ftl->power_lost = false;\n    \n    return ftl;\n}\n\n/* FTL write with proper persistence */\nint ftl_write(struct ftl *ftl, uint64_t lba, void *data) {\n    if (lba >= NUM_PAGES) {\n        return -EINVAL;\n    }\n    \n    /* 1. Get old mapping */\n    int64_t old_ppa = ftl->l2p_map[lba];\n    \n    /* 2. Allocate new page */\n    int64_t new_ppa = ftl->next_free_page++;\n    if (new_ppa >= NUM_PAGES) {\n        return -ENOSPC;\n    }\n    \n    /* 3. Write data with metadata */\n    nand_write_with_metadata(new_ppa, data, lba);\n    \n    /* 4. Persist mapping change BEFORE updating DRAM table */\n    log_mapping_change(ftl, lba, old_ppa, new_ppa);\n    \n    /* 5. Now update in-memory mapping */\n    ftl->l2p_map[lba] = new_ppa;\n    \n    /* 6. Mark old page invalid (if it was valid) */\n    if (old_ppa != INVALID_PPA) {\n        mark_invalid(ftl, old_ppa);\n    }\n    \n    return 0;\n}\n\n/* Simulate power loss by clearing volatile state but keeping persistent log */\nvoid simulate_power_loss(struct ftl *ftl) {\n    ftl->power_lost = true;\n    \n    /* Clear volatile mapping table */\n    for (int i = 0; i < NUM_PAGES; i++) {\n        ftl->l2p_map[i] = INVALID_PPA;\n    }\n    \n    /* Reset next_free_page - will be reconstructed from log */\n    ftl->next_free_page = 0;\n}\n\n/* Recover mapping table from persistent log */\nvoid recover_from_log(struct ftl *ftl) {\n    /* Replay all logged mapping changes */\n    for (int i = 0; i < ftl->log_count; i += 3) {\n        uint64_t lba = (uint64_t)ftl->log_entries[i];\n        int64_t old_ppa = ftl->log_entries[i + 1];\n        int64_t new_ppa = ftl->log_entries[i + 2];\n        \n        /* Update mapping table */\n        ftl->l2p_map[lba] = new_ppa;\n        \n        /* Track highest allocated page */\n        if (new_ppa >= ftl->next_free_page) {\n            ftl->next_free_page = new_ppa + 1;\n        }\n    }\n    \n    ftl->power_lost = false;\n}"
+  },
+  "score": 0.5,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5,
+    "mcq_correct": 0.3,
+    "compiled": false,
+    "error": "/tmp/tmpo5edcypt/solution.c:148:6: error: conflicting types for \u2018ftl_init\u2019\n  148 | void ftl_init(struct ftl *ftl) {\n      |      ^~~~~~~~\n/tmp/tmpo5edcypt/solution.c:52:13: note: previous definition of \u2018ftl_init\u2019 was here\n   52 | struct ftl *ftl_init(void) {\n      |             ^~~~~~~~\n/tmp/tmpo5edcypt/solution.c:157:6: error: redefinition of \u2018simulate_power_loss\u2019\n  157 | void simulate_power_loss(struct ftl *ftl) {\n      |      ^~~~~~~~~~~~~~~~~~~\n/tmp/tmpo5edcypt/solution.c:116:6: note: previous definition of \u2018simulate_power_loss\u2019 was here\n  116 | void simulate_power_loss(struct ftl *ftl) {\n      |      ^~~~~~~~~~~~~~~~~~~\n/tmp/tmpo5edcypt/solution.c:162:6: error: redefinition of \u2018recover_from_log\u2019\n  162 | void recover_from_log(struct ftl *ftl) {\n      |      ^~~~~~~~~~~~~~~~\n/tmp/tmpo5edcypt/solution.c:129:6: note: previous definition of \u2018recover_from_log\u2019 was here\n  129 | void recover_from_log(struct ftl *ftl) {\n      |      ^~~~~~~~~~~~~~~~\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

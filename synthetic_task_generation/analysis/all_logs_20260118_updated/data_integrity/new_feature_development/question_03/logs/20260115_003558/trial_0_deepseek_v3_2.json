@@ -1,0 +1,48 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-15T00:45:30.091710",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_003558",
+  "question_path": "data_integrity/new_feature_development/question_03",
+  "input_tokens": 1398,
+  "output_tokens": 7417,
+  "total_tokens": 8815,
+  "prompt_length": 5340,
+  "llm_response": {
+    "code": "#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define MERKLE_HASH_SIZE 32\n#define MERKLE_BLOCK_SIZE 4096\n\ntypedef unsigned char u8;\ntypedef long size_t;\n\ntruct merkle_node {\n    u8 hash[MERKLE_HASH_SIZE];\n    struct merkle_node *left;\n    struct merkle_node *right;\n    struct merkle_node *parent;\n};\n\ntruct merkle_tree {\n    struct merkle_node *root;\n    struct merkle_node **leaves;\n    size_t num_leaves;\n    size_t block_size;\n    void *tfm;\n};\n\nstatic void hash_block(const void *data, size_t len, u8 *out) {\n    /* Simplified hash - in reality would use SHA-256 */\n    for (size_t i = 0; i < len && i < MERKLE_HASH_SIZE; i++) {\n        out[i] = ((const u8 *)data)[i] ^ 0xAA;\n    }\n    for (size_t i = len; i < MERKLE_HASH_SIZE; i++) {\n        out[i] = 0;\n    }\n}\n\nstatic int merkle_hash_block(struct merkle_tree *tree,\n                              const void *data, u8 *out) {\n    if (!tree || !data || !out) return -EINVAL;\n    hash_block(data, tree->block_size, out);\n    return 0;\n}\n\nstatic int merkle_hash_pair(struct merkle_tree *tree,\n                             const u8 *left, const u8 *right, u8 *out) {\n    if (!tree || !left || !right || !out) return -EINVAL;\n    u8 combined[MERKLE_HASH_SIZE * 2];\n    memcpy(combined, left, MERKLE_HASH_SIZE);\n    memcpy(combined + MERKLE_HASH_SIZE, right, MERKLE_HASH_SIZE);\n    hash_block(combined, sizeof(combined), out);\n    return 0;\n}\n\nstatic struct merkle_tree *merkle_tree_alloc(size_t num_blocks) {\n    if (num_blocks == 0) return NULL;\n    \n    struct merkle_tree *tree = calloc(1, sizeof(*tree));\n    if (!tree) return NULL;\n    \n    tree->leaves = calloc(num_blocks, sizeof(struct merkle_node *));\n    if (!tree->leaves) {\n        free(tree);\n        return NULL;\n    }\n    \n    tree->num_leaves = num_blocks;\n    tree->block_size = MERKLE_BLOCK_SIZE;\n    tree->tfm = NULL;\n    return tree;\n}\n\nstatic void free_node(struct merkle_node *node) {\n    if (!node) return;\n    free_node(node->left);\n    free_node(node->right);\n    free(node);\n}\n\nstatic void merkle_tree_free(struct merkle_tree *tree) {\n    if (!tree) return;\n    free_node(tree->root);\n    free(tree->leaves);\n    free(tree);\n}\n\nstatic struct merkle_node *create_leaf(const void *block, struct merkle_tree *tree) {\n    struct merkle_node *node = calloc(1, sizeof(*node));\n    if (!node) return NULL;\n    if (merkle_hash_block(tree, block, node->hash) < 0) {\n        free(node);\n        return NULL;\n    }\n    return node;\n}\n\nstatic int merkle_build_tree(struct merkle_tree *tree,\n                              const void *data, size_t len) {\n    if (!tree || !data || len == 0) return -EINVAL;\n    \n    size_t num_blocks = (len + tree->block_size - 1) / tree->block_size;\n    if (num_blocks != tree->num_leaves) return -ERANGE;\n    \n    /* Create leaf nodes */\n    for (size_t i = 0; i < num_blocks; i++) {\n        const void *block = (const u8 *)data + i * tree->block_size;\n        tree->leaves[i] = create_leaf(block, tree);\n        if (!tree->leaves[i]) return -ENOMEM;\n    }\n    \n    /* Build tree bottom-up */\n    struct merkle_node **current = tree->leaves;\n    size_t current_count = num_blocks;\n    \n    while (current_count > 1) {\n        size_t next_count = (current_count + 1) / 2;\n        struct merkle_node **next = calloc(next_count, sizeof(*next));\n        if (!next) return -ENOMEM;\n        \n        for (size_t i = 0; i < next_count; i++) {\n            struct merkle_node *node = calloc(1, sizeof(*node));\n            if (!node) {\n                for (size_t j = 0; j < i; j++) free(next[j]);\n                free(next);\n                return -ENOMEM;\n            }\n            \n            size_t left_idx = 2 * i;\n            size_t right_idx = 2 * i + 1;\n            struct merkle_node *left = current[left_idx];\n            struct merkle_node *right = (right_idx < current_count) ? current[right_idx] : left;\n            \n            if (merkle_hash_pair(tree, left->hash, right->hash, node->hash) < 0) {\n                free(node);\n                for (size_t j = 0; j < i; j++) free(next[j]);\n                free(next);\n                return -EINVAL;\n            }\n            \n            node->left = left;\n            node->right = right;\n            left->parent = node;\n            if (right && right != left) right->parent = node;\n            next[i] = node;\n        }\n        \n        if (current != tree->leaves) free(current);\n        current = next;\n        current_count = next_count;\n    }\n    \n    tree->root = current[0];\n    if (current != tree->leaves) free(current);\n    return 0;\n}\n\nstatic int merkle_get_proof(struct merkle_tree *tree,\n                             size_t block_index,\n                             u8 **proof, size_t *proof_len) {\n    if (!tree || !proof || !proof_len || block_index >= tree->num_leaves) {\n        return -EINVAL;\n    }\n    \n    /* Calculate proof length (tree height - 1) */\n    size_t height = 0;\n    size_t n = tree->num_leaves;\n    while (n > 1) {\n        n = (n + 1) / 2;\n        height++;\n    }\n    *proof_len = height;\n    \n    if (height == 0) {\n        *proof = NULL;\n        return 0;\n    }\n    \n    *proof = malloc(height * MERKLE_HASH_SIZE);\n    if (!*proof) return -ENOMEM;\n    \n    struct merkle_node *node = tree->leaves[block_index];\n    size_t idx = 0;\n    \n    while (node->parent) {\n        struct merkle_node *parent = node->parent;\n        struct merkle_node *sibling = (node == parent->left) ? parent->right : parent->left;\n        \n        if (!sibling) sibling = node; /* Handle odd nodes at last level */\n        \n        memcpy(*proof + idx * MERKLE_HASH_SIZE, sibling->hash, MERKLE_HASH_SIZE);\n        idx++;\n        node = parent;\n    }\n    \n    return 0;\n}\n\nstatic bool merkle_verify_block(struct merkle_tree *tree,\n                                 const void *block_data,\n                                 size_t block_index,\n                                 u8 **proof, size_t proof_len,\n                                 const u8 *root_hash) {\n    if (!tree || !block_data || !root_hash) return false;\n    \n    u8 current_hash[MERKLE_HASH_SIZE];\n    if (merkle_hash_block(tree, block_data, current_hash) < 0) {\n        return false;\n    }\n    \n    size_t index = block_index;\n    for (size_t i = 0; i < proof_len; i++) {\n        u8 next_hash[MERKLE_HASH_SIZE];\n        const u8 *sibling_hash = *proof + i * MERKLE_HASH_SIZE;\n        \n        if (index % 2 == 0) {\n            if (merkle_hash_pair(tree, current_hash, sibling_hash, next_hash) < 0) {\n                return false;\n            }\n        } else {\n            if (merkle_hash_pair(tree, sibling_hash, current_hash, next_hash) < 0) {\n                return false;\n            }\n        }\n        \n        memcpy(current_hash, next_hash, MERKLE_HASH_SIZE);\n        index = index / 2;\n    }\n    \n    return memcmp(current_hash, root_hash, MERKLE_HASH_SIZE) == 0;\n}\n\nstatic int merkle_update_block(struct merkle_tree *tree,\n                                size_t block_index,\n                                const void *new_block) {\n    if (!tree || !new_block || block_index >= tree->num_leaves) {\n        return -EINVAL;\n    }\n    \n    struct merkle_node *node = tree->leaves[block_index];\n    if (!node) return -ENOENT;\n    \n    /* Update leaf hash */\n    if (merkle_hash_block(tree, new_block, node->hash) < 0) {\n        return -EINVAL;\n    }\n    \n    /* Propagate changes up the tree */\n    node = node->parent;\n    while (node) {\n        struct merkle_node *left = node->left;\n        struct merkle_node *right = node->right;\n        \n        if (!left || !right) return -EINVAL;\n        \n        if (merkle_hash_pair(tree, left->hash, right->hash, node->hash) < 0) {\n            return -EINVAL;\n        }\n        node = node->parent;\n    }\n    \n    return 0;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "merkle_structure_covered": true,
+    "proof_covered": true,
+    "verification_covered": true,
+    "update_covered": true,
+    "merkle_keywords_found": [
+      "merkle",
+      "tree",
+      "root",
+      "hash",
+      "leaf",
+      "node",
+      "level",
+      "parent"
+    ],
+    "proof_keywords_found": [
+      "proof",
+      "verify",
+      "sibling"
+    ],
+    "verification_keywords_found": [
+      "verify",
+      "block"
+    ],
+    "update_keywords_found": [
+      "update",
+      "change"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

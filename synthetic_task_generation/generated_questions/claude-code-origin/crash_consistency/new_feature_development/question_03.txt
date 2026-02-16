@@ -1,0 +1,209 @@
+## Task: File System Consistency Checker (fsck)
+**Language:** C
+**Difficulty:** Hard
+**Topics:** fsck, Consistency Checking, File System Repair
+
+Implement a file system consistency checker that detects and repairs common issues.
+
+**Provided Code Structure:**
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#define MAX_INODES 256
+#define MAX_BLOCKS 1024
+#define BLOCKS_PER_INODE 8
+#define MAX_ISSUES 64
+
+typedef enum {
+    ISSUE_ORPHAN_INODE,
+    ISSUE_SPACE_LEAK,
+    ISSUE_DUPLICATE_BLOCK,
+    ISSUE_LINK_COUNT_MISMATCH,
+    ISSUE_INVALID_BLOCK_PTR,
+    ISSUE_DIR_CORRUPTION
+} IssueType;
+
+typedef struct {
+    IssueType type;
+    int inode_id;
+    int block_id;
+    int expected;
+    int actual;
+    char description[128];
+} Issue;
+
+typedef struct {
+    int id;
+    int link_count;
+    int block_ptrs[BLOCKS_PER_INODE];
+    int block_count;
+    bool allocated;
+    bool is_dir;
+} Inode;
+
+typedef struct {
+    Inode inodes[MAX_INODES];
+    bool block_bitmap[MAX_BLOCKS];
+    int root_inode;
+} FileSystem;
+
+typedef struct {
+    FileSystem *fs;
+    Issue issues[MAX_ISSUES];
+    int issue_count;
+    int errors;
+    int warnings;
+    bool consistent;
+} FSChecker;
+
+void fsc_init(FSChecker *fsc, FileSystem *fs);
+int fsc_check_superblock(FSChecker *fsc);
+int fsc_check_inodes(FSChecker *fsc);
+int fsc_check_block_allocation(FSChecker *fsc);
+int fsc_check_directory_structure(FSChecker *fsc);
+int fsc_check_reference_counts(FSChecker *fsc);
+void fsc_run_full_check(FSChecker *fsc);
+int fsc_repair(FSChecker *fsc);  // Returns repairs made
+```
+
+**Your Task:**
+
+```c
+__STUDENT_CODE__
+```
+
+**Test Harness:**
+
+```c
+// Helper to create test filesystem
+void create_clean_fs(FileSystem *fs) {
+    memset(fs, 0, sizeof(FileSystem));
+    fs->root_inode = 0;
+    fs->inodes[0].id = 0;
+    fs->inodes[0].allocated = true;
+    fs->inodes[0].is_dir = true;
+    fs->inodes[0].link_count = 2;
+}
+
+void inject_orphan(FileSystem *fs, int inode_id) {
+    fs->inodes[inode_id].allocated = true;
+    fs->inodes[inode_id].link_count = 0;  // No references
+}
+
+void inject_space_leak(FileSystem *fs, int block_id) {
+    fs->block_bitmap[block_id] = true;  // Marked used but not referenced
+}
+
+void inject_duplicate(FileSystem *fs, int block, int i1, int i2) {
+    fs->inodes[i1].block_ptrs[0] = block;
+    fs->inodes[i1].block_count = 1;
+    fs->inodes[i1].allocated = true;
+    fs->inodes[i2].block_ptrs[0] = block;  // Same block!
+    fs->inodes[i2].block_count = 1;
+    fs->inodes[i2].allocated = true;
+    fs->block_bitmap[block] = true;
+}
+
+int main() {
+    int passed = 0, total = 6;
+
+    printf("Test 1: Initialize checker... ");
+    {
+        FileSystem fs;
+        create_clean_fs(&fs);
+        FSChecker fsc;
+        fsc_init(&fsc, &fs);
+        if (fsc.issue_count == 0 && fsc.fs == &fs) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 2: Clean filesystem is consistent... ");
+    {
+        FileSystem fs;
+        create_clean_fs(&fs);
+        FSChecker fsc;
+        fsc_init(&fsc, &fs);
+        fsc_run_full_check(&fsc);
+        if (fsc.consistent) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 3: Detect orphan inode... ");
+    {
+        FileSystem fs;
+        create_clean_fs(&fs);
+        inject_orphan(&fs, 10);
+        FSChecker fsc;
+        fsc_init(&fsc, &fs);
+        fsc_check_directory_structure(&fsc);
+        bool found = false;
+        for (int i = 0; i < fsc.issue_count; i++) {
+            if (fsc.issues[i].type == ISSUE_ORPHAN_INODE) found = true;
+        }
+        if (found) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 4: Detect space leak... ");
+    {
+        FileSystem fs;
+        create_clean_fs(&fs);
+        inject_space_leak(&fs, 50);
+        FSChecker fsc;
+        fsc_init(&fsc, &fs);
+        fsc_check_block_allocation(&fsc);
+        bool found = false;
+        for (int i = 0; i < fsc.issue_count; i++) {
+            if (fsc.issues[i].type == ISSUE_SPACE_LEAK) found = true;
+        }
+        if (found) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 5: Detect duplicate block reference... ");
+    {
+        FileSystem fs;
+        create_clean_fs(&fs);
+        inject_duplicate(&fs, 100, 1, 2);
+        FSChecker fsc;
+        fsc_init(&fsc, &fs);
+        fsc_check_block_allocation(&fsc);
+        bool found = false;
+        for (int i = 0; i < fsc.issue_count; i++) {
+            if (fsc.issues[i].type == ISSUE_DUPLICATE_BLOCK) found = true;
+        }
+        if (found) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("Test 6: Repair issues... ");
+    {
+        FileSystem fs;
+        create_clean_fs(&fs);
+        inject_orphan(&fs, 10);
+        inject_space_leak(&fs, 50);
+        FSChecker fsc;
+        fsc_init(&fsc, &fs);
+        fsc_run_full_check(&fsc);
+        int repairs = fsc_repair(&fsc);
+        if (repairs >= 1) {
+            printf("PASS\n"); passed++;
+        } else printf("FAIL\n");
+    }
+
+    printf("\nScore: %d/%d\n", passed, total);
+    return 0;
+}
+```
+
+**Scoring:** Total 6 points, Pass threshold 5/6 (83%)

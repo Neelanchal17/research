@@ -1,0 +1,26 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-20T12:32:43.467448",
+  "model": "claude-opus-4.5",
+  "run_timestamp": "20260120_123127",
+  "question_path": "file_system_api/debugging/question_04",
+  "input_tokens": 1781,
+  "output_tokens": 587,
+  "total_tokens": 2368,
+  "llm_response": {
+    "answer": "B) Race condition at lines 12-20 - file can change between stat() and open()\n\nThe bug is a classic Time-of-Check to Time-of-Use (TOCTOU) race condition. The code performs two separate operations on the file path:\n1. Line 12: stat(path, &st) - checks the file's ownership\n2. Line 20: open(path, O_WRONLY) - opens the file for writing\n\nBetween these two operations, an attacker can replace the file with a symlink to a different file (e.g., /etc/passwd owned by root). The ownership check passes because it checks the original file, but the write goes to the attacker's chosen target file.\n\nThe fix is to:\n1. Open the file first (with O_NOFOLLOW to prevent symlink attacks)\n2. Use fstat() on the open file descriptor to check ownership\n3. Only write if the ownership check passes\n\nThis ensures we're checking and operating on the exact same file since fstat() operates on the open file descriptor, not the path.",
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <unistd.h>\n#include <fcntl.h>\n#include <sys/stat.h>\n\nint write_if_owner(const char *path, const char *data, size_t len) {\n    struct stat st;\n    \n    /* Open the file first with O_NOFOLLOW to prevent symlink attacks */\n    int fd = open(path, O_WRONLY | O_NOFOLLOW);\n    if (fd < 0) {\n        return -3;\n    }\n    \n    /* Use fstat on the open file descriptor - this checks the actual \n     * file we have open, not whatever path might point to now */\n    if (fstat(fd, &st) != 0) {\n        close(fd);\n        return -1;\n    }\n    \n    /* Check ownership on the file we actually have open */\n    if (st.st_uid != ALLOWED_UID) {\n        close(fd);\n        return -2;\n    }\n    \n    /* Now safe to write - we verified ownership of the exact file \n     * referenced by this fd */\n    write(fd, data, len);\n    close(fd);\n    return 0;\n}"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "line_score": 0.3,
+    "compiled": true,
+    "passed": 4,
+    "total": 4,
+    "output": "Test 1 (owner writes): PASS\nTest 2 (non-owner rejected): PASS\nTest 3 (race prevented): PASS\nTest 4 (fstat path): PASS\nScore: 4/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

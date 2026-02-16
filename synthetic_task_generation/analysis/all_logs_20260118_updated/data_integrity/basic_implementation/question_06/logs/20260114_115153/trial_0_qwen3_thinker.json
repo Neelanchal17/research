@@ -1,0 +1,43 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-14T12:11:59.388823",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "data_integrity/basic_implementation/question_06",
+  "input_tokens": 1360,
+  "output_tokens": 1355,
+  "total_tokens": 2715,
+  "prompt_length": 5751,
+  "llm_response": {
+    "code": "// Implementation must be complete and follow guidelines\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n// Assume all structs are pre-declared in test harness\n\nstatic struct versioned_block *find_or_create_versioned_block(struct multi_version_integrity *mvi, u64 block_id)\n{\n    struct rb_node **p = &mvi->blocks.rb_node;\n    struct rb_node *parent = NULL;\n    struct versioned_block *vb;\n\n    while (*p) {\n        parent = *p;\n        vb = rb_entry(parent, struct versioned_block, node);\n\n        if (block_id < vb->block_id)\n            p = &(*p)->rb_left;\n        else if (block_id > vb->block_id)\n            p = &(*p)->rb_right;\n        else\n            return vb;\n    }\n\n    vb = malloc(sizeof(struct versioned_block));\n    if (!vb)\n        return NULL;\n\n    vb->block_id = block_id;\n    INIT_LIST_HEAD(&vb->versions);\n    vb->version_count = 0;\n    spin_lock_init(&vb->lock);\n\n    rb_link_node(&vb->node, parent, p);\n    rb_insert_color(&vb->node, &mvi->blocks);\n\n    return vb;\n}\n\nstatic struct versioned_block *find_versioned_block(struct multi_version_integrity *mvi, u64 block_id)\n{\n    struct rb_node *node = mvi->blocks.rb_node;\n    struct versioned_block *vb;\n\n    while (node) {\n        vb = rb_entry(node, struct versioned_block, node);\n\n        if (block_id < vb->block_id)\n            node = node->rb_left;\n        else if (block_id > vb->block_id)\n            node = node->rb_right;\n        else\n            return vb;\n    }\n\n    return NULL;\n}\n\nstatic void compute_sha256(const void *data, size_t len, u8 *out)\n{\n    // Simplified SHA-256 implementation for illustration\n    // In real kernel code, would use crypto API\n    memset(out, 0, 32);\n    if (len > 0) {\n        out[0] = ((const u8 *)data)[0];\n        for (size_t i = 1; i < len && i < 32; i++)\n            out[i] = out[i-1] ^ ((const u8 *)data)[i];\n    }\n}\n\nstatic u32 crc32(u32 crc, const void *buf, size_t len)\n{\n    // Simplified CRC32 implementation\n    const u8 *p = buf;\n    while (len--)\n        crc = (crc >> 8) ^ 0x1EDC6F41U ^ (crc & 0xFF);\n    return crc;\n}\n\nstatic int mvi_record_version(struct multi_version_integrity *mvi,\n                               u64 block_id, const void *data, size_t len,\n                               u64 generation)\n{\n    struct versioned_block *vb;\n    struct checksum_version *cv;\n\n    write_lock(&mvi->tree_lock);\n    vb = find_or_create_versioned_block(mvi, block_id);\n    write_unlock(&mvi->tree_lock);\n\n    if (!vb)\n        return -ENOMEM;\n\n    cv = malloc(sizeof(struct checksum_version));\n    if (!cv)\n        return -ENOMEM;\n\n    cv->generation = generation;\n    cv->timestamp_jiffies = (unsigned long)time(NULL);\n    cv->checksum = crc32(0, data, len);\n    compute_sha256(data, len, cv->data_hash);\n\n    spin_lock(&vb->lock);\n    list_add_tail(&cv->list, &vb->versions);\n    vb->version_count++;\n\n    while (vb->version_count > mvi->max_versions) {\n        struct checksum_version *old;\n        old = list_first_entry(&vb->versions, struct checksum_version, list);\n        list_del(&old->list);\n        free(old);\n        vb->version_count--;\n    }\n    spin_unlock(&vb->lock);\n\n    return 0;\n}\n\nstatic int mvi_find_corruption_point(struct multi_version_integrity *mvi,\n                                      u64 block_id,\n                                      const void *current_data, size_t len,\n                                      struct corruption_timeline *result)\n{\n    struct versioned_block *vb;\n    struct checksum_version *cv;\n    u32 current_cs;\n\n    memset(result, 0, sizeof(*result));\n\n    read_lock(&mvi->tree_lock);\n    vb = find_versioned_block(mvi, block_id);\n    read_unlock(&mvi->tree_lock);\n\n    if (!vb) {\n        result->recoverable = false;\n        return -ENOENT;\n    }\n\n    current_cs = crc32(0, current_data, len);\n\n    spin_lock(&vb->lock);\n    list_for_each_entry_reverse(cv, &vb->versions, list) {\n        if (cv->checksum == current_cs) {\n            result->corrupted_since_gen = cv->generation;\n            result->corrupted_since_jiffies = cv->timestamp_jiffies;\n            result->recoverable = false;\n            spin_unlock(&vb->lock);\n            return 0;\n        }\n    }\n\n    cv = list_last_entry(&vb->versions, struct checksum_version, list);\n    result->corrupted_since_gen = cv->generation;\n    result->corrupted_since_jiffies = cv->timestamp_jiffies;\n    result->last_good_gen = cv->generation;\n    result->recoverable = true;\n\n    spin_unlock(&vb->lock);\n    return 0;\n}"
+  },
+  "score": 0.8999999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8999999999999999,
+    "version_covered": true,
+    "timeline_covered": true,
+    "storage_covered": false,
+    "recovery_covered": true,
+    "version_keywords_found": [
+      "version",
+      "record",
+      "timestamp"
+    ],
+    "timeline_keywords_found": [
+      "corruption",
+      "timeline",
+      "point",
+      "find",
+      "since"
+    ],
+    "storage_keywords_found": [
+      "max"
+    ],
+    "recovery_keywords_found": [
+      "recover"
+    ]
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,21 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-14T13:25:18.529477",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "file_system_api/performance_optimizations/question_11",
+  "input_tokens": 724,
+  "output_tokens": 1184,
+  "total_tokens": 1908,
+  "prompt_length": 2948,
+  "llm_response": {
+    "code": "/* COMPLETE implementation of all functions as required */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define MAX_REGIONS 16\n#define REGION_SIZE (64 * 1024)\n\nstruct mapped_region {\n    u64 file_offset;\n    void *addr;\n    size_t size;\n    bool valid;\n    u32 access_count;\n};\n\nstruct mmap_manager {\n    int fd;\n    u64 file_size;\n    struct mapped_region regions[MAX_REGIONS];\n    u32 region_count;\n    u32 map_calls;\n    u32 unmap_calls;\n    u32 hits;\n};\n\nvoid mm_init(struct mmap_manager *mm, int fd, u64 file_size) {\n    mm->fd = fd;\n    mm->file_size = file_size;\n    mm->region_count = 0;\n    mm->map_calls = 0;\n    mm->unmap_calls = 0;\n    mm->hits = 0;\n    \n    for (int i = 0; i < MAX_REGIONS; i++) {\n        mm->regions[i].valid = false;\n        mm->regions[i].access_count = 0;\n    }\n}\n\nvoid* mm_access(struct mmap_manager *mm, u64 offset) {\n    /* Check if offset is within file size */\n    if (offset >= mm->file_size) {\n        errno = ERANGE;\n        return NULL;\n    }\n\n    /* Adjust offset to region start */\n    u64 region_offset = offset & ~(REGION_SIZE - 1);\n    \n    /* Check if the region is already mapped */\n    int hit_index = -1;\n    for (int i = 0; i < MAX_REGIONS; i++) {\n        if (mm->regions[i].valid && mm->regions[i].file_offset == region_offset) {\n            hit_index = i;\n            break;\n        }\n    }\n\n    if (hit_index != -1) {\n        mm->hits++;\n        mm->regions[hit_index].access_count++;\n        return (char*)mm->regions[hit_index].addr + (offset - region_offset);\n    }\n\n    /* Find a slot to map the new region */\n    int free_index = -1;\n    int lru_index = 0;\n    for (int i = 0; i < MAX_REGIONS; i++) {\n        if (!mm->regions[i].valid) {\n            free_index = i;\n            break;\n        }\n        if (mm->regions[i].access_count < mm->regions[lru_index].access_count) {\n            lru_index = i;\n        }\n    }\n\n    if (free_index == -1) {\n        free_index = lru_index;\n        /* Unmap the least recently used region */\n        if (mm->regions[free_index].valid) {\n            munmap(mm->regions[free_index].addr, mm->regions[free_index].size);\n            mm->unmap_calls++;\n            mm->regions[free_index].valid = false;\n        }\n    }\n\n    /* Map the new region */\n    void *addr = mmap(NULL, REGION_SIZE, PROT_READ, MAP_SHARED, mm->fd, region_offset);\n    if (addr == MAP_FAILED) {\n        return NULL;\n    }\n\n    mm->map_calls++;\n    mm->regions[free_index].file_offset = region_offset;\n    mm->regions[free_index].addr = addr;\n    mm->regions[free_index].size = REGION_SIZE;\n    mm->regions[free_index].valid = true;\n    mm->regions[free_index].access_count = 1;\n\n    return (char*)addr + (offset - region_offset);\n}\n\nvoid mm_release(struct mmap_manager *mm, u64 offset) {\n    u64 region_offset = offset & ~(REGION_SIZE - 1);\n    for (int i = 0; i < MAX_REGIONS; i++) {\n        if (mm->regions[i].valid && mm->regions[i].file_offset == region_offset) {\n            munmap(mm->regions[i].addr, mm->regions[i].size);\n            mm->unmap_calls++;\n            mm->regions[i].valid = false;\n            break;\n        }\n    }\n}\n\nvoid mm_flush(struct mmap_manager *mm) {\n    for (int i = 0; i < MAX_REGIONS; i++) {\n        if (mm->regions[i].valid) {\n            munmap(mm->regions[i].addr, mm->regions[i].size);\n            mm->unmap_calls++;\n            mm->regions[i].valid = false;\n        }\n    }\n    mm->region_count = 0;\n}\n\nfloat mm_hit_rate(struct mmap_manager *mm) {\n    if (mm->map_calls == 0) {\n        return 1.0f;\n    }\n    return (float)mm->hits / (mm->map_calls + mm->hits);\n}"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0
+  },
+  "error": null,
+  "error_traceback": null
+}

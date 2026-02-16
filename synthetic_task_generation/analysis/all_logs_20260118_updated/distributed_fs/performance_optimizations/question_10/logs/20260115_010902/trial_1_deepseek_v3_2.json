@@ -1,0 +1,28 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-15T03:34:45.830120",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_010902",
+  "question_path": "distributed_fs/performance_optimizations/question_10",
+  "input_tokens": 699,
+  "output_tokens": 4216,
+  "total_tokens": 4915,
+  "prompt_length": 2910,
+  "llm_response": {
+    "code": "import threading\nimport time\nfrom typing import Dict, Optional\n\nclass OptimizedConcurrentFileManager:\n    \"\"\"Optimized: Reader-writer lock per file for fine-grained concurrency\"\"\"\n\n    def __init__(self, operation_time_ms: float = 1.0):\n        self.operation_time_ms = operation_time_ms\n        self._files: Dict[str, bytes] = {}\n        \n        # Statistics tracking\n        self._read_count = 0\n        self._write_count = 0\n        self._stats_lock = threading.Lock()\n        \n        # Per-file locks and metadata\n        self._file_locks: Dict[str, threading.Lock] = {}\n        self._file_rw_locks: Dict[str, threading.Condition] = {}\n        self._file_readers: Dict[str, int] = {}\n        self._global_dict_lock = threading.Lock()\n\n    def _get_or_create_file_locks(self, path: str):\n        \"\"\"Thread-safe retrieval or creation of per-file synchronization objects\"\"\"\n        with self._global_dict_lock:\n            if path not in self._file_locks:\n                self._file_locks[path] = threading.Lock()\n                self._file_rw_locks[path] = threading.Condition()\n                self._file_readers[path] = 0\n            return (\n                self._file_locks[path],\n                self._file_rw_locks[path],\n                self._file_readers[path]\n            )\n\n    def read(self, path: str) -> Optional[bytes]:\n        \"\"\"Read file with concurrent read access allowed\"\"\"\n        # Get or create locks for this file\n        _, rw_lock, _ = self._get_or_create_file_locks(path)\n        \n        # Acquire read lock (multiple readers allowed)\n        with rw_lock:\n            # Wait while there's an active writer (no writers when we hold read lock)\n            # In our simple implementation, we track readers count\n            # Actual waiting for writers happens in write() method\n            rw_lock.acquire()\n            try:\n                with self._global_dict_lock:\n                    self._file_readers[path] += 1\n            finally:\n                rw_lock.release()\n        \n        # Perform the read operation (outside the main lock for concurrency)\n        time.sleep(self.operation_time_ms / 1000.0)\n        \n        # Get the data while still having read permission\n        with self._global_dict_lock:\n            data = self._files.get(path)\n        \n        # Update statistics\n        with self._stats_lock:\n            self._read_count += 1\n        \n        # Release read lock\n        with rw_lock:\n            rw_lock.acquire()\n            try:\n                with self._global_dict_lock:\n                    self._file_readers[path] -= 1\n                    if self._file_readers[path] == 0:\n                        rw_lock.notify_all()\n            finally:\n                rw_lock.release()\n        \n        return data\n\n    def write(self, path: str, data: bytes):\n        \"\"\"Write file with exclusive access\"\"\"\n        # Get or create locks for this file\n        file_lock, rw_lock, _ = self._get_or_create_file_locks(path)\n        \n        # Acquire exclusive write lock\n        with rw_lock:\n            # Wait for all active readers to finish\n            while True:\n                with self._global_dict_lock:\n                    if self._file_readers[path] == 0:\n                        break\n                rw_lock.wait()\n            \n            # Now we have exclusive access for this file\n            # Perform the write operation\n            time.sleep(self.operation_time_ms / 1000.0)\n            \n            # Update the file content\n            with self._global_dict_lock:\n                self._files[path] = data\n            \n            # Update statistics\n            with self._stats_lock:\n                self._write_count += 1\n            \n            # Write lock is released automatically when exiting 'with rw_lock:'\n\n    def get_stats(self) -> Dict[str, int]:\n        \"\"\"Return operation statistics\"\"\"\n        with self._stats_lock:\n            return {\n                \"read_count\": self._read_count,\n                \"write_count\": self._write_count\n            }\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "tests_passed": 5,
+    "total_tests": 5,
+    "test1_basic": "PASS",
+    "test2_parallel_different": "PASS: 11.9ms",
+    "test3_parallel_same": "PASS: 11.6ms",
+    "test4_writes_serial": "PASS: 42.2ms",
+    "test5_throughput": "PASS: 5.0x speedup",
+    "score": 1.0
+  },
+  "error": null,
+  "error_traceback": null
+}

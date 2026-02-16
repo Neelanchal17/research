@@ -1,0 +1,30 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-17T15:47:22.704725",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "crash_consistency/performance_optimizations/question_03",
+  "input_tokens": 1081,
+  "output_tokens": 2315,
+  "total_tokens": 3396,
+  "prompt_length": 4399,
+  "llm_response": {
+    "code": "/*\n * ext4 Journal Placement Optimizer implementations\n */\n\n#include <stdlib.h>\n#include <stdint.h>\n#include <math.h>\n\n/* Pre\u2011declared structs and enums are provided by the test harness */\n\n/* Add a zone to the optimizer. */\nvoid jp_add_zone(JournalPlacement *jp, uint64_t start, uint64_t end, ZoneType type)\n{\n    if (!jp || jp->zone_count >= MAX_ZONES || start > end)\n        return;\n\n    DiskZone *z = &jp->zones[jp->zone_count];\n    z->start_lba = start;\n    z->end_lba   = end;\n    z->type      = type;\n\n    /* Assign a representative bandwidth based on zone type. */\n    switch (type) {\n    case ZONE_OUTER:\n        z->bandwidth_mbps = 200.0;   /* outer zone \u2013 highest linear velocity */\n        break;\n    case ZONE_MIDDLE:\n        z->bandwidth_mbps = 150.0;\n        break;\n    case ZONE_INNER:\n        z->bandwidth_mbps = 100.0;   /* inner zone \u2013 lowest linear velocity */\n        break;\n    default:\n        z->bandwidth_mbps = 0.0;\n        break;\n    }\n    jp->zone_count++;\n}\n\n/* Estimate the bandwidth of the currently selected journal location. */\ndouble jp_estimate_bandwidth(JournalPlacement *jp)\n{\n    if (!jp || jp->journal_start == 0 && jp->journal_end == 0)\n        return 0.0;\n\n    /* Find the zone that contains the journal start. */\n    for (int i = 0; i < jp->zone_count; ++i) {\n        DiskZone *z = &jp->zones[i];\n        if (jp->journal_start >= z->start_lba && jp->journal_start <= z->end_lba)\n            return z->bandwidth_mbps;\n    }\n    /* If not exactly inside a zone, fall back to the zone that gives the\n       largest overlap with the journal region. */\n    double best_bw = 0.0;\n    for (int i = 0; i < jp->zone_count; ++i) {\n        DiskZone *z = &jp->zones[i];\n        uint64_t overlap_start = (jp->journal_start > z->start_lba) ? jp->journal_start : z->start_lba;\n        uint64_t overlap_end   = (jp->journal_end   < z->end_lba)   ? jp->journal_end   : z->end_lba;\n        if (overlap_end >= overlap_start) {\n            double bw = z->bandwidth_mbps;\n            if (bw > best_bw)\n                best_bw = bw;\n        }\n    }\n    return best_bw;\n}\n\n/* Estimate average seek distance (in ms) between journal and a data region. */\ndouble jp_estimate_seek_distance(JournalPlacement *jp, uint64_t data_start, uint64_t data_end)\n{\n    if (!jp || data_start > data_end)\n        return 0.0;\n\n    /* Simple model: seek time is proportional to the distance between the\n       mid\u2011points of the journal and the data region. */\n    uint64_t journal_mid = (jp->journal_start + jp->journal_end) / 2;\n    uint64_t data_mid    = (data_start + data_end) / 2;\n\n    uint64_t distance_blocks = (journal_mid > data_mid) ?\n                               (journal_mid - data_mid) : (data_mid - journal_mid);\n\n    /* Empirical conversion \u2013 0.5 ms per 1,000 blocks (approx. 4\u202fMiB). */\n    const double ms_per_1000_blocks = 0.5;\n    double ms = ((double)distance_blocks / 1000.0) * ms_per_1000_blocks;\n    return ms;\n}\n\n/* Initialise the optimizer structure. */\nvoid jp_init(JournalPlacement *jp, uint64_t journal_size_mb)\n{\n    if (!jp)\n        return;\n    jp->zone_count = 0;\n    jp->journal_start = 0;\n    jp->journal_end   = 0;\n    /* Assume 4 KiB blocks: 1\u202fMiB = 256 blocks. */\n    jp->journal_size_blocks = journal_size_mb * 256ULL;\n}\n\n/* Select the optimal location for the journal. */\nvoid jp_select_location(JournalPlacement *jp)\n{\n    if (!jp || jp->zone_count == 0)\n        return;\n\n    int best_idx = -1;\n    double best_metric = -1.0; /* higher metric is better */\n\n    for (int i = 0; i < jp->zone_count; ++i) {\n        DiskZone *z = &jp->zones[i];\n        uint64_t zone_len = z->end_lba - z->start_lba + 1ULL;\n        if (zone_len < jp->journal_size_blocks)\n            continue;   /* zone too small */\n\n        /* Simple scoring: bandwidth weighted minus a small penalty for\n           inner zones (which cause longer seeks). */\n        double metric = z->bandwidth_mbps;\n        if (z->type == ZONE_INNER)\n            metric -= 20.0;   /* penalty */\n        else if (z->type == ZONE_MIDDLE)\n            metric -= 10.0;\n\n        if (metric > best_metric) {\n            best_metric = metric;\n            best_idx = i;\n        }\n    }\n\n    if (best_idx == -1) {\n        /* Fallback: pick the first zone that can hold the journal. */\n        for (int i = 0; i < jp->zone_count; ++i) {\n            DiskZone *z = &jp->zones[i];\n            uint64_t zone_len = z->end_lba - z->start_lba + 1ULL;\n            if (zone_len >= jp->journal_size_blocks) {\n                best_idx = i;\n                break;\n            }\n        }\n    }\n\n    if (best_idx >= 0) {\n        DiskZone *z = &jp->zones[best_idx];\n        jp->journal_start = z->start_lba;\n        jp->journal_end   = z->start_lba + jp->journal_size_blocks - 1ULL;\n    }\n}\n"
+  },
+  "score": 0.5599999999999999,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.5599999999999999,
+    "correctness_score": 0.8,
+    "performance_score": 0.0,
+    "passed": 4,
+    "total": 5,
+    "compiled": true,
+    "student_time": 0.001253,
+    "reference_time": 1e-06,
+    "time_ratio": 1253.0,
+    "output": "Test 1: Initialize journal placement... PASS\nTest 2: Add disk zones... PASS\nTest 3: Select optimal location (outer zone)... PASS\nTest 4: Estimate bandwidth... PASS\nTest 5: Estimate seek distance... FAIL\n\nScore: 4/5\nPERF_TIME: 0.001253\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

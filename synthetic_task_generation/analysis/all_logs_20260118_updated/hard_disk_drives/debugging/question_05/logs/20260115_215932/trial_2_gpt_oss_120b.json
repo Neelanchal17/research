@@ -1,0 +1,25 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T22:12:11.204453",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "hard_disk_drives/debugging/question_05",
+  "input_tokens": 967,
+  "output_tokens": 1237,
+  "total_tokens": 2204,
+  "prompt_length": 3630,
+  "llm_response": {
+    "answer": "B",
+    "code": "/*\n * Corrected implementation of the request queue functions.\n *\n * The original bug was a classic dead\u2011lock caused by inconsistent lock\n * ordering: `submit_request()` grabbed `queue_lock` first and then\n * `process_lock`, while `get_next_request()` did the opposite.  When two\n * threads execute these functions concurrently one could hold `queue_lock`\n * and wait for `process_lock` while the other holds `process_lock` and\n * waits for `queue_lock`, producing a dead\u2011lock.\n *\n * The fixed code uses the same lock acquisition order in both functions \u2013\n * first `queue_lock` then `process_lock` \u2013 and releases them in the reverse\n * order.  The implementation also switches to the pthread mutexes that the\n * test harness provides.\n */\n\n#include <pthread.h>\n#include <stddef.h>\n\n#define MAX_REQ 256\n\n/* The struct is defined by the harness; we just use it here. */\nstruct scheduler {\n    pthread_mutex_t queue_lock;\n    pthread_mutex_t process_lock;\n    int pending[MAX_REQ];\n    int count;\n};\n\n/* Submit a new request (sector) to the scheduler queue.\n * The function returns 0 on success, -1 if the queue is full.\n */\nint submit_request(struct scheduler *s, int sector)\n{\n    /* Lock in the canonical order: queue -> process */\n    pthread_mutex_lock(&s->queue_lock);\n\n    if (s->count >= MAX_REQ) {\n        /* Queue full \u2013 unlock and report error */\n        pthread_mutex_unlock(&s->queue_lock);\n        return -1;\n    }\n\n    /* Enqueue the sector at the tail of the array */\n    s->pending[s->count++] = sector;\n\n    /* Notify the processing side \u2013 we simply hold the process lock\n     * while the notification would happen in the real kernel code.\n     */\n    pthread_mutex_lock(&s->process_lock);\n    /* (notification stub \u2013 nothing to do in the harness) */\n    pthread_mutex_unlock(&s->process_lock);\n\n    pthread_mutex_unlock(&s->queue_lock);\n    return 0;\n}\n\n/* Retrieve the next pending request.\n * Returns the sector number, or -1 if the queue is empty.\n */\nint get_next_request(struct scheduler *s)\n{\n    int result = -1;\n\n    /* Consistent lock ordering: queue first, then process. */\n    pthread_mutex_lock(&s->queue_lock);\n    pthread_mutex_lock(&s->process_lock);\n\n    if (s->count > 0) {\n        result = s->pending[0];\n        /* Shift remaining entries forward */\n        for (int i = 0; i < s->count - 1; ++i)\n            s->pending[i] = s->pending[i + 1];\n        s->count--;\n    }\n\n    /* Unlock in reverse order */\n    pthread_mutex_unlock(&s->process_lock);\n    pthread_mutex_unlock(&s->queue_lock);\n\n    return result;\n}\n"
+  },
+  "score": 0.3,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.3,
+    "mcq_correct": 0.3,
+    "compiled": false,
+    "error": "/tmp/tmpangjhyqc/solution.c:32:8: error: redefinition of \u2018struct scheduler\u2019\n   32 | struct scheduler {\n      |        ^~~~~~~~~\n/tmp/tmpangjhyqc/solution.c:6:8: note: originally defined here\n    6 | struct scheduler {\n      |        ^~~~~~~~~\n/tmp/tmpangjhyqc/solution.c: In function \u2018main\u2019:\n/tmp/tmpangjhyqc/solution.c:95:30: warning: passing argument 1 of \u2018init\u2019 from incompatible pointer type [-Wincompatible-pointer-types]\n   95 |     struct scheduler s; init(&s); int passed = 0;\n      |                              ^~\n      |                              |\n      |                              struct scheduler *\n/tmp/tmpangjhyqc/solution.c:8:29: note: expected \u2018struct scheduler *\u2019 but argument is of type \u2018struct scheduler *\u2019\n    8 | void init(struct scheduler *s) { pthread_mutex_init(&s->queue_lock,NULL); pthread_mutex_init(&s->process_lock,NULL); s->count=0; }\n      |           ~~~~~~~~~~~~~~~~~~^\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

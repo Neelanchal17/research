@@ -1,0 +1,30 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-17T15:46:04.646106",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "crash_consistency/new_feature_development/question_08",
+  "input_tokens": 1305,
+  "output_tokens": 1745,
+  "total_tokens": 3050,
+  "prompt_length": 5089,
+  "llm_response": {
+    "code": "/*\n * Revoke manager implementation \u2013 simplified version of jbd2 revoke handling.\n * The implementation follows the API described in the problem statement.\n */\n\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n\n/* Forward declarations of the structs are provided by the test harness */\n\nvoid rm_init(RevokeManager *rm)\n{\n    if (!rm)\n        return;\n    rm->revoke_count = 0;\n    rm->log_count = 0;\n    rm->next_lsn = 1;            /* start LSN numbering from 1 */\n    /* Clear the arrays for safety */\n    memset(rm->revokes, 0, sizeof(rm->revokes));\n    memset(rm->log, 0, sizeof(rm->log));\n}\n\nuint64_t rm_log_write(RevokeManager *rm, uint64_t block_id, const uint8_t *data)\n{\n    uint64_t lsn;\n\n    if (!rm || !data)\n        return 0;\n    if (rm->log_count >= MAX_LOG_ENTRIES)\n        return 0;   /* log full */\n\n    lsn = rm->next_lsn++;\n    LogEntry *le = &rm->log[rm->log_count];\n    le->lsn = lsn;\n    le->block_id = block_id;\n    le->is_revoke = false;\n    /* Copy up to 256 bytes \u2013 the caller guarantees data fits */\n    memcpy(le->data, data, sizeof(le->data));\n    rm->log_count++;\n    return lsn;\n}\n\nuint64_t rm_add_revoke(RevokeManager *rm, uint64_t block_id)\n{\n    uint64_t lsn;\n    if (!rm)\n        return 0;\n    if (rm->revoke_count >= MAX_REVOKES)\n        return 0;   /* too many revokes */\n\n    lsn = rm->next_lsn++;\n    RevokeRecord *rr = &rm->revokes[rm->revoke_count];\n    rr->block_id = block_id;\n    rr->revoke_lsn = lsn;\n    rm->revoke_count++;\n\n    /* Also log a revoke entry for completeness \u2013 ignore failure */\n    if (rm->log_count < MAX_LOG_ENTRIES) {\n        LogEntry *le = &rm->log[rm->log_count];\n        le->lsn = lsn;\n        le->block_id = block_id;\n        le->is_revoke = true;\n        memset(le->data, 0, sizeof(le->data));\n        rm->log_count++;\n    }\n    return lsn;\n}\n\nbool rm_is_revoked(RevokeManager *rm, uint64_t block_id, uint64_t write_lsn)\n{\n    int i;\n    if (!rm)\n        return false;\n    for (i = 0; i < rm->revoke_count; i++) {\n        if (rm->revokes[i].block_id == block_id) {\n            if (write_lsn < rm->revokes[i].revoke_lsn)\n                return true;    /* write predates revoke */\n            /* If there are multiple revokes for the same block, the\n               latest revoke LSN dominates \u2013 continue checking. */\n        }\n    }\n    return false;\n}\n\nint rm_replay_safe(RevokeManager *rm, void (*callback)(uint64_t, const uint8_t*))\n{\n    int i, replayed = 0;\n    if (!rm || !callback)\n        return 0;\n    for (i = 0; i < rm->log_count; i++) {\n        LogEntry *le = &rm->log[i];\n        if (le->is_revoke)\n            continue;   /* nothing to replay */\n        if (rm_is_revoked(rm, le->block_id, le->lsn))\n            continue;   /* skipped because of revoke */\n        callback(le->block_id, le->data);\n        replayed++;\n    }\n    return replayed;\n}\n\nvoid rm_clear_revokes(RevokeManager *rm)\n{\n    if (!rm)\n        return;\n    rm->revoke_count = 0;\n    memset(rm->revokes, 0, sizeof(rm->revokes));\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "correctness_score": 1.0,
+    "performance_score": 1.0,
+    "passed": 12,
+    "total": 12,
+    "compiled": true,
+    "student_time": 5.3e-05,
+    "reference_time": 5.3e-05,
+    "time_ratio": 1.0,
+    "output": "Test 1: Initialize revoke manager... PASS\nTest 2: Log writes... PASS\nTest 3: Add revoke... PASS\nTest 4: Revoked writes skipped in replay... PASS\nTest 5: Non-revoked writes replayed... PASS\nTest 6: Clear revokes allows replay... PASS\nTest 7: Multiple revokes on same block... PASS\nTest 8: Check revoke status... PASS\nTest 9: Stress test - 100 writes with selective revokes... PASS\nTest 10: LSN ordering - write after revoke still applies... PASS\nTest 11: Multiple blocks with interleaved revokes... PASS\nTest 12: Clear and re-revoke cycle... PASS\n\nScore: 12/12\nPERF_TIME: 0.000053\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

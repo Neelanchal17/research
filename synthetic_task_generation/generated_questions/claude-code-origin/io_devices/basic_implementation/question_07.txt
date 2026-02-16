@@ -1,0 +1,164 @@
+# Basic Implementation Question 7: Interrupt Coalescing
+**Type:** UNIT_TEST
+**Difficulty:** Hard
+**Topics:** I/O Devices, Interrupts, Performance
+**Language:** C
+
+**Task:**
+Implement an interrupt coalescing mechanism that batches multiple interrupts.
+
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+struct coalescer_stats {
+    uint64_t total_events;
+    uint64_t total_interrupts;
+};
+
+struct interrupt_coalescer {
+    uint32_t max_delay_us;      /* Maximum delay before generating interrupt */
+    uint32_t max_count;         /* Maximum events to batch */
+    uint32_t pending_count;     /* Current pending events */
+    uint64_t first_event_time;  /* Timestamp of first pending event */
+    bool has_pending;           /* Whether there are pending events */
+    struct coalescer_stats stats;
+};
+
+/* Initialize coalescer with:
+ * - max_delay_us: Maximum delay before generating interrupt
+ * - max_count: Maximum events to batch before forcing interrupt
+ */
+void coalescer_init(struct interrupt_coalescer *coal, uint32_t max_delay_us, uint32_t max_count);
+
+/* Record an event that would normally trigger an interrupt.
+ * Returns true if an interrupt should be generated now (max_count reached).
+ */
+bool coalescer_record_event(struct interrupt_coalescer *coal, uint64_t timestamp_us);
+
+/* Check if timeout has expired and interrupt should be generated.
+ * Returns true if interrupt needed (time since first event >= max_delay).
+ */
+bool coalescer_check_timeout(struct interrupt_coalescer *coal, uint64_t current_time_us);
+
+/* Return number of events pending (not yet generated interrupt). */
+uint32_t coalescer_get_pending_count(struct interrupt_coalescer *coal);
+
+/* Reset the coalescer after interrupt is handled. */
+void coalescer_reset(struct interrupt_coalescer *coal);
+
+/* Get statistics. Fills the stats structure. */
+void coalescer_get_stats(struct interrupt_coalescer *coal, struct coalescer_stats *stats);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+struct coalescer_stats {
+    uint64_t total_events;
+    uint64_t total_interrupts;
+};
+
+struct interrupt_coalescer {
+    uint32_t max_delay_us;
+    uint32_t max_count;
+    uint32_t pending_count;
+    uint64_t first_event_time;
+    bool has_pending;
+    struct coalescer_stats stats;
+};
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    struct interrupt_coalescer coal;
+    struct coalescer_stats stats;
+    int passed = 0;
+
+    /* max_delay=100us, max_count=5 */
+    coalescer_init(&coal, 100, 5);
+
+    /* Test 1: First 4 events should not trigger interrupt */
+    bool all_false = true;
+    for (int i = 0; i < 4; i++) {
+        if (coalescer_record_event(&coal, i * 10)) {
+            all_false = false;
+        }
+    }
+    if (all_false) {
+        printf("Test 1 (no early interrupt): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (no early interrupt): FAIL\n");
+    }
+
+    /* Test 2: 5th event should trigger interrupt (max_count reached) */
+    if (coalescer_record_event(&coal, 40)) {
+        printf("Test 2 (max_count trigger): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (max_count trigger): FAIL\n");
+    }
+
+    /* Test 3: Pending count should be 5 */
+    if (coalescer_get_pending_count(&coal) == 5) {
+        printf("Test 3 (pending count): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (pending count): FAIL (count=%u)\n", coalescer_get_pending_count(&coal));
+    }
+
+    /* Test 4: Reset and test timeout - not yet expired */
+    coalescer_reset(&coal);
+    coalescer_record_event(&coal, 1000);
+    if (!coalescer_check_timeout(&coal, 1050)) {
+        printf("Test 4 (timeout not expired): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (timeout not expired): FAIL\n");
+    }
+
+    /* Test 5: Timeout should be expired at 100us */
+    if (coalescer_check_timeout(&coal, 1100)) {
+        printf("Test 5 (timeout expired): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (timeout expired): FAIL\n");
+    }
+
+    /* Test 6: Test statistics */
+    coalescer_reset(&coal);
+    for (int i = 0; i < 10; i++) {
+        coalescer_record_event(&coal, 2000 + i);
+    }
+    coalescer_get_stats(&coal, &stats);
+    if (stats.total_events >= 10) {
+        printf("Test 6 (statistics): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (statistics): FAIL (events=%lu)\n", (unsigned long)stats.total_events);
+    }
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 6/6 (100%)

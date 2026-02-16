@@ -1,0 +1,40 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-16T04:05:12.958860",
+  "model": "qwen3-coder-480b",
+  "run_timestamp": "20260116_035156",
+  "question_path": "data_integrity/performance_optimizations/question_03",
+  "input_tokens": 891,
+  "output_tokens": 1982,
+  "total_tokens": 2873,
+  "prompt_length": 3644,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n#define CACHE_BITS 14\n#define MAX_CACHE_ENTRIES (1 << CACHE_BITS)\n#define DEFAULT_TTL_JIFFIES 60000  // 60 seconds assuming HZ=1000\n\n// Simulated sector_t and jiffies for userspace\ntypedef uint64_t sector_t;\nstatic unsigned long jiffies = 0;\n\nstruct checksum_cache_entry {\n    struct hlist_node node;\n    struct rcu_head rcu;\n    sector_t sector;\n    uint32_t checksum;\n    unsigned long verified_jiffies;\n};\n\nstruct hlist_head {\n    struct hlist_node *first;\n};\n\nstruct hlist_node {\n    struct hlist_node *next, **pprev;\n};\n\nstruct rcu_head {\n    void (*func)(struct rcu_head *head);\n};\n\nstruct checksum_cache {\n    struct hlist_head table[MAX_CACHE_ENTRIES];\n    // In a real kernel implementation, this would be a spinlock\n    // For this exercise, we'll manage concurrency at a higher level\n    int max_entries;\n    unsigned long ttl_jiffies;\n    int current_entries;\n};\n\n// Hash function - simplified version of hash_64\nstatic inline uint32_t hash_64(uint64_t val, unsigned int bits) {\n    val ^= val >> 33;\n    val *= 0xff51afd7ed558ccdULL;\n    val ^= val >> 33;\n    val *= 0xc4ceb9fe1a85ec53ULL;\n    val ^= val >> 33;\n    return val & ((1 << bits) - 1);\n}\n\n// RCU simulation functions\nstatic inline void rcu_read_lock(void) {}\nstatic inline void rcu_read_unlock(void) {}\n\n// hlist helpers\nstatic inline void INIT_HLIST_HEAD(struct hlist_head *h) {\n    h->first = NULL;\n}\n\nstatic inline int hlist_empty(const struct hlist_head *h) {\n    return !h->first;\n}\n\nstatic inline void hlist_add_head(struct hlist_node *n, struct hlist_head *h) {\n    struct hlist_node *first = h->first;\n    n->next = first;\n    if (first)\n        first->pprev = &n->next;\n    h->first = n;\n    n->pprev = &h->first;\n}\n\nstatic inline void __hlist_del(struct hlist_node *n) {\n    struct hlist_node *next = n->next;\n    struct hlist_node **pprev = n->pprev;\n    *pprev = next;\n    if (next)\n        next->pprev = pprev;\n}\n\nstatic inline void hlist_del(struct hlist_node *n) {\n    __hlist_del(n);\n    n->next = NULL;\n    n->pprev = NULL;\n}\n\n#define hlist_entry(ptr, type, member) container_of(ptr,type,member)\n\n#define container_of(ptr, type, member) ({          \\\n    void *__mptr = (void *)(ptr);                    \\\n    ((type *)(__mptr - offsetof(type, member))); })\n\n#define offsetof(TYPE, MEMBER) ((size_t) &((TYPE *)0)->MEMBER)\n\n#define hlist_for_each_entry_rcu(pos, head, member)                 \\\n    for (pos = hlist_entry_safe((head)->first, typeof(*(pos)), member); \\\n         pos;                                                       \\\n         pos = hlist_entry_safe((pos)->member.next, typeof(*(pos)), member))\n\n#define hlist_entry_safe(ptr, type, member) \\\n    ({ typeof(ptr) ____ptr = (ptr); ____ptr ? hlist_entry(____ptr, type, member) : NULL; })\n\n// Cache entry free function\nstatic void cache_entry_free_rcu(struct rcu_head *rcu) {\n    struct checksum_cache_entry *entry = container_of(rcu, struct checksum_cache_entry, rcu);\n    free(entry);\n}\n\n// Call RCU simulation - in kernel would defer freeing until all readers finish\nstatic void call_rcu(struct rcu_head *head, void (*func)(struct rcu_head *head)) {\n    head->func = func;\n    func(head); // In userspace, call immediately\n}\n\n// Time comparison\nstatic inline int time_before(unsigned long a, unsigned long b) {\n    return (long)(a - b) < 0;\n}\n\n// Initialize the cache\nint checksum_cache_init(struct checksum_cache *cache, int max_entries) {\n    if (!cache)\n        return -EINVAL;\n        \n    for (int i = 0; i < MAX_CACHE_ENTRIES; i++) {\n        INIT_HLIST_HEAD(&cache->table[i]);\n    }\n    \n    cache->max_entries = max_entries > 0 ? max_entries : MAX_CACHE_ENTRIES;\n    cache->ttl_jiffies = DEFAULT_TTL_JIFFIES;\n    cache->current_entries = 0;\n    \n    return 0;\n}\n\n// Lookup function\nstatic struct checksum_cache_entry *cache_lookup(\n    struct checksum_cache *cache, sector_t sector)\n{\n    struct checksum_cache_entry *entry;\n    uint32_t hash = hash_64(sector, CACHE_BITS);\n\n    rcu_read_lock();\n    hlist_for_each_entry_rcu(entry, &cache->table[hash], node) {\n        if (entry->sector == sector) {\n            if (time_before(jiffies, entry->verified_jiffies + cache->ttl_jiffies)) {\n                rcu_read_unlock();\n                return entry;  /* Cache hit */\n            }\n        }\n    }\n    rcu_read_unlock();\n    return NULL;  /* Cache miss */\n}\n\n// Insert or update an entry in the cache\nint cache_insert(struct checksum_cache *cache, sector_t sector, uint32_t checksum) {\n    struct checksum_cache_entry *entry;\n    uint32_t hash = hash_64(sector, CACHE_BITS);\n    \n    // Check if entry already exists\n    entry = cache_lookup(cache, sector);\n    if (entry) {\n        // Update existing entry\n        entry->checksum = checksum;\n        entry->verified_jiffies = jiffies;\n        return 0;\n    }\n    \n    // Create new entry\n    entry = malloc(sizeof(*entry));\n    if (!entry)\n        return -ENOMEM;\n        \n    entry->sector = sector;\n    entry->checksum = checksum;\n    entry->verified_jiffies = jiffies;\n    \n    // Add to hash table\n    hlist_add_head(&entry->node, &cache->table[hash]);\n    cache->current_entries++;\n    \n    return 0;\n}\n\n// Invalidate cache entry on write\nstatic void cache_invalidate(struct checksum_cache *cache, sector_t sector)\n{\n    struct checksum_cache_entry *entry, *tmp;\n    uint32_t hash = hash_64(sector, CACHE_BITS);\n    struct hlist_head *head = &cache->table[hash];\n    \n    // Iterate through the list to find and remove the entry\n    struct hlist_node *pos, *n;\n    \n    for (pos = head->first; pos; pos = n) {\n        n = pos->next;\n        entry = hlist_entry(pos, struct checksum_cache_entry, node);\n        \n        if (entry->sector == sector) {\n            hlist_del(&entry->node);\n            call_rcu(&entry->rcu, cache_entry_free_rcu);\n            cache->current_entries--;\n            break;\n        }\n    }\n}\n\n// Function to simulate time passing\nvoid advance_time(unsigned long ticks) {\n    jiffies += ticks;\n}\n\n// Cleanup function\nvoid checksum_cache_destroy(struct checksum_cache *cache) {\n    if (!cache)\n        return;\n        \n    for (int i = 0; i < MAX_CACHE_ENTRIES; i++) {\n        struct checksum_cache_entry *entry, *tmp;\n        struct hlist_node *pos, *n;\n        \n        for (pos = cache->table[i].first; pos; pos = n) {\n            n = pos->next;\n            entry = hlist_entry(pos, struct checksum_cache_entry, node);\n            hlist_del(&entry->node);\n            free(entry);\n        }\n    }\n    \n    cache->current_entries = 0;\n}"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "cache_design_covered": true,
+    "invalidation_covered": true,
+    "performance_covered": false,
+    "cache_keywords_found": [
+      "cache",
+      "ttl",
+      "max_entries",
+      "hit",
+      "miss",
+      "lookup",
+      "hash"
+    ],
+    "invalidation_keywords_found": [
+      "invalidat",
+      "write",
+      "update",
+      "remove"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "error_traceback": null
+}

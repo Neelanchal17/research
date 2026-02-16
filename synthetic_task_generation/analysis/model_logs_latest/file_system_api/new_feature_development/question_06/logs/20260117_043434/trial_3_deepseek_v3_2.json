@@ -1,0 +1,46 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T06:43:26.711948",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260117_043434",
+  "question_path": "file_system_api/new_feature_development/question_06",
+  "input_tokens": 1691,
+  "output_tokens": 4156,
+  "total_tokens": 5847,
+  "prompt_length": 6409,
+  "llm_response": {
+    "code": "#include <errno.h>\n#include <string.h>\n\nstatic quota_entry_t *find_or_create_entry(quota_system_t *qs, s32 type, s32 id, bool create) {\n    quota_entry_t *free_slot = NULL;\n    \n    for (int i = 0; i < MAX_QUOTAS; i++) {\n        quota_entry_t *entry = &qs->quotas[i];\n        \n        if (entry->in_use && entry->type == type && entry->id == id) {\n            return entry;\n        }\n        \n        if (create && !entry->in_use && free_slot == NULL) {\n            free_slot = entry;\n        }\n    }\n    \n    return create ? free_slot : NULL;\n}\n\nstatic quota_entry_t *find_entry(quota_system_t *qs, s32 type, s32 id) {\n    return find_or_create_entry(qs, type, id, false);\n}\n\nvoid quota_init(quota_system_t *qs, time_t grace_period) {\n    if (!qs) return;\n    \n    memset(qs, 0, sizeof(quota_system_t));\n    qs->grace_period = grace_period;\n}\n\nint quota_set_limits(quota_system_t *qs, s32 type, s32 id, u64 block_soft, u64 block_hard, \n                     u64 inode_soft, u64 inode_hard) {\n    if (!qs) return -EINVAL;\n    if (type != QUOTA_USER && type != QUOTA_GROUP) return -EINVAL;\n    if (block_soft > block_hard || inode_soft > inode_hard) return -EINVAL;\n    \n    quota_entry_t *entry = find_or_create_entry(qs, type, id, true);\n    if (!entry) return -ENOSPC;\n    \n    entry->type = type;\n    entry->id = id;\n    entry->block_soft = block_soft;\n    entry->block_hard = block_hard;\n    entry->inode_soft = inode_soft;\n    entry->inode_hard = inode_hard;\n    entry->in_use = true;\n    \n    return 0;\n}\n\nint quota_check_alloc(quota_system_t *qs, s32 type, s32 id, u64 blocks, u64 inodes) {\n    if (!qs) return -EINVAL;\n    \n    quota_entry_t *entry = find_entry(qs, type, id);\n    if (!entry) return 0;  // No quota set means unlimited\n    \n    if (entry->block_hard > 0 && (entry->blocks_used + blocks) > entry->block_hard)\n        return -EDQUOT;\n    \n    if (entry->inode_hard > 0 && (entry->inodes_used + inodes) > entry->inode_hard)\n        return -EDQUOT;\n    \n    return 0;\n}\n\nvoid quota_record_alloc(quota_system_t *qs, s32 type, s32 id, u64 blocks, u64 inodes) {\n    if (!qs) return;\n    \n    quota_entry_t *entry = find_entry(qs, type, id);\n    if (!entry) return;  // No quota to track\n    \n    entry->blocks_used += blocks;\n    entry->inodes_used += inodes;\n    \n    // Set grace timers if soft limit exceeded\n    if (entry->block_soft > 0 && entry->blocks_used > entry->block_soft && entry->block_grace == 0) {\n        entry->block_grace = time(NULL) + qs->grace_period;\n    }\n    \n    if (entry->inode_soft > 0 && entry->inodes_used > entry->inode_soft && entry->inode_grace == 0) {\n        entry->inode_grace = time(NULL) + qs->grace_period;\n    }\n}\n\nvoid quota_record_free(quota_system_t *qs, s32 type, s32 id, u64 blocks, u64 inodes) {\n    if (!qs) return;\n    \n    quota_entry_t *entry = find_entry(qs, type, id);\n    if (!entry) return;\n    \n    // Prevent underflow\n    if (entry->blocks_used >= blocks) {\n        entry->blocks_used -= blocks;\n    } else {\n        entry->blocks_used = 0;\n    }\n    \n    if (entry->inodes_used >= inodes) {\n        entry->inodes_used -= inodes;\n    } else {\n        entry->inodes_used = 0;\n    }\n    \n    // Clear grace timers if below soft limit\n    if (entry->block_soft > 0 && entry->blocks_used <= entry->block_soft) {\n        entry->block_grace = 0;\n    }\n    \n    if (entry->inode_soft > 0 && entry->inodes_used <= entry->inode_soft) {\n        entry->inode_grace = 0;\n    }\n}\n\nbool quota_over_soft(quota_system_t *qs, s32 type, s32 id) {\n    if (!qs) return false;\n    \n    quota_entry_t *entry = find_entry(qs, type, id);\n    if (!entry) return false;\n    \n    time_t now = time(NULL);\n    \n    // Check if over soft limit and grace period expired\n    if (entry->block_soft > 0 && entry->blocks_used > entry->block_soft) {\n        if (entry->block_grace == 0 || entry->block_grace > now) {\n            return true;\n        }\n    }\n    \n    if (entry->inode_soft > 0 && entry->inodes_used > entry->inode_soft) {\n        if (entry->inode_grace == 0 || entry->inode_grace > now) {\n            return true;\n        }\n    }\n    \n    return false;\n}\n\nvoid quota_get_usage(quota_system_t *qs, s32 type, s32 id, u64 *blocks, u64 *inodes) {\n    if (!qs || !blocks || !inodes) return;\n    \n    quota_entry_t *entry = find_entry(qs, type, id);\n    if (entry) {\n        *blocks = entry->blocks_used;\n        *inodes = entry->inodes_used;\n    } else {\n        *blocks = 0;\n        *inodes = 0;\n    }\n}"
+  },
+  "score": 0.2333333333333333,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.2333333333333333,
+    "compiled": true,
+    "tests_passed": 4,
+    "tests_total": 12,
+    "passed_tests": [
+      "set quotas",
+      "within limits",
+      "group quota",
+      "stress 500 ops"
+    ],
+    "failed_tests": [
+      "usage tracking",
+      "hard limit",
+      "soft limit",
+      "free space",
+      "tracking accuracy",
+      "soft limit state",
+      "hard boundary",
+      "user+group check"
+    ],
+    "correctness_score": 0.3333333333333333,
+    "performance_score": 0.0,
+    "student_time": 0.018736,
+    "reference_time": 0.006087,
+    "performance_ratio": 3.0780351568917363,
+    "output": "Test 1 (set quotas): PASS\nTest 2 (within limits): PASS\nTest 3 (usage tracking): FAIL\nTest 4 (hard limit): FAIL\nTest 5 (soft limit): FAIL\nTest 6 (free space): FAIL (blocks=0)\nTest 7 (group quota): PASS\nTest 8 (stress 500 ops): PASS\nTest 9 (tracking accuracy): FAIL (blocks=0, inodes=0)\nTest 10 (soft limit state): FAIL\nTest 11 (hard boundary): FAIL\nTest 12 (user+group check): FAIL\nScore: 4/12\nPERF_TIME: 0.018736\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

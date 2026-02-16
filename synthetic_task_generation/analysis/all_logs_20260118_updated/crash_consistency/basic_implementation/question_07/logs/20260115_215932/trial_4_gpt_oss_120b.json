@@ -1,0 +1,25 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-15T22:44:47.376759",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260115_215932",
+  "question_path": "crash_consistency/basic_implementation/question_07",
+  "input_tokens": 815,
+  "output_tokens": 1781,
+  "total_tokens": 2596,
+  "prompt_length": 3018,
+  "llm_response": {
+    "code": "/*\n * WAL (Write-Ahead Log) implementation \u2013 in\u2011memory version.\n * The functions operate on the pre\u2011declared WALWriter structure.\n * No kernel headers are used; only standard C library facilities.\n */\n\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/* Return the last LSN that has been written to the log. */\nint wal_get_last_lsn(WALWriter *wal)\n{\n    if (!wal)\n        return -EINVAL;\n    return wal->last_lsn;\n}\n\n/* Initialise a WALWriter instance.  All fields are zeroed; the log_path\n * argument is accepted for API compatibility but not stored because the\n * structure does not contain a field for it.\n */\nvoid wal_init(WALWriter *wal, const char *log_path)\n{\n    (void)log_path; /* unused */\n    if (!wal)\n        return;\n    wal->record_count = 0;\n    wal->last_lsn = 0;\n    wal->truncate_lsn = 0;\n    /* Zero out the record array for safety. */\n    memset(wal->records, 0, sizeof(wal->records));\n}\n\n/* Read up to 'max' records starting at or after 'start_lsn'.\n * The function fills the caller\u2011provided 'out' array with copies of the\n * internal records.  It returns the number of records copied, or a negative\n * error code on failure.\n */\nint wal_read_from_lsn(WALWriter *wal, int start_lsn, WALRecord *out, int max)\n{\n    int i, copied = 0;\n\n    if (!wal || !out || max <= 0)\n        return -EINVAL;\n\n    /* Locate the first record whose LSN is >= start_lsn and also >=\n     * wal->truncate_lsn (records earlier than truncate_lsn are considered\n     * removed).\n     */\n    for (i = 0; i < wal->record_count && copied < max; ++i) {\n        if (wal->records[i].lsn < start_lsn)\n            continue;\n        if (wal->records[i].lsn < wal->truncate_lsn)\n            continue;\n        out[copied++] = wal->records[i];\n    }\n\n    return copied;\n}\n\n/* Truncate (remove) all records with LSN less than the supplied 'lsn'.\n * The remaining records are compacted towards the beginning of the array.\n * The function returns true if any records were removed, false otherwise.\n */\nbool wal_truncate_before(WALWriter *wal, int lsn)\n{\n    int i, new_start = 0;\n\n    if (!wal)\n        return false;\n\n    /* Find the first record whose LSN is >= lsn. */\n    for (i = 0; i < wal->record_count; ++i) {\n        if (wal->records[i].lsn >= lsn) {\n            new_start = i;\n            break;\n        }\n    }\n    if (i == wal->record_count) {\n        /* All records are older than lsn \u2013 truncate everything. */\n        new_start = wal->record_count;\n    }\n\n    if (new_start == 0) {\n        wal->truncate_lsn = lsn;\n        return false; /* nothing removed */\n    }\n\n    /* Shift the surviving records to the front of the array. */\n    if (new_start < wal->record_count) {\n        memmove(wal->records, wal->records + new_start,\n                (wal->record_count - new_start) * sizeof(WALRecord));\n    }\n    wal->record_count -= new_start;\n    wal->truncate_lsn = lsn;\n    return true;\n}\n\n/* Write a new record to the WAL.  The record must have an LSN greater than\n * any previously written LSN, and there must be space in the internal buffer.\n * The function returns 0 on success, or a negative errno on failure.\n */\nint wal_write_record(WALWriter *wal, int lsn, const char *record_type,\n                     const uint8_t *data, size_t len)\n{\n    WALRecord *rec;\n\n    if (!wal || !record_type || (len > 0 && !data))\n        return -EINVAL;\n\n    if (wal->record_count >= MAX_RECORDS)\n        return -ENOSPC;\n\n    if (lsn <= wal->last_lsn)\n        return -EINVAL; /* LSN must increase monotonically */\n\n    rec = &wal->records[wal->record_count];\n    rec->lsn = lsn;\n    /* Safely copy the record type string (max 31 chars + null). */\n    strncpy(rec->record_type, record_type, sizeof(rec->record_type) - 1);\n    rec->record_type[sizeof(rec->record_type) - 1] = '\\0';\n\n    if (len > MAX_DATA_SIZE)\n        len = MAX_DATA_SIZE; /* truncate excess data */\n    if (len > 0)\n        memcpy(rec->data, data, len);\n    rec->data_len = len;\n\n    wal->record_count++;\n    wal->last_lsn = lsn;\n    return 0;\n}\n"
+  },
+  "score": 0.6,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6,
+    "passed": 3,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Write record... FAIL\nTest 2: Second record... FAIL\nTest 3: Get last LSN... PASS\nTest 4: Read records... PASS\nTest 5: Truncation... PASS\n\nScore: 3/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

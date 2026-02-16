@@ -1,0 +1,46 @@
+{
+  "trial": 3,
+  "timestamp": "2026-01-17T15:25:34.830359",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260117_150344",
+  "question_path": "file_system_api/new_feature_development/question_07",
+  "input_tokens": 1483,
+  "output_tokens": 2302,
+  "total_tokens": 3785,
+  "prompt_length": 5922,
+  "llm_response": {
+    "code": "#include <errno.h>\n#include <string.h>\n#include <time.h>\n\n/* Helper to locate a file entry */\nstatic int find_file_idx(version_system_t *vs, u32 inode)\n{\n    for (int i = 0; i < vs->file_count; ++i) {\n        if (vs->files[i].in_use && (u32)vs->files[i].inode == inode)\n            return i;\n    }\n    return -1;\n}\n\n/* Helper to allocate a new file entry */\nstatic int allocate_file(version_system_t *vs, u32 inode)\n{\n    if (vs->file_count >= MAX_FILES)\n        return -1; /* no space for new file */\n    int idx = vs->file_count;\n    versioned_file_t *vf = &vs->files[idx];\n    memset(vf, 0, sizeof(*vf));\n    vf->inode = (int)inode;\n    vf->in_use = true;\n    vf->version_count = 0;\n    vf->current_version = -1;\n    vs->file_count++;\n    return idx;\n}\n\nvoid version_init(version_system_t *vs, int max_versions)\n{\n    if (!vs)\n        return;\n    if (max_versions < 1)\n        max_versions = 1;\n    if (max_versions > MAX_VERSIONS)\n        max_versions = MAX_VERSIONS;\n    memset(vs, 0, sizeof(*vs));\n    vs->max_versions = max_versions;\n    vs->file_count = 0;\n}\n\ns32 version_create(version_system_t *vs, u32 inode, const char *data, size_t size)\n{\n    if (!vs || !data)\n        return -EINVAL;\n    if (size > MAX_DATA_SIZE)\n        size = MAX_DATA_SIZE; /* truncate to permitted size */\n\n    int idx = find_file_idx(vs, inode);\n    if (idx < 0) {\n        idx = allocate_file(vs, inode);\n        if (idx < 0)\n            return -ENOSPC; /* no room for a new file entry */\n    }\n\n    versioned_file_t *vf = &vs->files[idx];\n    if (vf->version_count >= vs->max_versions)\n        return -ENOSPC; /* per\u2011file version limit reached */\n\n    int new_ver_num = (vf->current_version < 0) ? 1 : vf->current_version + 1;\n    file_version_t *ver = &vf->versions[vf->version_count];\n    ver->version_num = new_ver_num;\n    ver->timestamp = time(NULL);\n    ver->size = size;\n    memcpy(ver->data, data, size);\n\n    vf->version_count++;\n    vf->current_version = new_ver_num;\n\n    return new_ver_num;\n}\n\nssize_t version_get(version_system_t *vs, u32 inode, s32 version, char *buf, size_t size)\n{\n    if (!vs || !buf)\n        return -EINVAL;\n\n    int idx = find_file_idx(vs, inode);\n    if (idx < 0)\n        return -ENOENT;\n\n    versioned_file_t *vf = &vs->files[idx];\n    for (int i = 0; i < vf->version_count; ++i) {\n        if (vf->versions[i].version_num == version) {\n            size_t copy_sz = (size < vf->versions[i].size) ? size : vf->versions[i].size;\n            memcpy(buf, vf->versions[i].data, copy_sz);\n            return (ssize_t)copy_sz;\n        }\n    }\n    return -ENOENT;\n}\n\nint version_revert(version_system_t *vs, u32 inode, s32 version)\n{\n    if (!vs)\n        return -EINVAL;\n\n    int idx = find_file_idx(vs, inode);\n    if (idx < 0)\n        return -ENOENT;\n\n    versioned_file_t *vf = &vs->files[idx];\n    for (int i = 0; i < vf->version_count; ++i) {\n        if (vf->versions[i].version_num == version) {\n            vf->current_version = version;\n            return 0;\n        }\n    }\n    return -ENOENT;\n}\n\ns32 version_prune(version_system_t *vs, u32 inode, s32 before_version)\n{\n    if (!vs)\n        return -EINVAL;\n\n    int idx = find_file_idx(vs, inode);\n    if (idx < 0)\n        return 0; /* nothing to prune */\n\n    versioned_file_t *vf = &vs->files[idx];\n    int write = 0;\n    for (int read = 0; read < vf->version_count; ++read) {\n        if (vf->versions[read].version_num >= before_version) {\n            if (write != read)\n                vf->versions[write] = vf->versions[read];\n            ++write;\n        }\n    }\n    int deleted = vf->version_count - write;\n    vf->version_count = write;\n\n    /* Adjust current_version if it was removed */\n    if (vf->current_version < before_version) {\n        if (vf->version_count == 0) {\n            vf->current_version = -1;\n        } else {\n            int maxv = vf->versions[0].version_num;\n            for (int i = 1; i < vf->version_count; ++i)\n                if (vf->versions[i].version_num > maxv)\n                    maxv = vf->versions[i].version_num;\n            vf->current_version = maxv;\n        }\n    }\n    return (s32)deleted;\n}\n\ns32 version_current(version_system_t *vs, u32 inode)\n{\n    if (!vs)\n        return -EINVAL;\n    int idx = find_file_idx(vs, inode);\n    if (idx < 0)\n        return -1;\n    versioned_file_t *vf = &vs->files[idx];\n    if (vf->version_count == 0)\n        return -1;\n    return vf->current_version;\n}\n\ns32 version_count(version_system_t *vs, u32 inode)\n{\n    if (!vs)\n        return -EINVAL;\n    int idx = find_file_idx(vs, inode);\n    if (idx < 0)\n        return 0;\n    return vs->files[idx].version_count;\n}\n"
+  },
+  "score": 0.8833333333333333,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.8833333333333333,
+    "compiled": true,
+    "tests_passed": 10,
+    "tests_total": 12,
+    "passed_tests": [
+      "create version",
+      "multiple versions",
+      "get version",
+      "current version",
+      "revert",
+      "prune",
+      "stress 500 ops",
+      "prune correctness",
+      "version continuity",
+      "non-existent version"
+    ],
+    "failed_tests": [
+      "independent files",
+      "revert semantics"
+    ],
+    "correctness_score": 0.8333333333333334,
+    "performance_score": 1.0,
+    "student_time": 3.264286,
+    "reference_time": 3.310318,
+    "performance_ratio": 0.986094387306597,
+    "output": "Test 1 (create version): PASS\nTest 2 (multiple versions): PASS\nTest 3 (get version): PASS\nTest 4 (current version): PASS\nTest 5 (revert): PASS\nTest 6 (prune): PASS\nTest 7 (independent files): FAIL\nTest 8 (stress 500 ops): PASS\nTest 9 (revert semantics): FAIL\nTest 10 (prune correctness): PASS\nTest 11 (version continuity): PASS\nTest 12 (non-existent version): PASS\nScore: 10/12\nPERF_TIME: 3.264286\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

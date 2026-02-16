@@ -1,0 +1,25 @@
+{
+  "trial": 1,
+  "timestamp": "2026-01-14T14:38:08.910284",
+  "model": "sglang-qwen3-thinker",
+  "run_timestamp": "20260114_115153",
+  "question_path": "crash_consistency/new_feature_development/question_04",
+  "input_tokens": 945,
+  "output_tokens": 1501,
+  "total_tokens": 2446,
+  "prompt_length": 3675,
+  "llm_response": {
+    "code": "#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n\nvoid rrm_init(RedoRecoveryMgr *rm)\n{\n\trm->log_count = 0;\n\trm->next_lsn = 1;\n\trm->active_count = 0;\n\trm->last_checkpoint_lsn = 0;\n\tmemset(rm->disk, 0, sizeof(rm->disk));\n}\n\nint rrm_begin_txn(RedoRecoveryMgr *rm)\n{\n\tif (rm->active_count >= MAX_ACTIVE_TXNS)\n\t\treturn -1;\n\n\tint tid = 0;\n\twhile (tid < MAX_ACTIVE_TXNS && rm->active_txns[tid].active)\n\t\ttid++;\n\n\tif (tid == MAX_ACTIVE_TXNS)\n\t\treturn -1;\n\n\tActiveTxn *txn = &rm->active_txns[tid];\n\ttxn->txn_id = tid;\n\ttxn->active = true;\n\ttxn->first_lsn = rm->next_lsn;\n\ttxn->last_lsn = rm->next_lsn;\n\n\tLogRecord *rec = &rm->log[rm->log_count % MAX_LOG_ENTRIES];\n\trec->lsn = rm->next_lsn++;\n\trec->type = LOG_BEGIN;\n\trec->txn_id = tid;\n\trec->block_id = -1;\n\trec->prev_lsn = 0;\n\n\trm->log_count++;\n\trm->active_count++;\n\n\treturn tid;\n}\n\nuint64_t rrm_log_write(RedoRecoveryMgr *rm, int t, int block_id, const uint8_t *after_data)\n{\n\tif (t < 0 || t >= MAX_ACTIVE_TXNS || !rm->active_txns[t].active)\n\t\treturn 0;\n\n\tint idx = rm->log_count % MAX_LOG_ENTRIES;\n\tLogRecord *rec = &rm->log[idx];\n\n\trec->lsn = rm->next_lsn++;\n\trec->type = LOG_WRITE;\n\trec->txn_id = t;\n\trec->block_id = block_id;\n\tmemcpy(rec->after_image, after_data, BLOCK_SIZE);\n\trec->prev_lsn = rm->active_txns[t].last_lsn;\n\n\trm->active_txns[t].last_lsn = rec->lsn;\n\trm->log_count++;\n\n\treturn rec->lsn;\n}\n\nbool rrm_commit(RedoRecoveryMgr *rm, int t)\n{\n\tif (t < 0 || t >= MAX_ACTIVE_TXNS || !rm->active_txns[t].active)\n\t\treturn false;\n\n\tint idx = rm->log_count % MAX_LOG_ENTRIES;\n\tLogRecord *rec = &rm->log[idx];\n\n\trec->lsn = rm->next_lsn++;\n\trec->type = LOG_COMMIT;\n\trec->txn_id = t;\n\trec->block_id = -1;\n\trec->prev_lsn = rm->active_txns[t].last_lsn;\n\n\tmemset(rec->after_image, 0, BLOCK_SIZE);\n\n\trm->active_txns[t].last_lsn = rec->lsn;\n\trm->log_count++;\n\n\trm->active_txns[t].active = false;\n\trm->active_count--;\n\n\treturn true;\n}\n\nbool rrm_abort(RedoRecoveryMgr *rm, int t)\n{\n\tif (t < 0 || t >= MAX_ACTIVE_TXNS || !rm->active_txns[t].active)\n\t\treturn false;\n\n\tint idx = rm->log_count % MAX_LOG_ENTRIES;\n\tLogRecord *rec = &rm->log[idx];\n\n\trec->lsn = rm->next_lsn++;\n\trec->type = LOG_ABORT;\n\trec->txn_id = t;\n\trec->block_id = -1;\n\trec->prev_lsn = rm->active_txns[t].last_lsn;\n\n\tmemset(rec->after_image, 0, BLOCK_SIZE);\n\n\trm->active_txns[t].active = false;\n\trm->active_count--;\n\n\treturn true;\n}\n\nvoid rrm_checkpoint(RedoRecoveryMgr *rm)\n{\n\tint idx = rm->log_count % MAX_LOG_ENTRIES;\n\tLogRecord *rec = &rm->log[idx];\n\n\trec->lsn = rm->next_lsn++;\n\trec->type = LOG_CHECKPOINT;\n\trec->txn_id = -1;\n\trec->block_id = -1;\n\trec->prev_lsn = rm->last_checkpoint_lsn;\n\n\tmemset(rec->after_image, 0, BLOCK_SIZE);\n\n\trm->last_checkpoint_lsn = rec->lsn;\n\trm->log_count++;\n}\n\nint rrm_recover(RedoRecoveryMgr *rm)\n{\n\tint recovered = 0;\n\tuint64_t min_lsn = rm->next_lsn;\n\n\tfor (int i = 0; i < rm->active_count; i++) {\n\t\tif (rm->active_txns[i].first_lsn < min_lsn)\n\t\t\tmin_lsn = rm->active_txns[i].first_lsn;\n\t}\n\n\tfor (int i = 0; i < rm->log_count; i++) {\n\t\tLogRecord *rec = &rm->log[i];\n\n\t\tif (rec->lsn < min_lsn)\n\t\t\tcontinue;\n\n\t\tif (rec->type == LOG_WRITE && rec->lsn > rm->last_checkpoint_lsn) {\n\t\t\tmemcpy(rm->disk[rec->block_id], rec->after_image, BLOCK_SIZE);\n\t\t\trecovered++;\n\t\t}\n\n\t\tif (rec->type == LOG_COMMIT) {\n\t\t\tActiveTxn *txn = &rm->active_txns[rec->txn_id];\n\t\t\ttxn->active = false;\n\t\t}\n\t}\n\n\trm->active_count = 0;\n\treturn recovered;\n}\n\nbool rrm_read_block(RedoRecoveryMgr *rm, int block_id, uint8_t *out_buf)\n{\n\tif (block_id < 0 || block_id >= 1024)\n\t\treturn false;\n\n\tmemcpy(out_buf, rm->disk[block_id], BLOCK_SIZE);\n\treturn true;\n}"
+  },
+  "score": 0.6666666666666666,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6666666666666666,
+    "passed": 4,
+    "total": 6,
+    "compiled": true,
+    "output": "Test 1: Initialize recovery manager... FAIL\nTest 2: Begin transaction... PASS\nTest 3: Log write and commit... PASS\nTest 4: Committed data visible after recovery... FAIL\nTest 5: Aborted transaction not recovered... PASS\nTest 6: Checkpoint recorded... PASS\n\nScore: 4/6\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

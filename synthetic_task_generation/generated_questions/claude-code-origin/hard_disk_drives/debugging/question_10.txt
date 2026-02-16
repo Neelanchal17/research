@@ -1,0 +1,135 @@
+# Debugging Question 10: Disk Cache Write-Back Bug
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** Hard Disk Drive, Caching, Data Integrity
+**Language:** C
+
+**Context:**
+This disk cache has data integrity bugs: eviction doesn't handle write failures, and flush doesn't clear dirty flag.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #define CACHE_SIZE 16
+  3
+  4  typedef struct {
+  5      int track;
+  6      int data;
+  7      int dirty;
+  8      int valid;
+  9  } cache_entry_t;
+ 10
+ 11  typedef struct {
+ 12      cache_entry_t entries[CACHE_SIZE];
+ 13      int (*write_disk)(int track, int data);
+ 14  } disk_cache_t;
+ 15
+ 16  int evict_entry(disk_cache_t *c, int idx) {
+ 17      if (c->entries[idx].valid && c->entries[idx].dirty) {
+ 18          c->write_disk(c->entries[idx].track, c->entries[idx].data);
+ 19          /* BUG: no error check - data lost if write fails */
+ 20      }
+ 21      c->entries[idx].valid = 0;
+ 22      c->entries[idx].dirty = 0;  /* BUG: clears even if write failed */
+ 23      return 0;
+ 24  }
+ 25
+ 26  int flush_cache(disk_cache_t *c) {
+ 27      for (int i = 0; i < CACHE_SIZE; i++) {
+ 28          if (c->entries[i].valid && c->entries[i].dirty) {
+ 29              c->write_disk(c->entries[i].track, c->entries[i].data);
+ 30              /* BUG: doesn't clear dirty flag after write */
+ 31          }
+ 32      }
+ 33      return 0;
+ 34  }
+```
+
+**Question 1:** Which line(s) contain the bug?
+
+**Expected Answer:** Lines 18-22 (no error handling) and 29-30 (dirty flag not cleared)
+
+**Question 2:** Provide the corrected code.
+
+**Expected Fix:**
+```c
+int evict_entry(disk_cache_t *c, int idx) {
+    if (c->entries[idx].valid && c->entries[idx].dirty) {
+        int ret = c->write_disk(c->entries[idx].track, c->entries[idx].data);
+        if (ret != 0) return -1;
+    }
+    c->entries[idx].valid = 0;
+    c->entries[idx].dirty = 0;
+    return 0;
+}
+
+int flush_cache(disk_cache_t *c) {
+    int errors = 0;
+    for (int i = 0; i < CACHE_SIZE; i++) {
+        if (c->entries[i].valid && c->entries[i].dirty) {
+            int ret = c->write_disk(c->entries[i].track, c->entries[i].data);
+            if (ret == 0) {
+                c->entries[i].dirty = 0;
+            } else {
+                errors++;
+            }
+        }
+    }
+    return errors;
+}
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#define CACHE_SIZE 16
+typedef struct { int track; int data; int dirty; int valid; } cache_entry_t;
+typedef struct { cache_entry_t entries[CACHE_SIZE]; int (*write_disk)(int, int); } disk_cache_t;
+static int write_count = 0;
+static int fail_writes = 0;
+int mock_write(int track, int data) { write_count++; if (fail_writes) return -1; return 0; }
+void init_cache(disk_cache_t *c) { for(int i=0;i<CACHE_SIZE;i++) { c->entries[i].valid=0; c->entries[i].dirty=0; } c->write_disk = mock_write; }
+__STUDENT_CODE__
+int main() {
+    disk_cache_t c; init_cache(&c); int passed = 0;
+    c.entries[0].valid = 1; c.entries[0].dirty = 1; c.entries[0].track = 100; c.entries[0].data = 42;
+    write_count = 0;
+    int ret = evict_entry(&c, 0);
+    if (ret == 0 && write_count == 1 && !c.entries[0].valid) { printf("Test 1 PASS
+"); passed++; } else { printf("Test 1 FAIL ret=%d wc=%d
+", ret, write_count); }
+    c.entries[1].valid = 1; c.entries[1].dirty = 1;
+    fail_writes = 1; write_count = 0;
+    ret = evict_entry(&c, 1);
+    if (ret == -1 && c.entries[1].dirty) { printf("Test 2 PASS
+"); passed++; } else { printf("Test 2 FAIL ret=%d dirty=%d
+", ret, c.entries[1].dirty); }
+    fail_writes = 0; init_cache(&c);
+    c.entries[0].valid = 1; c.entries[0].dirty = 1;
+    c.entries[1].valid = 1; c.entries[1].dirty = 1;
+    write_count = 0;
+    ret = flush_cache(&c);
+    if (ret == 0 && write_count == 2 && !c.entries[0].dirty && !c.entries[1].dirty) { printf("Test 3 PASS
+"); passed++; } else { printf("Test 3 FAIL
+"); }
+    printf("Score: %d/3
+", passed);
+    return passed == 3 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(line_answer: str, fixed_code: str) -> dict:
+    score = 0.0
+    if ("18" in line_answer or "22" in line_answer) and ("29" in line_answer or "30" in line_answer): score += 0.3
+    elif "18" in line_answer or "22" in line_answer or "29" in line_answer or "30" in line_answer: score += 0.15
+    result = compile_and_run_c(fixed_code, test_harness)
+    if result.success: score += 0.2; score += 0.5 * (result.passed / result.total)
+    return {"score": score}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

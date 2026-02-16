@@ -1,0 +1,184 @@
+# Performance Optimization Question 2: Interrupt Coalescing
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Hard
+**Topics:** I/O Devices, Interrupts, Coalescing
+**Language:** C
+
+**Performance Metric:** Interrupt rate reduction while meeting latency SLO
+**Measurement Method:** Track interrupts_fired / total_events and avg_latency_us
+**Baseline:** 100% interrupt rate (one interrupt per event) with 0us latency
+**Target:** <25% interrupt rate while maintaining avg_latency < 100us
+
+**Potential Optimization Methods:**
+- Time-based coalescing (fire after N microseconds since first event)
+- Count-based coalescing (fire after N events)
+- Adaptive hybrid (adjust based on event rate)
+- Latency-aware coalescing with SLO enforcement
+
+**Task:**
+Implement an adaptive interrupt coalescing algorithm that reduces interrupt overhead
+while meeting a target latency SLO.
+
+**Unoptimized Code:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+/* No coalescing - fires interrupt for every event */
+bool simple_handler(uint64_t timestamp_us) {
+    return true;  /* Always fire interrupt */
+}
+```
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+
+struct adaptive_coalescer {
+    uint32_t target_latency_us;
+    uint32_t max_batch_size;
+    uint32_t current_batch_size;
+    uint64_t batch_start_time;
+    uint64_t total_events;
+    uint64_t total_interrupts;
+    uint64_t total_latency_us;
+};
+
+/* Initialize coalescer with target latency SLO and max batch size */
+void coalescer_init(struct adaptive_coalescer *c, uint32_t target_latency_us,
+                    uint32_t max_batch_size);
+
+/* Record event arrival.
+ * timestamp_us: current timestamp in microseconds
+ * Returns: true if interrupt should fire now, false to continue batching
+ */
+bool coalescer_event_arrived(struct adaptive_coalescer *c, uint64_t timestamp_us);
+
+/* Force fire interrupt (e.g., called by timer) */
+void coalescer_force_fire(struct adaptive_coalescer *c, uint64_t timestamp_us);
+
+/* Get interrupt rate (interrupts per event) */
+double coalescer_get_interrupt_rate(struct adaptive_coalescer *c);
+
+/* Get average event latency in microseconds */
+double coalescer_get_avg_latency(struct adaptive_coalescer *c);
+
+/* Get average batch size */
+double coalescer_get_avg_batch_size(struct adaptive_coalescer *c);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+struct adaptive_coalescer {
+    uint32_t target_latency_us;
+    uint32_t max_batch_size;
+    uint32_t current_batch_size;
+    uint64_t batch_start_time;
+    uint64_t total_events;
+    uint64_t total_interrupts;
+    uint64_t total_latency_us;
+};
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct adaptive_coalescer c;
+
+    /* Test 1: High rate - should achieve significant batching */
+    coalescer_init(&c, 100, 64);
+    for (uint64_t i = 0; i < 100000; i++) {
+        coalescer_event_arrived(&c, i * 10);  /* 10us between events = 100k/s */
+    }
+    double rate1 = coalescer_get_interrupt_rate(&c);
+    if (rate1 < 0.25) {
+        printf("Test 1 (high rate reduction %.2f): PASS\n", rate1);
+        passed++;
+    } else {
+        printf("Test 1 (high rate reduction %.2f): FAIL (target: <0.25)\n", rate1);
+    }
+
+    /* Test 2: Should meet latency SLO */
+    double lat1 = coalescer_get_avg_latency(&c);
+    if (lat1 <= 100.0) {
+        printf("Test 2 (latency SLO %.2f us): PASS\n", lat1);
+        passed++;
+    } else {
+        printf("Test 2 (latency SLO %.2f us): FAIL (target: <=100)\n", lat1);
+    }
+
+    /* Test 3: Low rate - should not add unnecessary latency */
+    coalescer_init(&c, 100, 64);
+    for (uint64_t i = 0; i < 1000; i++) {
+        coalescer_event_arrived(&c, i * 1000);  /* 1ms between events */
+    }
+    double lat2 = coalescer_get_avg_latency(&c);
+    if (lat2 <= 50.0) {
+        printf("Test 3 (low rate latency %.2f us): PASS\n", lat2);
+        passed++;
+    } else {
+        printf("Test 3 (low rate latency %.2f us): FAIL (target: <=50)\n", lat2);
+    }
+
+    /* Test 4: Batch size should be reasonable */
+    coalescer_init(&c, 100, 64);
+    for (uint64_t i = 0; i < 10000; i++) {
+        coalescer_event_arrived(&c, i * 10);
+    }
+    double batch = coalescer_get_avg_batch_size(&c);
+    if (batch >= 2.0 && batch <= 64.0) {
+        printf("Test 4 (batch size %.2f): PASS\n", batch);
+        passed++;
+    } else {
+        printf("Test 4 (batch size %.2f): FAIL (target: 2-64)\n", batch);
+    }
+
+    /* Test 5: Variable rate handling */
+    coalescer_init(&c, 100, 64);
+    uint64_t t = 0;
+    for (int burst = 0; burst < 100; burst++) {
+        /* Burst of 50 events with 5us spacing */
+        for (int i = 0; i < 50; i++) {
+            coalescer_event_arrived(&c, t);
+            t += 5;
+        }
+        /* Gap of 10ms */
+        t += 10000;
+    }
+    double rate3 = coalescer_get_interrupt_rate(&c);
+    double lat3 = coalescer_get_avg_latency(&c);
+    if (rate3 < 0.3 && lat3 <= 100.0) {
+        printf("Test 5 (bursty workload rate=%.2f lat=%.2f): PASS\n", rate3, lat3);
+        passed++;
+    } else {
+        printf("Test 5 (bursty workload rate=%.2f lat=%.2f): FAIL\n", rate3, lat3);
+    }
+
+    printf("Score: %d/5\n", passed);
+    return passed >= 4 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(optimized_code: str) -> dict:
+    result = compile_and_run_c(optimized_code, test_harness, "-O2 -lm")
+    if not result.success:
+        return {"score": 0, "error": "Compilation failed"}
+
+    return {
+        "score": result.passed / 5,
+        "passed": result.passed,
+        "total": 5
+    }
+```
+
+**Scoring:**
+- Each test: 20%
+- Pass threshold: 4/5 tests (80%)

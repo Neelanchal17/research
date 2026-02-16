@@ -1,0 +1,25 @@
+{
+  "trial": 0,
+  "timestamp": "2026-01-16T12:00:53.283044",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "file_system_implementation/performance_optimizations/question_07",
+  "input_tokens": 764,
+  "output_tokens": 1452,
+  "total_tokens": 2216,
+  "prompt_length": 2814,
+  "llm_response": {
+    "code": "/*\n * Metadata Prefetching Cache Implementation (kernel\u2011compatible simulation)\n * ---------------------------------------------------------------\n * The implementation provides a tiny fixed\u2011size cache for inode metadata.\n * It mimics the behaviour of Linux's metadata prefetching: entries are\n * inserted speculatively (prefetched) and later looked up during directory\n * traversals.  The cache tracks hit/miss statistics and the number of\n * prefetch operations performed.\n *\n * The design is intentionally simple \u2013 a linear scan for look\u2011ups and an\n * insert\u2011evict policy that prefers a free slot and falls back to overwriting\n * the oldest entry (tracked by a rotating index).  This is sufficient for the\n * unit\u2011test harness used in the kata and keeps the code fully portable to a\n * userspace environment while still using kernel\u2011style types.\n */\n\n#include <stddef.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n\n/* The structs are supplied by the test harness \u2013 we only implement the\n * functions.\n */\n\n/* Initialise an empty prefetch cache. */\nvoid prefetch_init(struct prefetch_cache *pc)\n{\n    int i;\n\n    if (!pc)\n        return;                 /* Defensive: ignore null pointer */\n\n    for (i = 0; i < CACHE_SIZE; ++i) {\n        pc->entries[i].valid = false;\n        pc->entries[i].prefetched = false;\n        pc->entries[i].child_count = 0;\n        pc->entries[i].inum = 0;\n        pc->entries[i].parent = 0;\n        /* children array need not be cleared \u2013 it is undefined when\n         * entry is not valid. */\n    }\n    pc->hits = 0;\n    pc->misses = 0;\n    pc->prefetch_count = 0;\n}\n\n/* Helper: find a free slot or otherwise return the index that should be\n * evicted.  The simple round\u2011robin policy uses a static cursor that walks the\n * cache circularly.\n */\nstatic int find_slot(struct prefetch_cache *pc)\n{\n    static int cursor = 0;\n    int i, start = cursor;\n\n    /* First try to locate an invalid entry. */\n    for (i = 0; i < CACHE_SIZE; ++i) {\n        int idx = (start + i) % CACHE_SIZE;\n        if (!pc->entries[idx].valid) {\n            cursor = (idx + 1) % CACHE_SIZE;\n            return idx;\n        }\n    }\n    /* No free entry \u2013 evict the current cursor position. */\n    int evict = cursor;\n    cursor = (cursor + 1) % CACHE_SIZE;\n    return evict;\n}\n\n/* Load (prefetch) an inode metadata entry into the cache. */\nvoid prefetch_load(struct prefetch_cache *pc, uint32_t inum, uint32_t parent,\n                   uint32_t *children, int count)\n{\n    int slot, i, n;\n\n    if (!pc)\n        return;\n\n    slot = find_slot(pc);\n\n    pc->entries[slot].inum = inum;\n    pc->entries[slot].parent = parent;\n\n    /* Guard against invalid count values \u2013 clamp to the maximum that fits. */\n    if (count < 0)\n        n = 0;\n    else if (count > MAX_CHILDREN)\n        n = MAX_CHILDREN;\n    else\n        n = count;\n\n    for (i = 0; i < n; ++i)\n        pc->entries[slot].children[i] = children[i];\n    pc->entries[slot].child_count = n;\n\n    pc->entries[slot].valid = true;\n    pc->entries[slot].prefetched = true;\n    pc->prefetch_count++;\n}\n\n/* Retrieve a pointer to a cached entry for the given inode number. */\nstruct inode_entry* prefetch_get(struct prefetch_cache *pc, uint32_t inum)\n{\n    int i;\n\n    if (!pc)\n        return NULL;\n\n    for (i = 0; i < CACHE_SIZE; ++i) {\n        if (pc->entries[i].valid && pc->entries[i].inum == inum)\n            return &pc->entries[i];\n    }\n    return NULL;\n}\n\n/* Record an access to an inode.  Update hit/miss counters and clear the\n * \"prefetched\" flag on a hit \u2013 the entry is now actively used.\n */\nvoid prefetch_access(struct prefetch_cache *pc, uint32_t inum)\n{\n    struct inode_entry *e;\n\n    if (!pc) {\n        return;\n    }\n    e = prefetch_get(pc, inum);\n    if (e) {\n        pc->hits++;\n        /* Once accessed we consider it no longer merely prefetched. */\n        e->prefetched = false;\n    } else {\n        pc->misses++;\n    }\n}\n"
+  },
+  "score": 0.0,
+  "passed": false,
+  "evaluation_result": {
+    "score": 0.0,
+    "compiled": true,
+    "passed": 0,
+    "total": 4,
+    "output": "Test 1 (child prefetch): FAIL\nTest 2 (hit count): FAIL\nTest 3 (miss count): FAIL\nTest 4 (hit rate 0.00): FAIL\nScore: 0/4\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

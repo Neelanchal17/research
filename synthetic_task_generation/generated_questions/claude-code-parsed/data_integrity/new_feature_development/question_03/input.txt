@@ -1,0 +1,183 @@
+# New Feature Development Question 3: Hierarchical Checksums (Merkle Tree) for btrfs
+
+## Background
+Modern storage systems require comprehensive data integrity protection. The Linux kernel's btrfs filesystem uses a checksum tree (fs/btrfs/file-item.c) to store checksums for data extents. Merkle trees provide hierarchical checksums enabling O(log n) verification of any block change. This concept is central to btrfs's design and also used in cryptographic applications.
+
+## Linux Source Files Reference
+- fs/btrfs/file-item.c - Checksum tree operations
+- fs/btrfs/ctree.h - B-tree and checksum structures
+- crypto/sha256_generic.c - SHA-256 implementation
+
+## Feature Request
+Implement a hierarchical checksum system (Merkle tree) for efficient integrity verification of large files.
+
+## Requirements
+- O(log n) verification of any block change
+- Efficient partial file verification
+- Root hash for whole-file integrity
+- Support incremental updates
+
+## Expected Design
+```c
+/* Kernel-compatible Merkle tree design */
+#include <crypto/hash.h>
+#include <linux/slab.h>
+
+#define MERKLE_HASH_SIZE 32  /* SHA-256 */
+#define MERKLE_BLOCK_SIZE 4096
+
+struct merkle_node {
+    u8 hash[MERKLE_HASH_SIZE];
+    struct merkle_node *left;
+    struct merkle_node *right;
+    struct merkle_node *parent;
+};
+
+struct merkle_tree {
+    struct merkle_node *root;
+    struct merkle_node **leaves;
+    size_t num_leaves;
+    size_t block_size;
+    struct crypto_shash *tfm;  /* Hash transform */
+};
+
+/*
+ * merkle_tree_alloc - Allocate Merkle tree
+ * @num_blocks: number of data blocks
+ *
+ * Return: Pointer to allocated merkle_tree on success. NULL on failure
+ *         (memory allocation failed or crypto transform allocation failed).
+ */
+static struct merkle_tree *merkle_tree_alloc(size_t num_blocks)
+{
+    struct merkle_tree *tree;
+
+    tree = kzalloc(sizeof(*tree), GFP_KERNEL);
+    if (!tree)
+        return NULL;
+
+    tree->leaves = kcalloc(num_blocks, sizeof(struct merkle_node *),
+                           GFP_KERNEL);
+    if (!tree->leaves) {
+        kfree(tree);
+        return NULL;
+    }
+
+    tree->num_leaves = num_blocks;
+    tree->block_size = MERKLE_BLOCK_SIZE;
+
+    /* Allocate SHA-256 transform */
+    tree->tfm = crypto_alloc_shash("sha256", 0, 0);
+    if (IS_ERR(tree->tfm)) {
+        kfree(tree->leaves);
+        kfree(tree);
+        return NULL;
+    }
+
+    return tree;
+}
+
+/*
+ * merkle_hash_block - Hash a data block
+ * @tree: Merkle tree
+ * @data: block data
+ * @out: output hash buffer
+ *
+ * Return: 0 on success (hash computed and stored in out). Non-zero on failure
+ *         (crypto operation failed).
+ */
+static int merkle_hash_block(struct merkle_tree *tree,
+                              const void *data, u8 *out)
+{
+    SHASH_DESC_ON_STACK(desc, tree->tfm);
+
+    desc->tfm = tree->tfm;
+    return crypto_shash_digest(desc, data, tree->block_size, out);
+}
+
+/*
+ * merkle_hash_pair - Hash two child nodes
+ * @tree: Merkle tree
+ * @left: left child hash
+ * @right: right child hash
+ * @out: output hash buffer
+ *
+ * Return: 0 on success (combined hash computed and stored in out). Non-zero
+ *         on failure (crypto operation failed).
+ */
+static int merkle_hash_pair(struct merkle_tree *tree,
+                             const u8 *left, const u8 *right, u8 *out)
+{
+    SHASH_DESC_ON_STACK(desc, tree->tfm);
+    u8 combined[MERKLE_HASH_SIZE * 2];
+
+    memcpy(combined, left, MERKLE_HASH_SIZE);
+    memcpy(combined + MERKLE_HASH_SIZE, right, MERKLE_HASH_SIZE);
+
+    desc->tfm = tree->tfm;
+    return crypto_shash_digest(desc, combined, sizeof(combined), out);
+}
+
+/*
+ * merkle_build_tree - Build Merkle tree from data
+ * @tree: Merkle tree
+ * @data: data buffer
+ * @len: data length
+ */
+static int merkle_build_tree(struct merkle_tree *tree,
+                              const void *data, size_t len);
+
+/*
+ * merkle_get_proof - Get proof path for a block
+ * @tree: Merkle tree
+ * @block_index: index of block to prove
+ * @proof: output array for sibling hashes
+ * @proof_len: output proof length
+ *
+ * Return: 0 on success (proof path stored in proof array, length in proof_len).
+ *         Non-zero on failure (invalid block_index or allocation failure).
+ */
+static int merkle_get_proof(struct merkle_tree *tree,
+                             size_t block_index,
+                             u8 **proof, size_t *proof_len);
+
+/*
+ * merkle_verify_block - Verify block using proof path
+ * @tree: Merkle tree (for hash function)
+ * @block_data: block to verify
+ * @block_index: block's position
+ * @proof: proof path (sibling hashes)
+ * @proof_len: number of proof elements
+ * @root_hash: expected root hash
+ *
+ * Return: true if verification passes (computed root hash matches expected
+ *         root_hash). false if verification fails (block data or position
+ *         has been tampered with).
+ */
+static bool merkle_verify_block(struct merkle_tree *tree,
+                                 const void *block_data,
+                                 size_t block_index,
+                                 u8 **proof, size_t proof_len,
+                                 const u8 *root_hash);
+```
+
+## Linux Source Files to Modify
+- fs/btrfs/file-item.c (add Merkle tree support for extent checksums)
+
+## Evaluation Criteria
+- Correct Merkle tree structure (30%)
+- Efficient proof generation (25%)
+- Verification algorithm (25%)
+- Update handling (20%)
+
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

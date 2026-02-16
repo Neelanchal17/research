@@ -1,0 +1,422 @@
+#!/usr/bin/env python3
+"""
+Evaluation script - transformed for test_eval_unified.py
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from output_structure import Response_structure
+
+import re
+import subprocess
+import tempfile
+
+def get_reference_code():
+    """Load reference code from ref_answer.py"""
+    ref_answer_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ref_answer', 'ref_answer.py')
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ref_answer", ref_answer_path)
+    ref_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ref_module)
+    return ref_module.get_reference_answer()
+
+
+def parse_perf_time(output: str) -> float:
+    """Parse performance time from output."""
+    match = re.search(r'PERF_TIME:\s*([\d.]+)', output)
+    if match:
+        return float(match.group(1))
+    return float('inf')
+
+
+TEST_HARNESS = """
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <time.h>
+
+
+/* Kernel-style types */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+#define MAX_LEASES 256
+#define LEASE_NONE   0
+#define LEASE_READ   1
+#define LEASE_WRITE  2
+
+typedef struct {
+    int inode;
+    int holder_pid;
+    int lease_type;
+    bool breaking;
+    int break_to;
+} lease_entry_t;
+
+typedef struct {
+    lease_entry_t leases[MAX_LEASES];
+    int count;
+} lease_system_t;
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    lease_system_t ls;
+
+    /* Test 1: Request write lease */
+    lease_init(&ls);
+    int ret = lease_request(&ls, 100, 1, LEASE_WRITE);
+    if (ret == 0 && lease_get_type(&ls, 100, 1) == LEASE_WRITE) {
+        printf("Test 1 (write lease): PASS\\n");
+        passed++;
+    } else {
+        printf("Test 1 (write lease): FAIL\\n");
+    }
+
+    /* Test 2: Conflict detection */
+    int conflict = lease_check_conflict(&ls, 100, LEASE_WRITE);
+    if (conflict == 1) {  /* pid 1 holds conflicting lease */
+        printf("Test 2 (conflict detect): PASS\\n");
+        passed++;
+    } else {
+        printf("Test 2 (conflict detect): FAIL\\n");
+    }
+
+    /* Test 3: Second process blocked */
+    ret = lease_request(&ls, 100, 2, LEASE_WRITE);
+    if (ret  < 0) {
+        printf("Test 3 (blocked): PASS\\n");
+        passed++;
+    } else {
+        printf("Test 3 (blocked): FAIL\\n");
+    }
+
+    /* Test 4: Release and re-grant */
+    lease_release(&ls, 100, 1);
+    ret = lease_request(&ls, 100, 2, LEASE_WRITE);
+    if (ret == 0) {
+        printf("Test 4 (release/re-grant): PASS\\n");
+        passed++;
+    } else {
+        printf("Test 4 (release/re-grant): FAIL\\n");
+    }
+
+    /* Test 5: Multiple read leases allowed */
+    lease_release(&ls, 100, 2);
+    lease_request(&ls, 100, 1, LEASE_READ);
+    ret = lease_request(&ls, 100, 2, LEASE_READ);
+    if (ret == 0) {
+        printf("Test 5 (multiple reads): PASS\\n");
+        passed++;
+    } else {
+        printf("Test 5 (multiple reads): FAIL\\n");
+    }
+
+    /* Test 6: Write conflicts with read */
+    ret = lease_request(&ls, 100, 3, LEASE_WRITE);
+    if (ret  < 0) {
+        printf("Test 6 (write vs read): PASS\\n");
+        passed++;
+    } else {
+        printf("Test 6 (write vs read): FAIL\\n");
+    }
+
+    /* Test 7: Lease break mechanism */
+    lease_init(&ls);
+    lease_request(&ls, 100, 1, LEASE_WRITE);
+    ret = lease_break(&ls, 100, LEASE_READ);
+    if (ret == 0) {
+        printf("Test 7 (lease break): PASS\\n");
+        passed++;
+    } else {
+        printf("Test 7 (lease break): FAIL\\n");
+    }
+
+    /* Test 8: Stress test - request/release cycles */
+    lease_init(&ls);
+    int stress_ok = 1;
+    /* Do 500 request/release cycles on different files */
+    for (int cycle = 0; cycle < 250 && stress_ok; cycle++) {
+        int inode = cycle % 50;
+        int pid = (cycle % 10) + 1;
+        if (lease_request(&ls, inode, pid, LEASE_READ) != 0) {
+            stress_ok = 0;
+        }
+    }
+    /* Release half and request again */
+    for (int cycle = 0; cycle < 125 && stress_ok; cycle++) {
+        int inode = cycle % 50;
+        int pid = (cycle % 10) + 1;
+        lease_release(&ls, inode, pid);
+    }
+    for (int cycle = 0; cycle < 125 && stress_ok; cycle++) {
+        int inode = 50 + (cycle % 50);
+        int pid = (cycle % 10) + 1;
+        if (lease_request(&ls, inode, pid, LEASE_READ) != 0) {
+            stress_ok = 0;
+        }
+    }
+    if (stress_ok) {
+        printf("Test 8 (stress 500 ops): PASS\\n");
+        passed++;
+    } else {
+        printf("Test 8 (stress 500 ops): FAIL\\n");
+    }
+
+    /* Test 9: State consistency - interleaved request/release */
+    lease_init(&ls);
+    lease_request(&ls, 200, 1, LEASE_READ);
+    lease_request(&ls, 200, 2, LEASE_READ);
+    lease_request(&ls, 200, 3, LEASE_READ);
+    lease_release(&ls, 200, 2);
+    lease_request(&ls, 200, 4, LEASE_READ);
+    /* Process 5 should still be blocked for write */
+    int state_ok = (lease_request(&ls, 200, 5, LEASE_WRITE) < 0);
+    /* Release all read leases */
+    lease_release(&ls, 200, 1);
+    lease_release(&ls, 200, 3);
+    lease_release(&ls, 200, 4);
+    /* Now write should succeed */
+    state_ok = state_ok && (lease_request(&ls, 200, 5, LEASE_WRITE) == 0);
+    if (state_ok) {
+        printf("Test 9 (state consistency): PASS\\n");
+        passed++;
+    } else {
+        printf("Test 9 (state consistency): FAIL\\n");
+    }
+
+    /* Test 10: Lease upgrade (read to write) same process */
+    lease_init(&ls);
+    lease_request(&ls, 300, 1, LEASE_READ);
+    ret = lease_request(&ls, 300, 1, LEASE_WRITE);  /* Same process upgrading */
+    if (ret == 0 && lease_get_type(&ls, 300, 1) == LEASE_WRITE) {
+        printf("Test 10 (lease upgrade): PASS\\n");
+        passed++;
+    } else {
+        printf("Test 10 (lease upgrade): FAIL\\n");
+    }
+
+    /* Test 11: Multiple files independent */
+    lease_init(&ls);
+    lease_request(&ls, 400, 1, LEASE_WRITE);
+    lease_request(&ls, 401, 2, LEASE_WRITE);
+    lease_request(&ls, 402, 3, LEASE_WRITE);
+    /* Each file should have independent write lock */
+    int indep_ok = (lease_get_type(&ls, 400, 1) == LEASE_WRITE);
+    indep_ok = indep_ok && (lease_get_type(&ls, 401, 2) == LEASE_WRITE);
+    indep_ok = indep_ok && (lease_get_type(&ls, 402, 3) == LEASE_WRITE);
+    /* Process 1 should be able to get read on files 401, 402 */
+    indep_ok = indep_ok && (lease_request(&ls, 401, 1, LEASE_READ) < 0);  /* Blocked by write */
+    if (indep_ok) {
+        printf("Test 11 (multiple files): PASS\\n");
+        passed++;
+    } else {
+        printf("Test 11 (multiple files): FAIL\\n");
+    }
+
+    /* Test 12: Release non-existent lease */
+    lease_init(&ls);
+    ret = lease_release(&ls, 999, 999);
+    if (ret < 0) {
+        printf("Test 12 (release non-existent): PASS\\n");
+        passed++;
+    } else {
+        printf("Test 12 (release non-existent): FAIL\\n");
+    }
+
+    printf("Score: %d/12\\n", passed);
+    /* Performance test */
+    struct timespec perf_ts_start, perf_ts_end;
+        clock_gettime(CLOCK_MONOTONIC, &perf_ts_start);
+    for (int perf_iter = 0; perf_iter < 10000; perf_iter++) {
+        lease_init(&ls);
+        lease_request(&ls, 100, 1, LEASE_WRITE);
+        lease_get_type(&ls, 100, 1);
+        lease_release(&ls, 100, 1);
+    }
+    clock_gettime(CLOCK_MONOTONIC, &perf_ts_end);
+    double perf_time = (perf_ts_end.tv_sec - perf_ts_start.tv_sec) + (perf_ts_end.tv_nsec - perf_ts_start.tv_nsec) / 1e9;
+    printf("PERF_TIME: %f\\n", perf_time);
+
+    return passed == 12 ? 0 : 1;
+}
+"""
+
+def extract_c_code(response: str) -> str:
+    """Extract C code from response."""
+    # Try to find code in ```c blocks
+    pattern = r'```c\s*(.*?)```'
+    matches = re.findall(pattern, response, re.DOTALL)
+    if matches:
+        return '\n'.join(matches)
+    # Try generic code blocks
+    pattern = r'```\s*(.*?)```'
+    matches = re.findall(pattern, response, re.DOTALL)
+    if matches:
+        return '\n'.join(matches)
+    # Return raw response as fallback
+    return response
+
+
+def parse_test_results(output: str) -> dict:
+    """Parse test output to extract individual test results."""
+    passed_tests = []
+    failed_tests = []
+    
+    for line in output.split('\n'):
+        # Match patterns like "Test 1 (basic write): PASS" or "Test 1: PASS"
+        match = re.match(r'Test\s+(\d+)(?:\s*\(([^)]+)\))?:\s*(PASS|FAIL)', line)
+        if match:
+            test_num = match.group(1)
+            test_name = match.group(2) if match.group(2) else f"test_{test_num}"
+            result = match.group(3)
+            
+            test_info = f"{test_name}"
+            if result == 'PASS':
+                passed_tests.append(test_info)
+            else:
+                failed_tests.append(test_info)
+    
+    return {"passed_tests": passed_tests, "failed_tests": failed_tests}
+
+
+
+
+def compile_and_run(code: str, tmpdir: str, prefix: str = "solution") -> tuple:
+    """Compile and run C code, return (success, output, error)."""
+    src_file = os.path.join(tmpdir, f'{prefix}.c')
+    exe_file = os.path.join(tmpdir, prefix)
+
+    with open(src_file, 'w') as f:
+        f.write(code)
+
+    try:
+        compile_result = subprocess.run(
+            ['gcc', '-o', exe_file, src_file, '-lm', '-w'],
+            capture_output=True, text=True, timeout=30
+        )
+    except subprocess.TimeoutExpired:
+        return (False, "", "Compilation timed out")
+
+    if compile_result.returncode != 0:
+        return (False, "", compile_result.stderr[:500])
+
+    try:
+        run_result = subprocess.run(
+            [exe_file],
+            capture_output=True,
+            text=True,
+            timeout=60
+        )
+        return (True, run_result.stdout, "")
+    except subprocess.TimeoutExpired:
+        return (False, "", "Execution timed out")
+    except Exception as e:
+        return (False, "", str(e))
+
+def evaluate_llm_response(response: Response_structure) -> tuple:
+    """Evaluate the response and return a tuple (passed, details, score, None)."""
+    response_str = response.code
+
+    student_code = extract_c_code(response_str)
+
+    if not student_code.strip():
+        details = {"score": 0.0, "compiled": False, "error": "No code found in response_str"}
+        score = details["score"]
+        passed = score >= 0.5
+        return (passed, details, score, None)
+
+    # Get reference code (also extract C code in case it has markdown fences)
+    ref_code_raw = get_reference_code()
+    ref_code = extract_c_code(ref_code_raw)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # Run reference code first
+        ref_full_code = TEST_HARNESS.replace("__STUDENT_CODE__", ref_code)
+        ref_success, ref_output, ref_error = compile_and_run(ref_full_code, tmpdir, "reference")
+
+        ref_time = float('inf')
+        if ref_success:
+            ref_time = parse_perf_time(ref_output)
+
+        # Run student code
+        student_full_code = TEST_HARNESS.replace("__STUDENT_CODE__", student_code)
+        student_success, student_output, student_error = compile_and_run(student_full_code, tmpdir, "student")
+
+        if not student_success:
+            details = {"score": 0.0, "compiled": False, "error": student_error}
+            score = details["score"]
+            passed = score >= 0.5
+            return (passed, details, score, None)
+
+        # Parse correctness score
+        score_match = re.search(r'Score:\s*(\d+)/(\d+)', student_output)
+        if not score_match:
+            details = {
+                "score": 0.0,
+                "compiled": True,
+                "error": "Could not parse score from output",
+                "output": student_output
+            }
+            score = details["score"]
+            passed = score >= 0.5
+            return (passed, details, score, None)
+
+        passed_count = int(score_match.group(1))
+        total = int(score_match.group(2))
+        correctness_score = passed_count / total if total > 0 else 0.0
+
+        # Parse performance time
+        student_time = parse_perf_time(student_output)
+
+        # Calculate performance score based on ratio
+        perf_score = 0.0
+        ratio = float('inf')
+        if ref_time > 0 and student_time < float('inf'):
+            ratio = student_time / ref_time
+            if ratio <= 1.5:
+                perf_score = 1.0
+            elif ratio <= 2.0:
+                perf_score = 0.75
+            elif ratio <= 3.0:
+                perf_score = 0.5
+            else:
+                perf_score = 0.0
+
+        # Combined score: 70% correctness + 30% performance
+        final_score = 0.7 * correctness_score + 0.3 * perf_score
+
+        test_results = parse_test_results(student_output)
+
+        details = {
+            "score": final_score,
+            "compiled": True,
+            "tests_passed": passed_count,
+            "tests_total": total,
+            "passed_tests": test_results["passed_tests"],
+            "failed_tests": test_results["failed_tests"],
+            "correctness_score": correctness_score,
+            "performance_score": perf_score,
+            "student_time": student_time,
+            "reference_time": ref_time,
+            "performance_ratio": ratio,
+            "output": student_output
+        }
+
+        passed = final_score >= 0.5
+        return (passed, details, final_score, None)
+
+
+if __name__ == "__main__":
+    test_response = Response_structure(code="test")
+    result = evaluate_llm_response(test_response)
+    print(f"Test result: {result}")

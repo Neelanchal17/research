@@ -1,0 +1,107 @@
+# File Truncate Block Freeing Issue
+
+## Background
+The `truncate()` operation in ext4 reduces a file's size. This function must calculate how many blocks are still required, free excess blocks back to the allocation pool, and update both `i_size` and `i_blocks`. Failing to free blocks causes a space leak where disk capacity is permanently lost.
+
+**Linux Source Files Reference:**
+- `fs/ext4/inode.c` - `ext4_truncate()`, `ext4_block_truncate_page()`
+- `fs/ext4/extents.c` - `ext4_ext_truncate()` for extent-based files
+- `fs/ext4/indirect.c` - `ext4_ind_truncate()` for indirect-mapped files
+
+## Context
+Truncating files doesn't free disk space. The filesystem shows full even after deleting and truncating many large files.
+
+
+## Buggy Code
+
+```c
+ 1  #include <linux/types.h>
+ 2  #include <linux/string.h>
+ 3  #define MAX_BLOCKS 64
+ 4  #define BLOCK_SIZE 512
+ 5  struct ext4_inode_info {
+ 6      __le32 i_size_lo;
+ 7      __le32 i_blocks_lo;
+ 8      __le32 i_block[MAX_BLOCKS];
+ 9      u32 block_count;
+10  };
+11  static u32 free_blocks = 1000;
+12  void ext4_free_blocks_range(struct ext4_inode_info *ei, u32 start, u32 count) {
+13      u32 i;
+14      for (i = start; i < start + count && i < ei->block_count; i++) {
+15          if (le32_to_cpu(ei->i_block[i]) != 0) {
+16              ei->i_block[i] = 0;
+17              free_blocks++;
+18          }
+19      }
+20  }
+21  s32 file_truncate(struct ext4_inode_info *ei, u32 new_size) {
+22      u32 old_size = le32_to_cpu(ei->i_size_lo);
+23      if (new_size >= old_size) {
+24          ei->i_size_lo = cpu_to_le32(new_size);
+25          return 0;
+26      }
+27      u32 new_block_count = (new_size + BLOCK_SIZE - 1) / BLOCK_SIZE;
+28      if (new_size == 0) new_block_count = 0;
+29      ei->i_size_lo = cpu_to_le32(new_size);
+30      ei->block_count = new_block_count;
+31      return 0;
+32  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Size update wrong at line 29
+B) Block freeing not called at lines 21-32 - ext4_free_blocks_range never invoked when truncating
+C) Block count calculation wrong at line 27
+D) Old size comparison inverted at line 23
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_BLOCKS 16
+#define BLOCK_SIZE 64
+
+struct file {
+    uint32_t size;
+    uint32_t blocks[MAX_BLOCKS];
+    int block_count;
+};
+
+/* Helper functions available */
+void block_free(uint32_t block);
+
+/* Function prototypes */
+
+/**
+ * Truncate a file to a new size, freeing excess blocks if shrinking.
+ * @param f Pointer to the file structure
+ * @param new_size New size in bytes for the file
+ * @return 0 on success
+ */
+int file_truncate(struct file *f, uint32_t new_size);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

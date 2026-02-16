@@ -1,0 +1,256 @@
+# New Feature Development Question 5: Add I/O Tracing Support
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Medium
+**Topics:** I/O Devices, Tracing, Debugging
+**Language:** C
+
+**Task:**
+Implement I/O tracing for debugging and analysis. The tracer should use a circular
+buffer to store trace events, track pending I/Os, and support exporting traces.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+#include <stdio.h>
+
+#define MAX_TRACE_EVENTS 1024
+#define MAX_PENDING_IOS 256
+
+#define EVENT_SUBMIT    0
+#define EVENT_COMPLETE  1
+#define EVENT_INTERRUPT 2
+
+#define OP_READ  0
+#define OP_WRITE 1
+
+#define STATUS_OK    0
+#define STATUS_ERROR 1
+
+struct trace_event {
+    uint64_t timestamp;
+    int event_type;
+    int request_id;
+    int op;
+    uint64_t offset;
+    uint32_t size;
+    uint32_t latency_us;
+    int status;
+    int irq;
+    uint32_t handler_time_ns;
+};
+
+struct io_tracer {
+    struct trace_event *events;
+    int buffer_size;
+    int head;
+    int count;
+    int pending_ios[MAX_PENDING_IOS];
+    int pending_count;
+    bool enabled;
+    uint64_t current_time;
+};
+
+/* Initialize tracer with circular buffer of given size */
+void tracer_init(struct io_tracer *t, int buffer_size);
+
+/* Free tracer resources */
+void tracer_destroy(struct io_tracer *t);
+
+/* Enable tracing */
+void tracer_enable(struct io_tracer *t);
+
+/* Disable tracing */
+void tracer_disable(struct io_tracer *t);
+
+/* Record I/O submission event */
+void tracer_trace_submit(struct io_tracer *t, int request_id, int op,
+                         uint64_t offset, uint32_t size);
+
+/* Record I/O completion event */
+void tracer_trace_complete(struct io_tracer *t, int request_id,
+                           uint32_t latency_us, int status);
+
+/* Record interrupt event */
+void tracer_trace_interrupt(struct io_tracer *t, int irq,
+                            uint32_t handler_time_ns);
+
+/* Get trace events in buffer.
+ * out_events: output array
+ * max_events: size of output array
+ * Returns number of events copied.
+ */
+int tracer_get_trace(struct io_tracer *t, struct trace_event *out_events,
+                     int max_events);
+
+/* Get list of pending (submitted but not completed) request IDs.
+ * out_ids: output array
+ * max_ids: size of output array
+ * Returns number of pending IDs.
+ */
+int tracer_get_pending_ios(struct io_tracer *t, int *out_ids, int max_ids);
+
+/* Export trace as JSON string.
+ * buf: output buffer
+ * buf_size: size of output buffer
+ * Returns number of bytes written.
+ */
+int tracer_export_json(struct io_tracer *t, char *buf, int buf_size);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define MAX_TRACE_EVENTS 1024
+#define MAX_PENDING_IOS 256
+
+#define EVENT_SUBMIT    0
+#define EVENT_COMPLETE  1
+#define EVENT_INTERRUPT 2
+
+#define OP_READ  0
+#define OP_WRITE 1
+
+#define STATUS_OK    0
+#define STATUS_ERROR 1
+
+struct trace_event {
+    uint64_t timestamp;
+    int event_type;
+    int request_id;
+    int op;
+    uint64_t offset;
+    uint32_t size;
+    uint32_t latency_us;
+    int status;
+    int irq;
+    uint32_t handler_time_ns;
+};
+
+struct io_tracer {
+    struct trace_event *events;
+    int buffer_size;
+    int head;
+    int count;
+    int pending_ios[MAX_PENDING_IOS];
+    int pending_count;
+    bool enabled;
+    uint64_t current_time;
+};
+
+/* Student's implementation */
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct io_tracer t;
+
+    /* Test 1: Basic trace recording */
+    tracer_init(&t, 100);
+    tracer_enable(&t);
+    tracer_trace_submit(&t, 1, OP_READ, 0, 4096);
+    tracer_trace_complete(&t, 1, 100, STATUS_OK);
+    struct trace_event events[100];
+    int count = tracer_get_trace(&t, events, 100);
+    if (count == 2) {
+        printf("Test 1 (basic trace): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (basic trace): FAIL (count=%d)\n", count);
+    }
+    tracer_destroy(&t);
+
+    /* Test 2: Pending I/O tracking */
+    tracer_init(&t, 100);
+    tracer_enable(&t);
+    tracer_trace_submit(&t, 1, OP_READ, 0, 4096);
+    tracer_trace_submit(&t, 2, OP_WRITE, 4096, 4096);
+    tracer_trace_complete(&t, 1, 100, STATUS_OK);
+    int pending[100];
+    count = tracer_get_pending_ios(&t, pending, 100);
+    if (count == 1 && pending[0] == 2) {
+        printf("Test 2 (pending tracking): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (pending tracking): FAIL (count=%d)\n", count);
+    }
+    tracer_destroy(&t);
+
+    /* Test 3: Circular buffer (overwrites old entries) */
+    tracer_init(&t, 10);
+    tracer_enable(&t);
+    for (int i = 0; i < 20; i++) {
+        tracer_trace_submit(&t, i, OP_READ, 0, 4096);
+    }
+    count = tracer_get_trace(&t, events, 100);
+    if (count == 10) {
+        printf("Test 3 (circular buffer): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (circular buffer): FAIL (count=%d)\n", count);
+    }
+    tracer_destroy(&t);
+
+    /* Test 4: Export JSON */
+    tracer_init(&t, 100);
+    tracer_enable(&t);
+    tracer_trace_submit(&t, 1, OP_READ, 0, 4096);
+    char json_buf[4096];
+    int json_len = tracer_export_json(&t, json_buf, sizeof(json_buf));
+    if (json_len > 0 && strstr(json_buf, "READ") != NULL) {
+        printf("Test 4 (export JSON): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (export JSON): FAIL\n");
+    }
+    tracer_destroy(&t);
+
+    /* Test 5: Disabled tracer doesn't record */
+    tracer_init(&t, 100);
+    tracer_disable(&t);
+    tracer_trace_submit(&t, 1, OP_READ, 0, 4096);
+    count = tracer_get_trace(&t, events, 100);
+    if (count == 0) {
+        printf("Test 5 (disabled tracer): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (disabled tracer): FAIL (count=%d)\n", count);
+    }
+    tracer_destroy(&t);
+
+    /* Test 6: Interrupt tracing */
+    tracer_init(&t, 100);
+    tracer_enable(&t);
+    tracer_trace_interrupt(&t, 7, 500);
+    count = tracer_get_trace(&t, events, 100);
+    if (count == 1 && events[0].event_type == EVENT_INTERRUPT && events[0].irq == 7) {
+        printf("Test 6 (interrupt trace): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (interrupt trace): FAIL\n");
+    }
+    tracer_destroy(&t);
+
+    printf("Score: %d/6\n", passed);
+    return passed == 6 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 6, "passed": result.passed, "total": 6}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 6 points
+- Pass threshold: 6/6 (100%)

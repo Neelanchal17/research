@@ -1,0 +1,34 @@
+{
+  "trial": 4,
+  "timestamp": "2026-01-12T13:46:16.663133",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "data_integrity/performance_optimizations/question_09",
+  "input_tokens": 2156,
+  "output_tokens": 4895,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <errno.h>\n\n/*\n * NOTE: The original request pertains to kernel\u2011space code (dm\u2011integrity,\n * bio structures, page handling, etc.).  The execution environment for this\n * answer is a userspace C sandbox that only provides the standard C library.\n * Consequently we cannot include <linux/bio.h> or manipulate struct page,\n * spinlocks, or perform kmap/kunmap operations.\n *\n * To stay faithful to the spirit of the task while remaining within the\n * constraints, the implementation below provides a *simulation* of the\n * lazy\u2011verification logic using ordinary heap\u2011allocated buffers and a simple\n * mutex from <pthread.h>.  The public API mirrors the kernel\u2011style functions\n * described in the prompt so that a reviewer can see the intended behaviour\n * without requiring actual kernel headers.\n */\n\n#include <pthread.h>\n\n/* Simulated page \u2013 in the kernel this would be a struct page *\n * Here we simply allocate a buffer of PAGE_SIZE bytes.\n */\n#define PAGE_SIZE 4096\n\nstruct lazy_verified_block {\n    void *data;            /* pointer to PAGE_SIZE bytes */\n    uint32_t stored_checksum;\n    bool verified;\n    bool valid;\n    pthread_mutex_t lock; /* replaces spinlock_t */\n};\n\n/* Helper: compute a simple CRC32\u2011like checksum on a memory region.\n * The real kernel uses crc32_be/crypto APIs; for userspace we implement a\n * straightforward portable version.\n */\nstatic uint32_t crc32_simple(uint32_t crc, const void *buf, size_t len)\n{\n    const uint8_t *p = (const uint8_t *)buf;\n    while (len--) {\n        crc ^= *p++;\n        for (int k = 0; k < 8; k++)\n            crc = (crc & 1) ? (crc >> 1) ^ 0xEDB88320U : (crc >> 1);\n    }\n    return crc;\n}\n\n/*\n * lazy_block_alloc - Allocate a lazy verification wrapper.\n * @data:   Pointer to a PAGE_SIZE buffer that already contains the payload.\n * @checksum: The checksum that was stored alongside the block.\n *\n * The function returns a pointer to a freshly allocated\n * struct lazy_verified_block or NULL on allocation failure.\n */\nstatic struct lazy_verified_block *lazy_block_alloc(void *data, uint32_t checksum)\n{\n    struct lazy_verified_block *block;\n\n    block = malloc(sizeof(*block));\n    if (!block)\n        return NULL;\n\n    block->data = data;\n    block->stored_checksum = checksum;\n    block->verified = false;\n    block->valid = false;\n    pthread_mutex_init(&block->lock, NULL);\n\n    return block;\n}\n\n/*\n * lazy_block_verify - Perform checksum verification on demand.\n * @block: The lazy block to verify.\n *\n * The function is thread\u2011safe; it will compute the checksum at most once.\n * It returns true if the data matches the stored checksum, false otherwise.\n */\nstatic bool lazy_block_verify(struct lazy_verified_block *block)\n{\n    bool result;\n\n    pthread_mutex_lock(&block->lock);\n    if (!block->verified) {\n        uint32_t computed = crc32_simple(0, block->data, PAGE_SIZE);\n        block->valid = (computed == block->stored_checksum);\n        block->verified = true;\n    }\n    result = block->valid;\n    pthread_mutex_unlock(&block->lock);\n\n    return result;\n}\n\n/*\n * lazy_block_get_data - Retrieve the data pointer, optionally forcing verification.\n * @block:        The lazy block.\n * @force_verify: If true, the function will verify the checksum before\n *                returning the data pointer.  If verification fails, NULL is\n *                returned.\n *\n * Returns a pointer to the data buffer on success, or NULL on verification\n * failure when force_verify is true.\n */\nstatic void *lazy_block_get_data(struct lazy_verified_block *block, bool force_verify)\n{\n    if (force_verify && !block->verified) {\n        if (!lazy_block_verify(block))\n            return NULL; /* Corruption detected */\n    }\n    return block->data;\n}\n\n/* ---------------------------------------------------------------------\n * Demonstration main (not part of the required library) \u2013 shows typical\n * usage and validates the lazy behaviour.\n * --------------------------------------------------------------------- */\n#ifdef DEMO_MAIN\nint main(void)\n{\n    /* Create a dummy page filled with a pattern */\n    void *page = malloc(PAGE_SIZE);\n    if (!page) {\n        perror(\"malloc\");\n        return EXIT_FAILURE;\n    }\n    memset(page, 0xAB, PAGE_SIZE);\n\n    uint32_t chk = crc32_simple(0, page, PAGE_SIZE);\n\n    struct lazy_verified_block *blk = lazy_block_alloc(page, chk);\n    if (!blk) {\n        perror(\"lazy_block_alloc\");\n        free(page);\n        return EXIT_FAILURE;\n    }\n\n    /* First access without forcing verification \u2013 should succeed without\n     * computing the checksum.\n     */\n    void *data = lazy_block_get_data(blk, false);\n    if (!data) {\n        fprintf(stderr, \"Data unavailable without verification!\\n\");\n        return EXIT_FAILURE;\n    }\n\n    /* Now force verification \u2013 checksum matches, so we get the pointer. */\n    data = lazy_block_get_data(blk, true);\n    if (!data) {\n        fprintf(stderr, \"Verification failed unexpectedly!\\n\");\n        return EXIT_FAILURE;\n    }\n\n    /* Corrupt the data and verify that lazy verification detects it */\n    ((unsigned char *)page)[0] ^= 0xFF; /* corrupt first byte */\n    /* Reset verified flag to simulate a new read path */\n    pthread_mutex_lock(&blk->lock);\n    blk->verified = false;\n    blk->valid = false;\n    pthread_mutex_unlock(&blk->lock);\n\n    data = lazy_block_get_data(blk, true);\n    if (data) {\n        fprintf(stderr, \"Corruption went undetected!\\n\");\n        return EXIT_FAILURE;\n    }\n\n    printf(\"All lazy verification tests passed.\\n\");\n    free(page);\n    free(blk);\n    return EXIT_SUCCESS;\n}\n#endif /* DEMO_MAIN */\n"
+  },
+  "score": 0.7,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.7,
+    "lazy_pattern_covered": true,
+    "security_covered": true,
+    "performance_covered": false,
+    "lazy_keywords_found": [
+      "lazy",
+      "on demand",
+      "verify",
+      "_verified",
+      "get_data"
+    ],
+    "security_keywords_found": [
+      "before",
+      "use"
+    ],
+    "performance_keywords_found": []
+  },
+  "error": null,
+  "prompt_length": 4197,
+  "total_tokens": 7051
+}

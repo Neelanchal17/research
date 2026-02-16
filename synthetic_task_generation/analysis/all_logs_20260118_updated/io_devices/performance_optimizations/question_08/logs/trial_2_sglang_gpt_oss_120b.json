@@ -1,0 +1,23 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-12T14:03:45.229628",
+  "model": "sglang-gpt-oss-120b",
+  "question_path": "io_devices/performance_optimizations/question_08",
+  "input_tokens": 1039,
+  "output_tokens": 1129,
+  "llm_response": {
+    "code": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <errno.h>\n\n/* Initialize batched queue with max batch size and max delay (us) */\nvoid batch_init(struct batched_queue *q, int max_batch, int max_delay_us)\n{\n    if (!q)\n        return;\n    q->max_batch = (max_batch > 0 && max_batch <= MAX_BATCH_SIZE) ? max_batch : MAX_BATCH_SIZE;\n    q->max_delay_us = max_delay_us;\n    q->batch_count = 0;\n    q->next_cmd_id = 1; /* start ids at 1 */\n    q->completed_count = 0;\n    q->total_commands = 0;\n    q->total_submissions = 0;\n    q->total_batch_size = 0;\n    memset(q->batch, 0, sizeof(q->batch));\n    memset(q->completed, 0, sizeof(q->completed));\n}\n\n/* Internal helper to simulate sending a batch to the device.\n   For this mock implementation we simply mark all commands in the batch as completed.\n   Returns number of commands flushed.\n*/\nstatic int _flush_batch(struct batched_queue *q)\n{\n    int i, flushed = 0;\n    if (!q || q->batch_count == 0)\n        return 0;\n    flushed = q->batch_count;\n    for (i = 0; i < q->batch_count; ++i) {\n        int cid = q->batch[i].cmd_id;\n        if (q->completed_count < MAX_COMMANDS) {\n            q->completed[q->completed_count++] = cid;\n        }\n    }\n    q->total_commands += flushed;\n    q->total_submissions++;\n    q->total_batch_size += flushed;\n    q->batch_count = 0; /* clear batch */\n    return flushed;\n}\n\n/* Submit a command to the batch. May trigger auto-flush based on batch size.\n   Returns assigned command id.\n*/\nvoid batch_submit_command(struct batched_queue *q, uint8_t *data, int len)\n{\n    if (!q || !data || len < 0)\n        return;\n    if (q->batch_count >= q->max_batch) {\n        _flush_batch(q);\n    }\n    if (q->batch_count < MAX_BATCH_SIZE) {\n        struct command *cmd = &q->batch[q->batch_count];\n        cmd->cmd_id = q->next_cmd_id++;\n        /* copy up to the size of command data */\n        int copy_len = (len > (int)sizeof(cmd->data)) ? sizeof(cmd->data) : len;\n        memcpy(cmd->data, data, copy_len);\n        if (copy_len < (int)sizeof(cmd->data))\n            memset(cmd->data + copy_len, 0, sizeof(cmd->data) - copy_len);\n        q->batch_count++;\n    }\n    /* Auto\u2011flush if we just hit the configured max_batch */\n    if (q->batch_count == q->max_batch) {\n        _flush_batch(q);\n    }\n}\n\n/* Flush pending commands to device. Returns number flushed. */\nint batch_flush(struct batched_queue *q)\n{\n    return _flush_batch(q);\n}\n\n/* Get batching efficiency (commands per submission). Returns a double\n   encoded as an int by multiplying by 1000 to avoid floating point in the\n   strict kernel\u2011style API. */\nint batch_get_efficiency(struct batched_queue *q)\n{\n    if (!q || q->total_submissions == 0)\n        return 0;\n    /* Scale by 1000 to retain three decimal places */\n    return (int)((q->total_commands * 1000) / q->total_submissions);\n}\n\n/* Get total submission count */\nint batch_get_submission_count(struct batched_queue *q)\n{\n    return q ? q->total_submissions : 0;\n}\n\n/* Poll for completed commands. Copies up to n2 ids into completed_ids.\n   Returns number of ids copied.\n*/\nint batch_poll_completions(struct batched_queue *q, int *completed_ids, int max)\n{\n    int i, copied = 0;\n    if (!q || !completed_ids || max <= 0)\n        return 0;\n    for (i = 0; i < q->completed_count && copied < max; ++i) {\n        completed_ids[copied++] = q->completed[i];\n    }\n    /* shift remaining completions to the front */\n    if (copied < q->completed_count) {\n        memmove(q->completed, q->completed + copied, (q->completed_count - copied) * sizeof(int));\n    }\n    q->completed_count -= copied;\n    return copied;\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1 (batch efficiency 25000.00): PASS\nTest 2 (submissions 4): PASS\nTest 3 (single command flush): PASS\nTest 4 (completions 10): PASS\nTest 5 (auto-flush, 3 submissions): PASS\nScore: 5/5\n"
+  },
+  "error": null,
+  "prompt_length": 3780,
+  "total_tokens": 2168
+}

@@ -1,0 +1,187 @@
+# New Feature Development Question 8: Cryptographic Integrity for dm-integrity
+
+## Background
+Modern storage systems require comprehensive data integrity protection. The Linux kernel's dm-integrity target can use cryptographic hashes (via crypto_shash) for tamper detection. Cryptographic MACs (Message Authentication Codes) like HMAC provide protection against both accidental corruption and malicious tampering by requiring a secret key.
+
+## Linux Source Files Reference
+- drivers/md/dm-integrity.c - Device mapper integrity target
+- crypto/hmac.c - HMAC implementation
+- include/crypto/hash.h - Hash API
+
+## Feature Request
+Design a cryptographic integrity system that protects against both accidental corruption and malicious tampering.
+
+## Requirements
+- Protect against unauthorized modification
+- Key management for integrity keys
+- Performance acceptable for storage workloads
+- Tamper-evident logging
+
+## Expected Design
+```c
+/* Kernel-compatible cryptographic integrity design */
+#include <crypto/hash.h>
+#include <crypto/skcipher.h>
+#include <linux/key.h>
+
+#define HMAC_KEY_SIZE 32
+#define HMAC_TAG_SIZE 32
+
+struct crypto_integrity_ctx {
+    struct crypto_shash *hmac_tfm;
+    u8 master_key[HMAC_KEY_SIZE];
+    struct key *keyring_key;  /* Key from kernel keyring */
+    spinlock_t lock;
+    atomic64_t blocks_verified;
+    atomic64_t tamper_attempts;
+};
+
+/*
+ * crypto_integrity_init - Initialize cryptographic integrity
+ * @ctx: context structure
+ * @key_description: keyring key description
+ *
+ * Return: 0 on success (HMAC transform allocated and keyed). Negative error
+ *         code on failure: PTR_ERR from crypto_alloc_shash or request_key,
+ *         or error from crypto_shash_setkey.
+ */
+static int crypto_integrity_init(struct crypto_integrity_ctx *ctx,
+                                  const char *key_description)
+{
+    struct key *key;
+    int ret;
+
+    spin_lock_init(&ctx->lock);
+    atomic64_set(&ctx->blocks_verified, 0);
+    atomic64_set(&ctx->tamper_attempts, 0);
+
+    /* Allocate HMAC transform */
+    ctx->hmac_tfm = crypto_alloc_shash("hmac(sha256)", 0, 0);
+    if (IS_ERR(ctx->hmac_tfm))
+        return PTR_ERR(ctx->hmac_tfm);
+
+    /* Get key from kernel keyring */
+    key = request_key(&key_type_logon, key_description, NULL);
+    if (IS_ERR(key)) {
+        crypto_free_shash(ctx->hmac_tfm);
+        return PTR_ERR(key);
+    }
+
+    /* Extract key data */
+    ret = key_validate(key);
+    if (ret == 0) {
+        /* Copy key material */
+        down_read(&key->sem);
+        memcpy(ctx->master_key, key->payload.data[0], HMAC_KEY_SIZE);
+        up_read(&key->sem);
+    }
+
+    ctx->keyring_key = key;
+
+    /* Set key on transform */
+    ret = crypto_shash_setkey(ctx->hmac_tfm, ctx->master_key, HMAC_KEY_SIZE);
+    if (ret) {
+        key_put(key);
+        crypto_free_shash(ctx->hmac_tfm);
+        return ret;
+    }
+
+    return 0;
+}
+
+/*
+ * crypto_integrity_compute_hmac - Compute HMAC for block
+ * @ctx: context structure
+ * @sector: sector number (included in MAC)
+ * @data: block data
+ * @len: data length
+ * @tag: output HMAC tag
+ *
+ * Return: 0 on success (HMAC computed and stored in tag). Non-zero on failure
+ *         (crypto operation error).
+ */
+static int crypto_integrity_compute_hmac(struct crypto_integrity_ctx *ctx,
+                                          sector_t sector,
+                                          const void *data, size_t len,
+                                          u8 *tag)
+{
+    SHASH_DESC_ON_STACK(desc, ctx->hmac_tfm);
+    __le64 sector_le = cpu_to_le64(sector);
+    int ret;
+
+    desc->tfm = ctx->hmac_tfm;
+
+    ret = crypto_shash_init(desc);
+    if (ret)
+        return ret;
+
+    /* Include sector number to prevent block swapping attacks */
+    ret = crypto_shash_update(desc, (u8 *)&sector_le, sizeof(sector_le));
+    if (ret)
+        return ret;
+
+    ret = crypto_shash_update(desc, data, len);
+    if (ret)
+        return ret;
+
+    return crypto_shash_final(desc, tag);
+}
+
+/*
+ * crypto_integrity_verify_hmac - Verify HMAC for block
+ * @ctx: context structure
+ * @sector: sector number
+ * @data: block data
+ * @len: data length
+ * @stored_tag: stored HMAC tag
+ *
+ * Return: 0 if valid (computed HMAC matches stored_tag, data and position
+ *         authenticated). -EBADMSG if tampered (HMAC mismatch, possible
+ *         data corruption or malicious modification).
+ */
+static int crypto_integrity_verify_hmac(struct crypto_integrity_ctx *ctx,
+                                         sector_t sector,
+                                         const void *data, size_t len,
+                                         const u8 *stored_tag)
+{
+    u8 computed_tag[HMAC_TAG_SIZE];
+    int ret;
+
+    ret = crypto_integrity_compute_hmac(ctx, sector, data, len, computed_tag);
+    if (ret)
+        return ret;
+
+    atomic64_inc(&ctx->blocks_verified);
+
+    /* Constant-time comparison */
+    if (crypto_memneq(computed_tag, stored_tag, HMAC_TAG_SIZE)) {
+        atomic64_inc(&ctx->tamper_attempts);
+        pr_warn("dm-integrity: HMAC mismatch at sector %llu - possible tampering\n",
+                (unsigned long long)sector);
+        return -EBADMSG;
+    }
+
+    return 0;
+}
+```
+
+## Linux Source Files to Modify
+- drivers/md/dm-integrity.c (add crypto_integrity_ctx for HMAC mode)
+
+## Evaluation Criteria
+- HMAC implementation (30%)
+- Key derivation from keyring (25%)
+- Tamper evidence (25%)
+- Performance (20%)
+
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

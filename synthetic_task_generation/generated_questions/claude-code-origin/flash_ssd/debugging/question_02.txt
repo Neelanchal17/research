@@ -1,0 +1,135 @@
+# Flash SSD Debugging - Question 02
+**Type:** LINE_IDENTIFICATION + FIX_IMPLEMENTATION
+**Difficulty:** Hard
+**Topics:** Flash SSD, Garbage Collection, Livelock
+**Language:** C
+
+**Context:**
+The garbage collection code can cause a livelock because GC writes trigger more GC.
+
+**Buggy Code:**
+```c
+  1  #include <stdint.h>
+  2  #include <stdbool.h>
+  3
+  4  #define PAGES_PER_BLOCK 64
+  5  #define GC_THRESHOLD 10
+  6
+  7  typedef struct {
+  8      int free_pages;
+  9      bool *page_valid;
+ 10  } FTL;
+ 11
+ 12  bool is_valid(FTL *ftl, int block, int page);
+ 13  void *nand_read(int block, int page);
+ 14  int get_lba(FTL *ftl, int block, int page);
+ 15  void nand_erase(int block);
+ 16  int select_victim_block(FTL *ftl);
+ 17
+ 18  int ftl_write(FTL *ftl, uint64_t lba, void *data);
+ 19
+ 20  int gc_collect_block(FTL *ftl, int block) {
+ 21      for (int page = 0; page < PAGES_PER_BLOCK; page++) {
+ 22          if (is_valid(ftl, block, page)) {
+ 23              void *data = nand_read(block, page);
+ 24              uint64_t lba = get_lba(ftl, block, page);
+ 25              ftl_write(ftl, lba, data);  /* LINE 25: BUG - may trigger more GC! */
+ 26          }
+ 27      }
+ 28      nand_erase(block);
+ 29      return 0;
+ 30  }
+ 31
+ 32  void check_gc_needed(FTL *ftl) {
+ 33      if (ftl->free_pages < GC_THRESHOLD) {
+ 34          int victim = select_victim_block(ftl);
+ 35          gc_collect_block(ftl, victim);
+ 36      }
+ 37  }
+```
+
+**Question 1:** Which line contains the bug?
+
+**Expected Answer:** Line 25
+
+**Question 2:** What is the solution?
+
+**Expected Answer:** Use a reserved free pool for GC writes that doesn't trigger more GC.
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdlib.h>
+
+#define PAGES_PER_BLOCK 4
+#define GC_THRESHOLD 2
+#define NUM_BLOCKS 4
+
+typedef struct {
+    int free_pages;
+    int reserved_pages;
+    bool page_valid[NUM_BLOCKS * PAGES_PER_BLOCK];
+    int gc_depth;
+    int max_gc_depth;
+} FTL;
+
+bool is_valid(FTL *ftl, int block, int page) {
+    return ftl->page_valid[block * PAGES_PER_BLOCK + page];
+}
+
+void *nand_read(int block, int page) { return NULL; }
+int get_lba(FTL *ftl, int block, int page) { return block * PAGES_PER_BLOCK + page; }
+void nand_erase(int block) { }
+int select_victim_block(FTL *ftl) { return 0; }
+
+/* Student's fixed implementation */
+__STUDENT_CODE__
+
+void ftl_init(FTL *ftl) {
+    ftl->free_pages = NUM_BLOCKS * PAGES_PER_BLOCK;
+    ftl->reserved_pages = PAGES_PER_BLOCK;
+    for (int i = 0; i < NUM_BLOCKS * PAGES_PER_BLOCK; i++) ftl->page_valid[i] = false;
+    ftl->gc_depth = 0;
+    ftl->max_gc_depth = 0;
+}
+
+int main() {
+    FTL ftl;
+    int passed = 0;
+
+    ftl_init(&ftl);
+    ftl.free_pages = 1;
+    ftl.page_valid[0] = true;
+    ftl.page_valid[1] = true;
+
+    gc_collect_block(&ftl, 0);
+
+    if (ftl.max_gc_depth <= 1) {
+        printf("Test 1 (no recursive GC): PASS\n"); passed++;
+    } else {
+        printf("Test 1 (no recursive GC): FAIL (depth=%d)\n", ftl.max_gc_depth);
+    }
+
+    ftl_init(&ftl);
+    ftl.free_pages = 1;
+    for (int i = 0; i < PAGES_PER_BLOCK; i++) ftl.page_valid[i] = true;
+
+    gc_collect_block(&ftl, 0);
+
+    if (ftl.max_gc_depth <= 1) {
+        printf("Test 2 (GC uses reserved): PASS\n"); passed++;
+    } else {
+        printf("Test 2 (GC uses reserved): FAIL\n");
+    }
+
+    printf("Score: %d/2\n", passed);
+    return 0;
+}
+```
+
+**Scoring:**
+- Line identification: 30%
+- Compilation: 20%
+- Test cases: 50%

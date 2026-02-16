@@ -1,0 +1,169 @@
+# Basic Implementation Question 10: File Read/Write Operations
+**Type:** UNIT_TEST
+**Difficulty:** Medium
+**Topics:** File System Implementation, File I/O, Block Access
+**Language:** C
+
+**Task:**
+Implement file read and write operations with block-level access.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define BLOCK_SIZE 512
+#define MAX_BLOCKS 64
+
+struct file_data {
+    uint8_t blocks[MAX_BLOCKS][BLOCK_SIZE];
+    uint32_t size;
+    int block_count;
+};
+
+void file_init(struct file_data *file);
+int file_write(struct file_data *file, uint32_t offset, const void *data, uint32_t len);
+int file_read(struct file_data *file, uint32_t offset, void *data, uint32_t len);
+uint32_t file_size(struct file_data *file);
+int file_truncate(struct file_data *file, uint32_t new_size);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define BLOCK_SIZE 512
+#define MAX_BLOCKS 64
+
+struct file_data {
+    uint8_t blocks[MAX_BLOCKS][BLOCK_SIZE];
+    uint32_t size;
+    int block_count;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct file_data file;
+    uint8_t write_buf[1024];
+    uint8_t read_buf[1024];
+    int passed = 0;
+
+    file_init(&file);
+    if (file_size(&file) == 0) {
+        printf("Test 1 (init): PASS\n"); passed++;
+    } else { printf("Test 1 (init): FAIL\n"); }
+
+    memset(write_buf, 0xAA, 100);
+    file_write(&file, 0, write_buf, 100);
+    file_read(&file, 0, read_buf, 100);
+    if (file_size(&file) == 100 && memcmp(read_buf, write_buf, 100) == 0) {
+        printf("Test 2 (write/read): PASS\n"); passed++;
+    } else { printf("Test 2 (write/read): FAIL\n"); }
+
+    /* Write across block boundary */
+    memset(write_buf, 0xBB, 600);
+    file_write(&file, 400, write_buf, 600);
+    file_read(&file, 400, read_buf, 600);
+    if (file_size(&file) == 1000 && memcmp(read_buf, write_buf, 600) == 0) {
+        printf("Test 3 (cross-block): PASS\n"); passed++;
+    } else { printf("Test 3 (cross-block): FAIL\n"); }
+
+    file_truncate(&file, 50);
+    if (file_size(&file) == 50) {
+        printf("Test 4 (truncate): PASS\n"); passed++;
+    } else { printf("Test 4 (truncate): FAIL\n"); }
+
+    printf("Score: %d/4\n", passed);
+    return passed == 4 ? 0 : 1;
+}
+```
+
+**Expected Solution:**
+```c
+void file_init(struct file_data *file) {
+    memset(file, 0, sizeof(struct file_data));
+    file->size = 0;
+    file->block_count = 0;
+}
+
+int file_write(struct file_data *file, uint32_t offset, const void *data, uint32_t len) {
+    if (len == 0) return 0;
+
+    const uint8_t *src = (const uint8_t *)data;
+    uint32_t bytes_written = 0;
+
+    while (bytes_written < len) {
+        int block_num = (offset + bytes_written) / BLOCK_SIZE;
+        int block_offset = (offset + bytes_written) % BLOCK_SIZE;
+        int space_in_block = BLOCK_SIZE - block_offset;
+        int to_write = len - bytes_written;
+
+        if (to_write > space_in_block) to_write = space_in_block;
+        if (block_num >= MAX_BLOCKS) break;
+
+        memcpy(&file->blocks[block_num][block_offset], src + bytes_written, to_write);
+        bytes_written += to_write;
+
+        if (block_num >= file->block_count) {
+            file->block_count = block_num + 1;
+        }
+    }
+
+    if (offset + bytes_written > file->size) {
+        file->size = offset + bytes_written;
+    }
+
+    return bytes_written;
+}
+
+int file_read(struct file_data *file, uint32_t offset, void *data, uint32_t len) {
+    if (offset >= file->size) return 0;
+
+    uint32_t available = file->size - offset;
+    if (len > available) len = available;
+
+    uint8_t *dst = (uint8_t *)data;
+    uint32_t bytes_read = 0;
+
+    while (bytes_read < len) {
+        int block_num = (offset + bytes_read) / BLOCK_SIZE;
+        int block_offset = (offset + bytes_read) % BLOCK_SIZE;
+        int bytes_in_block = BLOCK_SIZE - block_offset;
+        int to_read = len - bytes_read;
+
+        if (to_read > bytes_in_block) to_read = bytes_in_block;
+        if (block_num >= MAX_BLOCKS) break;
+
+        memcpy(dst + bytes_read, &file->blocks[block_num][block_offset], to_read);
+        bytes_read += to_read;
+    }
+
+    return bytes_read;
+}
+
+uint32_t file_size(struct file_data *file) {
+    return file->size;
+}
+
+int file_truncate(struct file_data *file, uint32_t new_size) {
+    if (new_size > file->size) {
+        /* Extend - zero fill */
+        uint32_t old_size = file->size;
+        file->size = new_size;
+        file->block_count = (new_size + BLOCK_SIZE - 1) / BLOCK_SIZE;
+    } else {
+        file->size = new_size;
+        file->block_count = (new_size + BLOCK_SIZE - 1) / BLOCK_SIZE;
+    }
+    return 0;
+}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 4 points

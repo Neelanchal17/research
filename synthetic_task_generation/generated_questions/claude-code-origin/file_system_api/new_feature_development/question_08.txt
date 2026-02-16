@@ -1,0 +1,199 @@
+# New Feature Development Question 8: Block-Level Deduplication
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** File System API, Deduplication, Content Addressing
+**Language:** C
+
+**Task:**
+Implement block-level deduplication using content hashing to store unique
+blocks only once.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define BLOCK_SIZE 4096
+#define MAX_UNIQUE_BLOCKS 1024
+#define MAX_FILES 64
+#define MAX_BLOCKS_PER_FILE 256
+#define HASH_SIZE 32
+
+typedef struct {
+    uint8_t hash[HASH_SIZE];
+    uint8_t data[BLOCK_SIZE];
+    int ref_count;
+    bool in_use;
+} unique_block_t;
+
+typedef struct {
+    int block_refs[MAX_BLOCKS_PER_FILE];  /* Index into unique blocks */
+    int block_count;
+    int inode;
+    bool in_use;
+} dedup_file_t;
+
+typedef struct {
+    unique_block_t blocks[MAX_UNIQUE_BLOCKS];
+    dedup_file_t files[MAX_FILES];
+    int unique_block_count;
+    int total_logical_blocks;
+} dedup_system_t;
+
+/* Simple hash function for blocks */
+void compute_hash(const void *data, size_t size, uint8_t *hash);
+
+/* Initialize dedup system */
+void dedup_init(dedup_system_t *ds);
+
+/* Write block to file. Deduplicates if identical block exists.
+ * Returns 0 on success.
+ */
+int dedup_write_block(dedup_system_t *ds, int inode, int block_idx,
+                      const void *data);
+
+/* Read block from file. Returns 0 on success, -1 if not found */
+int dedup_read_block(dedup_system_t *ds, int inode, int block_idx,
+                     void *data);
+
+/* Delete file and decrement reference counts */
+int dedup_delete_file(dedup_system_t *ds, int inode);
+
+/* Get deduplication ratio (logical/physical) */
+double dedup_get_ratio(dedup_system_t *ds);
+
+/* Get count of unique blocks */
+int dedup_unique_count(dedup_system_t *ds);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#define BLOCK_SIZE 4096
+#define MAX_UNIQUE_BLOCKS 1024
+#define MAX_FILES 64
+#define MAX_BLOCKS_PER_FILE 256
+#define HASH_SIZE 32
+
+typedef struct {
+    uint8_t hash[HASH_SIZE];
+    uint8_t data[BLOCK_SIZE];
+    int ref_count;
+    bool in_use;
+} unique_block_t;
+
+typedef struct {
+    int block_refs[MAX_BLOCKS_PER_FILE];
+    int block_count;
+    int inode;
+    bool in_use;
+} dedup_file_t;
+
+typedef struct {
+    unique_block_t blocks[MAX_UNIQUE_BLOCKS];
+    dedup_file_t files[MAX_FILES];
+    int unique_block_count;
+    int total_logical_blocks;
+} dedup_system_t;
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    dedup_system_t ds;
+    char block_a[BLOCK_SIZE];
+    char block_b[BLOCK_SIZE];
+    char read_buf[BLOCK_SIZE];
+
+    memset(block_a, 'A', BLOCK_SIZE);
+    memset(block_b, 'B', BLOCK_SIZE);
+
+    /* Test 1: Write unique blocks */
+    dedup_init(&ds);
+    dedup_write_block(&ds, 100, 0, block_a);
+    dedup_write_block(&ds, 100, 1, block_b);
+    if (dedup_unique_count(&ds) == 2) {
+        printf("Test 1 (unique blocks): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (unique blocks): FAIL (count=%d)\n", dedup_unique_count(&ds));
+    }
+
+    /* Test 2: Duplicate blocks deduplicated */
+    dedup_write_block(&ds, 100, 2, block_a);  /* Same as block 0 */
+    if (dedup_unique_count(&ds) == 2) {  /* Should still be 2 unique */
+        printf("Test 2 (deduplication): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (deduplication): FAIL\n");
+    }
+
+    /* Test 3: Read back data correctly */
+    dedup_read_block(&ds, 100, 0, read_buf);
+    if (memcmp(read_buf, block_a, BLOCK_SIZE) == 0) {
+        printf("Test 3 (read data): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (read data): FAIL\n");
+    }
+
+    /* Test 4: Cross-file deduplication */
+    dedup_write_block(&ds, 200, 0, block_a);  /* Same data, different file */
+    if (dedup_unique_count(&ds) == 2) {
+        printf("Test 4 (cross-file dedup): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (cross-file dedup): FAIL\n");
+    }
+
+    /* Test 5: Dedup ratio */
+    double ratio = dedup_get_ratio(&ds);  /* 4 logical blocks, 2 unique */
+    if (ratio >= 1.9 && ratio <= 2.1) {
+        printf("Test 5 (dedup ratio %.1f): PASS\n", ratio);
+        passed++;
+    } else {
+        printf("Test 5 (dedup ratio %.1f): FAIL\n", ratio);
+    }
+
+    /* Test 6: Delete file updates ref counts */
+    int before = dedup_unique_count(&ds);
+    dedup_delete_file(&ds, 200);
+    /* block_a still referenced by file 100, so unique count same */
+    if (dedup_unique_count(&ds) == before) {
+        printf("Test 6 (delete preserves refs): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (delete preserves refs): FAIL\n");
+    }
+
+    /* Test 7: Full delete frees blocks */
+    dedup_delete_file(&ds, 100);
+    if (dedup_unique_count(&ds) == 0) {
+        printf("Test 7 (full delete): PASS\n");
+        passed++;
+    } else {
+        printf("Test 7 (full delete): FAIL (count=%d)\n", dedup_unique_count(&ds));
+    }
+
+    printf("Score: %d/7\n", passed);
+    return passed == 7 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 7, "passed": result.passed, "total": 7}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 7 points
+- Pass threshold: 7/7 (100%)

@@ -1,0 +1,180 @@
+# Basic Implementation Question 3: Inode Operations
+**Type:** UNIT_TEST
+**Difficulty:** Medium
+**Topics:** File System API, Inodes, Metadata
+**Language:** C
+
+**Task:**
+Implement basic inode operations for file metadata management.
+
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+
+#define MAX_INODES 1024
+#define DIRECT_BLOCKS 12
+
+typedef struct {
+    uint32_t mode;           /* File type and permissions */
+    uint32_t uid;            /* Owner user ID */
+    uint32_t gid;            /* Owner group ID */
+    uint64_t size;           /* File size in bytes */
+    time_t atime;            /* Last access time */
+    time_t mtime;            /* Last modification time */
+    time_t ctime;            /* Last status change time */
+    uint32_t nlinks;         /* Number of hard links */
+    uint32_t blocks[DIRECT_BLOCKS];  /* Direct block pointers */
+    bool in_use;
+} inode_t;
+
+typedef struct {
+    inode_t inodes[MAX_INODES];
+    int num_used;
+} inode_table_t;
+
+/* Initialize inode table */
+void inode_table_init(inode_table_t *table);
+
+/* Allocate new inode, returns inode number or -1 if full */
+int inode_alloc(inode_table_t *table, uint32_t mode);
+
+/* Free inode, returns 0 on success, -1 on error */
+int inode_free(inode_table_t *table, int inum);
+
+/* Get inode by number, returns NULL if invalid */
+inode_t* inode_get(inode_table_t *table, int inum);
+
+/* Update inode access time */
+void inode_touch_atime(inode_t *inode);
+
+/* Update inode modification time (also updates ctime) */
+void inode_touch_mtime(inode_t *inode);
+
+/* Increment link count */
+void inode_link(inode_t *inode);
+
+/* Decrement link count, returns new count */
+int inode_unlink(inode_t *inode);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <time.h>
+#include <unistd.h>
+
+#define MAX_INODES 1024
+#define DIRECT_BLOCKS 12
+
+typedef struct {
+    uint32_t mode;
+    uint32_t uid;
+    uint32_t gid;
+    uint64_t size;
+    time_t atime;
+    time_t mtime;
+    time_t ctime;
+    uint32_t nlinks;
+    uint32_t blocks[DIRECT_BLOCKS];
+    bool in_use;
+} inode_t;
+
+typedef struct {
+    inode_t inodes[MAX_INODES];
+    int num_used;
+} inode_table_t;
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    inode_table_t table;
+
+    /* Test 1: Initialize and allocate inode */
+    inode_table_init(&table);
+    int inum1 = inode_alloc(&table, 0100644);  /* Regular file, rw-r--r-- */
+    if (inum1 >= 0 && inum1 < MAX_INODES) {
+        printf("Test 1 (alloc inode): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (alloc inode): FAIL\n");
+    }
+
+    /* Test 2: Get inode and verify mode */
+    inode_t *inode = inode_get(&table, inum1);
+    if (inode != NULL && inode->mode == 0100644 && inode->in_use) {
+        printf("Test 2 (get inode): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (get inode): FAIL\n");
+    }
+
+    /* Test 3: Link count operations */
+    inode_link(inode);
+    inode_link(inode);
+    if (inode->nlinks == 3) {  /* Initial 1 + 2 links */
+        printf("Test 3 (link count): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (link count): FAIL (nlinks=%d)\n", inode->nlinks);
+    }
+
+    /* Test 4: Unlink and check count */
+    int count = inode_unlink(inode);
+    if (count == 2) {
+        printf("Test 4 (unlink): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (unlink): FAIL\n");
+    }
+
+    /* Test 5: Touch modification time */
+    time_t old_mtime = inode->mtime;
+    sleep(1);
+    inode_touch_mtime(inode);
+    if (inode->mtime > old_mtime && inode->ctime >= inode->mtime) {
+        printf("Test 5 (touch mtime): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (touch mtime): FAIL\n");
+    }
+
+    /* Test 6: Free inode */
+    int ret = inode_free(&table, inum1);
+    inode_t *freed = inode_get(&table, inum1);
+    if (ret == 0 && (freed == NULL || !freed->in_use)) {
+        printf("Test 6 (free inode): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (free inode): FAIL\n");
+    }
+
+    /* Test 7: Invalid inode number */
+    if (inode_get(&table, -1) == NULL && inode_get(&table, MAX_INODES) == NULL) {
+        printf("Test 7 (invalid inum): PASS\n");
+        passed++;
+    } else {
+        printf("Test 7 (invalid inum): FAIL\n");
+    }
+
+    printf("Score: %d/7\n", passed);
+    return passed == 7 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 7, "passed": result.passed, "total": 7}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 7 points
+- Pass threshold: 7/7 (100%)

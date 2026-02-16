@@ -1,0 +1,220 @@
+# Basic Implementation Question 3: Device Queue Manager
+
+## Background
+
+I/O device drivers must handle various real-world conditions including device timeouts, error recovery, and varying device response times. Modern drivers often implement features like configurable timeouts, retry mechanisms, and statistics collection for monitoring and debugging. The interaction between CPU and devices follows a canonical protocol using status, command, and data registers, with communication occurring through either polling or interrupt-driven I/O. Adding new features to drivers requires careful consideration of concurrency, error handling, and maintaining compatibility with existing functionality.
+
+## Linux Kernel Reference
+This task is modeled after Linux kernel tracing infrastructure. See:
+- `kernel/trace/trace.c` - Kernel tracing framework
+- `include/linux/blktrace_api.h` - Block I/O tracing
+- `block/blktrace.c` - Block layer tracing implementation
+
+## Task
+
+Implement I/O tracing for debugging and analysis. The tracer should use a circular
+buffer to store trace events, track pending I/Os, and support exporting traces.
+
+## Required Implementation
+
+```c
+#include <linux/types.h>
+#include <linux/slab.h>
+
+#define MAX_TRACE_EVENTS 1024
+#define MAX_PENDING_IOS 256
+
+#define EVENT_SUBMIT    0
+#define EVENT_COMPLETE  1
+#define EVENT_INTERRUPT 2
+
+#define OP_READ  0
+#define OP_WRITE 1
+
+#define STATUS_OK    0
+#define STATUS_ERROR 1
+
+struct trace_event {
+    u64 timestamp;
+    int event_type;
+    int request_id;
+    int op;
+    u64 offset;
+    u32 size;
+    u32 latency_us;
+    int status;
+    int irq;
+    u32 handler_time_ns;
+};
+
+struct io_tracer {
+    struct trace_event *events;
+    int buffer_size;
+    int head;
+    int count;
+    int pending_ios[MAX_PENDING_IOS];
+    int pending_count;
+    bool enabled;
+    u64 current_time;
+};
+
+/**
+ * Initialize the I/O tracer with a circular buffer of specified size (disabled by default).
+ * @param t Pointer to the io_tracer structure to initialize; must not be NULL
+ * @param buffer_size Maximum number of trace events to store in the circular buffer; must be > 0
+ */
+void tracer_init(struct io_tracer *t, int buffer_size);
+
+/**
+ * Free all resources allocated by the tracer including the event buffer.
+ * @param t Pointer to the io_tracer structure to destroy; must not be NULL
+ */
+void tracer_destroy(struct io_tracer *t);
+
+/**
+ * Enable tracing to start recording events.
+ * @param t Pointer to the io_tracer structure; must not be NULL
+ */
+void tracer_enable(struct io_tracer *t);
+
+/**
+ * Disable tracing to stop recording events.
+ * @param t Pointer to the io_tracer structure; must not be NULL
+ */
+void tracer_disable(struct io_tracer *t);
+
+/**
+ * Record an I/O submission event and add the request to the pending I/O list.
+ * @param t Pointer to the io_tracer structure; must not be NULL
+ * @param request_id Unique identifier for this I/O request
+ * @param op Operation type: OP_READ (0) or OP_WRITE (1)
+ * @param offset Starting offset/block address for the I/O operation
+ * @param size Size of the I/O operation in bytes
+ */
+void tracer_trace_submit(struct io_tracer *t, int request_id, int op, int offset, int size);
+
+/**
+ * Record an I/O completion event and remove the request from the pending I/O list.
+ * @param t Pointer to the io_tracer structure; must not be NULL
+ * @param request_id Unique identifier of the completed I/O request
+ * @param latency_us Latency of the operation in microseconds
+ * @param status Completion status: STATUS_OK (0) for success, STATUS_ERROR (1) for failure
+ */
+void tracer_trace_complete(struct io_tracer *t, int request_id, int latency_us, int status);
+
+/**
+ * Record an interrupt event with handler timing information.
+ * @param t Pointer to the io_tracer structure; must not be NULL
+ * @param irq Interrupt request number that was handled
+ * @param handler_time_ns Time spent in the interrupt handler in nanoseconds
+ */
+void tracer_trace_interrupt(struct io_tracer *t, int irq, int handler_time_ns);
+
+/**
+ * Copy recorded trace events to an output array.
+ * @param t Pointer to the io_tracer structure; must not be NULL
+ * @param out_events Output array to receive trace events
+ * @param max_events Maximum number of events to copy (size of out_events array)
+ * @return Number of trace events copied to out_events array; 0 if tracer is disabled or no events recorded
+ */
+int tracer_get_trace(struct io_tracer *t, struct trace_event *out_events, int max_events);
+
+/**
+ * Get list of pending (submitted but not completed) I/O request IDs.
+ * @param t Pointer to the io_tracer structure; must not be NULL
+ * @param out_ids Output array to receive pending request IDs
+ * @param max_ids Maximum number of IDs to copy (size of out_ids array)
+ * @return Number of pending request IDs copied to out_ids array
+ */
+int tracer_get_pending_ios(struct io_tracer *t, int *out_ids, int max_ids);
+
+/**
+ * Export all recorded trace events as a JSON-formatted string.
+ * @param t Pointer to the io_tracer structure; must not be NULL
+ * @param json_buf Output buffer to receive the JSON string
+ * @param buf_size Size of the output buffer in bytes
+ * @return Number of bytes written to json_buf; output should contain operation type strings like "READ"
+ */
+int tracer_export_json(struct io_tracer *t, char *json_buf, size_t buf_size);
+
+```
+
+
+**Output:** Provide complete C code implementing all required functions. Do not include explanations, only output the C function implementations.
+
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_TRACE_EVENTS 1024
+#define MAX_PENDING_IOS 256
+#define EVENT_SUBMIT    0
+#define EVENT_COMPLETE  1
+#define EVENT_INTERRUPT 2
+#define OP_READ  0
+#define OP_WRITE 1
+#define STATUS_OK    0
+#define STATUS_ERROR 1
+
+struct trace_event {
+    uint64_t timestamp;
+    int event_type;
+    int request_id;
+    int op;
+    uint64_t offset;
+    uint32_t size;
+    uint32_t latency_us;
+    int status;
+    int irq;
+    uint32_t handler_time_ns;
+};
+
+struct io_tracer {
+    struct trace_event *events;
+    int buffer_size;
+    int head;
+    int count;
+    int pending_ios[MAX_PENDING_IOS];
+    int pending_count;
+    bool enabled;
+    uint64_t current_time;
+};
+
+/* Function prototypes */
+void tracer_destroy(struct io_tracer *t);
+void tracer_disable(struct io_tracer *t);
+void tracer_enable(struct io_tracer *t);
+
+/* Returns: Number of bytes written to json_buf. Returns > 0 on success.
+ *          The JSON output should contain operation type strings like "READ". */
+int tracer_export_json(struct io_tracer *t, char *json_buf, size_t buf_size);
+
+/* Returns: Number of pending request IDs copied to out_ids array (up to max_ids).
+ *          Pending IOs are those submitted but not yet completed. */
+int tracer_get_pending_ios(struct io_tracer *t, int *out_ids, int max_ids);
+
+/* Returns: Number of trace events copied to out_events array (up to max_events).
+ *          Returns 0 if tracer is disabled or no events recorded. */
+int tracer_get_trace(struct io_tracer *t, struct trace_event *out_events, int max_events);
+
+void tracer_init(struct io_tracer *t, int buffer_size);
+void tracer_trace_complete(struct io_tracer *t, int request_id, int latency_us, int status);
+void tracer_trace_interrupt(struct io_tracer *t, int irq, int handler_time_ns);
+void tracer_trace_submit(struct io_tracer *t, int request_id, int op, int offset, int size);
+```

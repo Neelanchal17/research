@@ -1,0 +1,124 @@
+# C-SCAN Wrap-Around Issue
+
+## Background
+The C-SCAN algorithm wraps from the maximum sector back to sector 0 before continuing to service requests. The Linux kernel's elevator algorithms in block/elevator.c handle similar wrap-around logic for I/O scheduling. When calculating seek distance, the wrap-around distance must be properly accounted for to maintain accurate statistics.
+
+**Linux Source Files Reference:**
+- block/elevator.c - Elevator algorithm framework
+- block/mq-deadline.c - Deadline scheduler batching
+- block/blk-stat.c - Seek distance statistics
+
+## Context
+C-SCAN seek distance statistics are incorrect when wrapping around. Total seek distance doesn't match expected values.
+
+
+## Buggy Code
+
+```c
+ 1  #include <linux/types.h>
+ 2  #include <linux/slab.h>
+ 3
+ 4  #define MAX_REQ 256
+ 5
+ 6  struct cscan_scheduler {
+ 7      sector_t pending[MAX_REQ];
+ 8      u32 count;
+ 9      sector_t head;
+10      sector_t max_sector;
+11      spinlock_t lock;
+12  };
+13
+14  sector_t get_next(CscanScheduler *s, u64 *seek_dist) {
+15      if (s->count == 0) { *seek_dist = 0; return (sector_t)-1; }
+16      sector_t best = (sector_t)-1;
+17      u32 best_idx = 0;
+18
+19      for (u32 i = 0; i < s->count; i++) {
+20          if (s->pending[i] >= s->head) {
+21              if (best == (sector_t)-1 || s->pending[i] < best) {
+22                  best = s->pending[i];
+23                  best_idx = i;
+24              }
+25          }
+26      }
+27
+28      if (best == (sector_t)-1) {
+29          s->head = 0;
+30          for (u32 i = 0; i < s->count; i++) {
+31              if (best == (sector_t)-1 || s->pending[i] < best) {
+32                  best = s->pending[i];
+33                  best_idx = i;
+34              }
+35          }
+36          *seek_dist = best;
+37      } else {
+38          *seek_dist = best - s->head;
+39      }
+40
+41      s->head = best;
+42      for (u32 i = best_idx; i < s->count - 1; i++)
+43          s->pending[i] = s->pending[i + 1];
+44      s->count--;
+45      return best;
+46  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Maximum sector not used at line 10
+B) Wrap-around seek distance calculation wrong at lines 28-36 - doesn't include distance from old head to max_sector
+C) Command submission path blocking at line 41
+D) Request removal at lines 42-44
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Required API
+
+The following structs are **already defined in the test harness** - do NOT redefine them in your code.
+Only implement the function bodies.
+
+**Pre-defined structs (DO NOT REDEFINE):**
+
+```c
+#define MAX_REQ 256
+
+struct cscan {
+int pending[MAX_REQ]; int count; int head; int max_track; };
+
+/* Helper functions available */
+void init(struct cscan *s, int max);
+void add(struct cscan *s, int t);
+
+/* Function prototypes */
+
+/**
+ * Adds a new disk request to the C-SCAN scheduler queue.
+ * @param s Pointer to the C-SCAN scheduler structure
+ * @param t Track number of the disk request to add
+ */
+void add(struct cscan *s, int t);
+
+/**
+ * Gets the next request to service using C-SCAN algorithm.
+ * @param s Pointer to the C-SCAN scheduler structure
+ * @param seek_dist Output pointer to store seek distance (including wrap-around distance)
+ * @return Track number of the next request, or -1 if queue is empty
+ */
+int get_next(struct cscan *s, int *seek_dist);
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.

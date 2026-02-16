@@ -1,0 +1,94 @@
+Disk Scheduler Starvation Bug
+
+## Background
+
+Disk I/O schedulers must balance fairness and throughput. The SCAN (elevator) algorithm serves requests in one direction, then reverses. A common bug occurs when the direction-change logic fails to properly handle edge cases, causing requests at certain positions to be indefinitely skipped (starvation).
+
+Reference: Worthington et al., "Scheduling Algorithms for Modern Disk Drives", ACM SIGMETRICS 1994
+
+## Buggy Code
+
+```c
+ 1: typedef struct {
+ 2:     int sector;
+ 3:     int direction;  /* 1 = up, -1 = down */
+ 4:     request_t *queue;
+ 5:     int queue_len;
+ 6: } disk_scheduler_t;
+ 7:
+ 8: request_t *scan_select_next(disk_scheduler_t *sched) {
+ 9:     request_t *best = NULL;
+10:     int best_dist = INT_MAX;
+11:
+12:     for (int i = 0; i < sched->queue_len; i++) {
+13:         request_t *req = &sched->queue[i];
+14:         int dist = req->sector - sched->sector;
+15:
+16:         if (sched->direction == 1 && dist > 0) {
+17:             if (dist < best_dist) {
+18:                 best = req;
+19:                 best_dist = dist;
+20:             }
+21:         } else if (sched->direction == -1 && dist < 0) {
+22:             if (-dist < best_dist) {
+23:                 best = req;
+24:                 best_dist = -dist;
+25:             }
+26:         }
+27:     }
+28:
+29:     if (best == NULL) {
+30:         sched->direction = -sched->direction;
+31:     }
+32:
+33:     return best;
+34: }
+```
+
+## Part 1 - LINE_IDENTIFICATION
+
+What bug causes starvation when requests exist but none are selected?
+
+A) Line 10 - INT_MAX initialization prevents finding any request
+B) Lines 16, 21 - Using strict inequality (> 0, < 0) skips requests at current sector
+C) Lines 29-31 - Direction reversal happens but no request is returned, causing infinite loop
+D) Line 14 - Distance calculation should use absolute value
+
+**Expected Answer:** C
+
+## Part 2 - FIX_IMPLEMENTATION
+
+Provide a corrected implementation of `scan_select_next` that:
+1. After reversing direction, immediately searches again in the new direction
+2. Handles requests at the current sector (dist == 0)
+3. Returns NULL only when queue is truly empty
+
+## Important Implementation Guidelines
+
+1. **DO NOT REDEFINE** the structs `disk_scheduler_t` or `request_t` - they are pre-defined
+2. Provide a COMPLETE implementation
+3. The function should handle direction reversal properly without returning NULL when requests exist
+
+## Required API
+
+**Pre-defined (DO NOT REDEFINE):**
+```c
+#define INT_MAX 2147483647
+
+typedef struct {
+    int sector;
+    int completed;
+} request_t;
+
+typedef struct {
+    int sector;
+    int direction;
+    request_t *queue;
+    int queue_len;
+} disk_scheduler_t;
+```
+
+**Function to implement:**
+```c
+request_t *scan_select_next(disk_scheduler_t *sched);
+```

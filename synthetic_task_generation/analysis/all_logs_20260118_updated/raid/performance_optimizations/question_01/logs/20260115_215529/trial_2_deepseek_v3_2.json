@@ -1,0 +1,21 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-15T22:56:16.002630",
+  "model": "deepseek-reasoner",
+  "run_timestamp": "20260115_215529",
+  "question_path": "raid/performance_optimizations/question_01",
+  "input_tokens": 782,
+  "output_tokens": 3893,
+  "total_tokens": 4675,
+  "prompt_length": 3072,
+  "llm_response": {
+    "code": "#include <stdint.h>\n#include <string.h>\n#include <stdbool.h>\n\n#define NUM_DATA_DISKS 4\n#define BLOCK_SIZE 64\n\nint optimizer_get_write_amplification(struct raid5_optimizer *opt) {\n    if (opt->logical_writes == 0) return 0;\n    return (opt->total_disk_reads + opt->total_disk_writes) / opt->logical_writes;\n}\n\nvoid optimizer_init(struct raid5_optimizer *opt) {\n    opt->total_disk_reads = 0;\n    opt->total_disk_writes = 0;\n    opt->logical_writes = 0;\n}\n\nstatic void xor_blocks(uint8_t *dest, const uint8_t *src1, const uint8_t *src2, size_t size) {\n    for (size_t i = 0; i < size; i++) {\n        dest[i] = src1[i] ^ src2[i];\n    }\n}\n\nstatic void xor_three_blocks(uint8_t *dest, const uint8_t *src1, const uint8_t *src2, const uint8_t *src3, size_t size) {\n    for (size_t i = 0; i < size; i++) {\n        dest[i] = src1[i] ^ src2[i] ^ src3[i];\n    }\n}\n\nstatic bool should_use_rmw(const struct raid5_stripe *stripe, int disk_index, const uint8_t *new_data) {\n    for (int i = 0; i < BLOCK_SIZE; i++) {\n        if (stripe->data[disk_index][i] != new_data[i]) {\n            return true;\n        }\n    }\n    return false;\n}\n\nvoid write_stripe_optimized(struct raid5_optimizer *opt, struct raid5_stripe *stripe, int disk_index, uint8_t *new_data) {\n    if (disk_index < 0 || disk_index >= NUM_DATA_DISKS) {\n        return;\n    }\n\n    opt->logical_writes++;\n\n    bool use_rmw = should_use_rmw(stripe, disk_index, new_data);\n    if (use_rmw) {\n        uint8_t old_data[BLOCK_SIZE];\n        uint8_t old_parity[BLOCK_SIZE];\n        \n        memcpy(old_data, stripe->data[disk_index], BLOCK_SIZE);\n        memcpy(old_parity, stripe->parity, BLOCK_SIZE);\n        \n        memcpy(stripe->data[disk_index], new_data, BLOCK_SIZE);\n        \n        xor_three_blocks(stripe->parity, old_parity, old_data, new_data, BLOCK_SIZE);\n        \n        opt->total_disk_reads += 2;\n        opt->total_disk_writes += 2;\n    } else {\n        uint8_t temp_parity[BLOCK_SIZE];\n        \n        memcpy(temp_parity, stripe->parity, BLOCK_SIZE);\n        \n        for (int i = 0; i < NUM_DATA_DISKS; i++) {\n            if (i != disk_index) {\n                xor_blocks(temp_parity, temp_parity, stripe->data[i], BLOCK_SIZE);\n            }\n        }\n        \n        xor_blocks(temp_parity, temp_parity, new_data, BLOCK_SIZE);\n        \n        memcpy(stripe->data[disk_index], new_data, BLOCK_SIZE);\n        memcpy(stripe->parity, temp_parity, BLOCK_SIZE);\n        \n        opt->total_disk_reads += (NUM_DATA_DISKS - 1);\n        opt->total_disk_writes += 2;\n    }\n}"
+  },
+  "score": 0.6666666666666666,
+  "passed": true,
+  "evaluation_result": {
+    "score": 0.6666666666666666
+  },
+  "error": null,
+  "error_traceback": null
+}

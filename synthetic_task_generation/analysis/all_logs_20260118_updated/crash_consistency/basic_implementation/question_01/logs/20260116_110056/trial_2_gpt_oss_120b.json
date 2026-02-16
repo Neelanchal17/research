@@ -1,0 +1,25 @@
+{
+  "trial": 2,
+  "timestamp": "2026-01-16T11:47:13.195670",
+  "model": "gpt-oss-120b",
+  "run_timestamp": "20260116_110056",
+  "question_path": "crash_consistency/basic_implementation/question_01",
+  "input_tokens": 866,
+  "output_tokens": 1573,
+  "total_tokens": 2439,
+  "prompt_length": 3405,
+  "llm_response": {
+    "code": "#include <stdbool.h>\n#include <stddef.h>\n#include <string.h>\n#include <errno.h>\n\n/*\n * Transaction Log Management \u2013 simplified implementation\n */\n\nbool txn_log_abort(TransactionLog *log, int txn_id)\n{\n    if (!log)\n        return false;\n\n    for (int i = 0; i < log->txn_count; i++) {\n        Transaction *txn = &log->transactions[i];\n        if (txn->txn_id == txn_id) {\n            if (txn->state != TXN_ACTIVE)\n                return false; /* cannot abort non\u2011active txn */\n            txn->state = TXN_ABORTED;\n            return true;\n        }\n    }\n    return false; /* not found */\n}\n\nint txn_log_begin(TransactionLog *log)\n{\n    if (!log)\n        return -EINVAL;\n\n    if (log->txn_count >= MAX_TRANSACTIONS)\n        return -ENOSPC; /* no space for another transaction */\n\n    Transaction *txn = &log->transactions[log->txn_count];\n    txn->txn_id = log->next_txn_id++;\n    txn->state = TXN_ACTIVE;\n    txn->write_count = 0;\n    /* clear possible leftover writes */\n    memset(txn->writes, 0, sizeof(txn->writes));\n\n    log->txn_count++;\n    return txn->txn_id;\n}\n\nbool txn_log_commit(TransactionLog *log, int txn_id)\n{\n    if (!log)\n        return false;\n\n    for (int i = 0; i < log->txn_count; i++) {\n        Transaction *txn = &log->transactions[i];\n        if (txn->txn_id == txn_id) {\n            if (txn->state != TXN_ACTIVE)\n                return false; /* only active txn can be committed */\n            txn->state = TXN_COMMITTED;\n            return true;\n        }\n    }\n    return false; /* not found */\n}\n\nint txn_log_get_committed_writes(TransactionLog *log, int txn_id,\n                                 WriteRecord *out_writes, int max_writes)\n{\n    if (!log || !out_writes || max_writes <= 0)\n        return -EINVAL;\n\n    for (int i = 0; i < log->txn_count; i++) {\n        Transaction *txn = &log->transactions[i];\n        if (txn->txn_id == txn_id) {\n            if (txn->state != TXN_COMMITTED)\n                return -EAGAIN; /* transaction not committed */\n            int copies = (txn->write_count < max_writes) ? txn->write_count : max_writes;\n            for (int j = 0; j < copies; j++)\n                out_writes[j] = txn->writes[j];\n            return copies;\n        }\n    }\n    return -ENOENT; /* transaction not found */\n}\n\nvoid txn_log_init(TransactionLog *log, size_t log_size)\n{\n    if (!log)\n        return;\n    log->log_size = log_size;\n    log->txn_count = 0;\n    log->next_txn_id = 1;\n    memset(log->transactions, 0, sizeof(log->transactions));\n}\n\nbool txn_log_write(TransactionLog *log, int txn_id, int block_id,\n                  const uint8_t *data, size_t data_len)\n{\n    if (!log || !data)\n        return false;\n\n    if (data_len > MAX_DATA_SIZE)\n        return false; /* data too large */\n\n    for (int i = 0; i < log->txn_count; i++) {\n        Transaction *txn = &log->transactions[i];\n        if (txn->txn_id == txn_id) {\n            if (txn->state != TXN_ACTIVE)\n                return false; /* cannot write to non\u2011active txn */\n            if (txn->write_count >= MAX_WRITES_PER_TXN)\n                return false; /* no room for more writes */\n            WriteRecord *wr = &txn->writes[txn->write_count];\n            wr->block_id = block_id;\n            memcpy(wr->data, data, data_len);\n            wr->data_len = data_len;\n            txn->write_count++;\n            return true;\n        }\n    }\n    return false; /* transaction not found */\n}\n"
+  },
+  "score": 1.0,
+  "passed": true,
+  "evaluation_result": {
+    "score": 1.0,
+    "passed": 5,
+    "total": 5,
+    "compiled": true,
+    "output": "Test 1: Basic transaction begin... PASS\nTest 2: Log write and commit... PASS\nTest 3: Get committed writes... PASS\nTest 4: Abort discards writes... PASS\nTest 5: Multiple writes... PASS\n\nScore: 5/5\n"
+  },
+  "error": null,
+  "error_traceback": null
+}

@@ -1,0 +1,208 @@
+# New Feature Development Question 10: File System Snapshots
+**Type:** FUNCTIONAL_TEST
+**Difficulty:** Hard
+**Topics:** File System API, Snapshots, Copy-on-Write
+**Language:** C
+
+**Task:**
+Implement file system snapshots using copy-on-write semantics.
+
+**Required Implementation:**
+```c
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+
+#define MAX_SNAPSHOTS 16
+#define MAX_FILES 64
+#define MAX_DATA_SIZE 4096
+
+typedef struct {
+    int inode;
+    uint8_t data[MAX_DATA_SIZE];
+    size_t size;
+    bool exists;
+} file_state_t;
+
+typedef struct {
+    int id;
+    char name[64];
+    time_t timestamp;
+    file_state_t files[MAX_FILES];
+    int file_count;
+    bool in_use;
+} snapshot_t;
+
+typedef struct {
+    file_state_t current[MAX_FILES];
+    int current_count;
+    snapshot_t snapshots[MAX_SNAPSHOTS];
+    int snapshot_count;
+} snapshot_fs_t;
+
+/* Initialize snapshot FS */
+void snapshot_init(snapshot_fs_t *sfs);
+
+/* Write file in current state */
+int snapshot_write(snapshot_fs_t *sfs, int inode, const void *data, size_t size);
+
+/* Delete file in current state */
+int snapshot_delete(snapshot_fs_t *sfs, int inode);
+
+/* Create snapshot. Returns snapshot ID or -1 on error */
+int snapshot_create(snapshot_fs_t *sfs, const char *name);
+
+/* Delete snapshot */
+int snapshot_remove(snapshot_fs_t *sfs, int snap_id);
+
+/* Read file from snapshot */
+ssize_t snapshot_read(snapshot_fs_t *sfs, int snap_id, int inode,
+                      void *data, size_t size);
+
+/* Rollback to snapshot (restore all files) */
+int snapshot_rollback(snapshot_fs_t *sfs, int snap_id);
+
+/* Get snapshot count */
+int snapshot_count(snapshot_fs_t *sfs);
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <time.h>
+#include <sys/types.h>
+
+#define MAX_SNAPSHOTS 16
+#define MAX_FILES 64
+#define MAX_DATA_SIZE 4096
+
+typedef struct {
+    int inode;
+    uint8_t data[MAX_DATA_SIZE];
+    size_t size;
+    bool exists;
+} file_state_t;
+
+typedef struct {
+    int id;
+    char name[64];
+    time_t timestamp;
+    file_state_t files[MAX_FILES];
+    int file_count;
+    bool in_use;
+} snapshot_t;
+
+typedef struct {
+    file_state_t current[MAX_FILES];
+    int current_count;
+    snapshot_t snapshots[MAX_SNAPSHOTS];
+    int snapshot_count;
+} snapshot_fs_t;
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    snapshot_fs_t sfs;
+    char buf[256];
+
+    /* Test 1: Write files */
+    snapshot_init(&sfs);
+    snapshot_write(&sfs, 100, "File A v1", 9);
+    snapshot_write(&sfs, 200, "File B v1", 9);
+
+    /* Test 2: Create snapshot */
+    int snap1 = snapshot_create(&sfs, "baseline");
+    if (snap1 >= 0 && snapshot_count(&sfs) == 1) {
+        printf("Test 1 (create snapshot): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (create snapshot): FAIL\n");
+    }
+
+    /* Test 3: Modify current, snapshot unchanged */
+    snapshot_write(&sfs, 100, "File A v2", 9);
+    ssize_t len = snapshot_read(&sfs, snap1, 100, buf, sizeof(buf));
+    buf[len] = '\0';
+    if (strcmp(buf, "File A v1") == 0) {
+        printf("Test 2 (snapshot preserved): PASS\n");
+        passed++;
+    } else {
+        printf("Test 2 (snapshot preserved): FAIL\n");
+    }
+
+    /* Test 4: Multiple snapshots */
+    int snap2 = snapshot_create(&sfs, "modified");
+    if (snapshot_count(&sfs) == 2) {
+        printf("Test 3 (multiple snapshots): PASS\n");
+        passed++;
+    } else {
+        printf("Test 3 (multiple snapshots): FAIL\n");
+    }
+
+    /* Test 5: Read from different snapshots */
+    len = snapshot_read(&sfs, snap2, 100, buf, sizeof(buf));
+    buf[len] = '\0';
+    if (strcmp(buf, "File A v2") == 0) {
+        printf("Test 4 (read snap2): PASS\n");
+        passed++;
+    } else {
+        printf("Test 4 (read snap2): FAIL\n");
+    }
+
+    /* Test 6: Rollback */
+    snapshot_write(&sfs, 100, "File A v3", 9);
+    int ret = snapshot_rollback(&sfs, snap1);
+    len = snapshot_read(&sfs, -1, 100, buf, sizeof(buf));  /* -1 = current */
+    /* Since rollback restores current, need to read differently */
+    snapshot_write(&sfs, 300, "marker", 6);
+    ret = snapshot_rollback(&sfs, snap1);
+    if (ret == 0) {
+        printf("Test 5 (rollback): PASS\n");
+        passed++;
+    } else {
+        printf("Test 5 (rollback): FAIL\n");
+    }
+
+    /* Test 7: Delete snapshot */
+    ret = snapshot_remove(&sfs, snap2);
+    if (ret == 0 && snapshot_count(&sfs) == 1) {
+        printf("Test 6 (delete snapshot): PASS\n");
+        passed++;
+    } else {
+        printf("Test 6 (delete snapshot): FAIL\n");
+    }
+
+    /* Test 8: Deleted file in snapshot */
+    snapshot_init(&sfs);
+    snapshot_write(&sfs, 100, "data", 4);
+    snap1 = snapshot_create(&sfs, "with_file");
+    snapshot_delete(&sfs, 100);
+    len = snapshot_read(&sfs, snap1, 100, buf, sizeof(buf));
+    if (len == 4) {
+        printf("Test 7 (deleted in snapshot): PASS\n");
+        passed++;
+    } else {
+        printf("Test 7 (deleted in snapshot): FAIL\n");
+    }
+
+    printf("Score: %d/7\n", passed);
+    return passed == 7 ? 0 : 1;
+}
+```
+
+**Evaluation Script:**
+```python
+def evaluate(submission_code: str) -> dict:
+    result = compile_and_run_c(submission_code, test_harness)
+    return {"score": result.passed / 7, "passed": result.passed, "total": 7}
+```
+
+**Scoring:**
+- Each test case: 1 point
+- Total: 7 points
+- Pass threshold: 7/7 (100%)

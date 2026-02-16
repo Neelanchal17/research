@@ -1,0 +1,125 @@
+# Operation Retry Safety Issue
+
+## Background
+NFS is designed to be idempotent - retrying failed operations should produce the same result. This is crucial because network issues may cause clients to retry operations that actually succeeded on the server.
+
+## Problem Description
+Users report that files occasionally have duplicated content. Investigation shows this happens after network glitches cause operation retries. A WRITE that was actually applied is being reapplied on retry.
+
+## Context
+Retransmitted write requests cause file to grow larger than expected. Duplicate data is appended instead of being recognized as retry.
+
+
+## Buggy Code
+```c
+ 1  #include <stdint.h>
+ 2  #include <string.h>
+ 3  typedef struct {
+ 4      uint64_t offset;
+ 5      uint64_t length;
+ 6      char *data;
+ 7  } write_request_t;
+ 8  typedef struct {
+ 9      uint64_t current_size;
+10      char *content;
+11      uint64_t capacity;
+12  } file_t;
+13  int process_write(file_t *file, write_request_t *req) {
+14      uint64_t end_offset = req->offset + req->length;
+15      if (end_offset > file->current_size) {
+16          file->current_size = end_offset;
+17      }
+18      if (end_offset > file->capacity) {
+19          file->content = realloc(file->content, end_offset);
+20          file->capacity = end_offset;
+21      }
+22      if (req->offset == UINT64_MAX) {
+23          memcpy(file->content + file->current_size - req->length,
+24                 req->data, req->length);
+25      } else {
+26          memcpy(file->content + req->offset, req->data, req->length);
+27      }
+28      return 0;
+29  }
+30  int handle_write_rpc(file_t *file, write_request_t *req) {
+31      int result = process_write(file, req);
+32      return result;
+33  }
+```
+
+## Part 1 - Multiple Choice
+
+What is the root cause of the bug and which lines are affected?
+
+A) Sequence number wrap at line 14
+B) Missing duplicate detection at lines 30-33 - no check for previously processed requests before executing
+C) Write offset validation missing at line 18
+D) Reply cache undersized at line 32
+
+## Part 2 - Fix Implementation
+
+Provide the corrected implementation.
+
+**Output:** For the MCQ answer, state the letter (A, B, C, or D). For the fix, provide complete C code.
+
+## Provided Code (do not redefine)
+
+The test harness provides the following definitions:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <time.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+typedef struct {
+    uint64_t offset;
+    uint64_t length;
+    char *data;
+} write_request_t;
+
+typedef struct {
+    uint64_t current_size;
+    char *content;
+    uint64_t capacity;
+} file_t;
+
+typedef struct {
+    uint64_t xid;
+    uint64_t timestamp;
+} op_record_t;
+
+typedef struct {
+    op_record_t *records;
+    int count;
+    int capacity;
+} duplicate_cache_t;
+
+/* Helper function provided by test harness */
+int process_write(file_t *file, write_request_t *req);
+
+/* Global duplicate cache available */
+extern duplicate_cache_t dup_cache;
+```
+
+## Important Implementation Guidelines
+
+1. **DO NOT redefine structs** - All structs are pre-declared in the test harness. Only implement the function bodies.
+
+2. **Provide COMPLETE implementation** - Do not use placeholders like "// TODO", "// implementation here", or "...". Every function must have full working code.
+
+3. **Use standard C libraries only** - You may use: `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stdint.h>`, `<errno.h>`. Error codes like EINVAL, ERANGE are available.
+
+4. **Do NOT include kernel headers** - Do not use `#include <linux/...>` headers. Use standard C equivalents.
+

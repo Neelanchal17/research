@@ -1,0 +1,32 @@
+# LFS Simulator: File Size and Sparse Files
+
+## Background
+
+In the Log-structured File System (LFS), a file's size is recorded in its inode and reflects the logical extent of the file. When writing to a file, the offset and amount written determine the resulting file size. An interesting case occurs when writing beyond the current end of file - this creates a "sparse" file where some logical blocks have no corresponding physical data. Understanding how LFS handles file size and sparse files reveals important aspects of inode structure and file semantics.
+
+## Question
+
+Let's do another specific example. First, run the following: ./lfs.py -L c,/foo:w,/foo,0,1. What does this set of commands do? Now, run ./lfs.py -L c,/foo:w,/foo,7,1. What does this set of commands do? How are the two different? What can you tell about the size field in the inode from these two sets of commands?
+
+## Expected Answer
+
+**First command: ./lfs.py -L c,/foo:w,/foo,0,1**
+- Creates file /foo
+- Writes 1 block at offset 0
+- Resulting inode: type=reg, size=1, refs=1, pointers=[block_addr, -1, -1, -1, -1, -1, -1, -1]
+- File size = 1 block **Second command: ./lfs.py -L c,/foo:w,/foo,7,1**
+- Creates file /foo
+- Writes 1 block at offset 7 (the last possible offset, since inodes have 8 pointers: 0-7)
+- Resulting inode: type=reg, size=8, refs=1, pointers=[-1, -1, -1, -1, -1, -1, -1, block_addr]
+- File size = 8 blocks (logical size)
+
+**Key differences:** 1. **Size field**: The first file has size=1, the second has size=8, even though both have only 1 actual data block written. 2. **Pointer array**: First file has data pointer at position 0, second has it at position 7 with positions 0-6 empty (-1). 3. **Sparse file**: The second command creates a sparse file - the logical file size (8 blocks) is larger than the actual data stored (1 block).
+
+**Understanding the size field:**
+- The inode's size field reflects the logical file size (offset + length of last write)
+- Size = max(offset + blocks_written) across all writes
+- Empty slots (-1) in the pointer array represent "holes" in sparse files
+- Reading from holes returns zeros without consuming actual disk space This demonstrates that:
+- File size is logical, not physical
+- LFS (like most Unix file systems) supports sparse files
+- Only blocks actually written consume disk space

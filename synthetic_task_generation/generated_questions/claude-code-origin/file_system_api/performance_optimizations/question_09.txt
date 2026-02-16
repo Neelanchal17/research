@@ -1,0 +1,149 @@
+# Performance Optimizations Question 9: Seek Pattern Optimization
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** File System API, Optimization, Seek Coalescing
+**Language:** C
+
+**Performance Metric:** Bytes read per seek operation
+**Measurement Method:** Read scattered regions, measure seeks vs bytes
+**Baseline:** 1 seek per read region
+**Target:** Coalesced reads with fewer seeks
+
+**Potential Optimization Methods:**
+- Sort read requests by offset
+- Coalesce nearby reads into single I/O
+- Read larger regions and discard unneeded
+- Elevator algorithm for request ordering
+
+**Scenario:**
+An application reads multiple scattered regions from a file. Sorting and coalescing requests reduces disk head movement.
+
+**Required Implementation:**
+```c
+#define MAX_REQUESTS 64
+
+struct read_request {
+    uint64_t offset;
+    size_t size;
+    void *buffer;
+    int completed;
+};
+
+struct read_scheduler {
+    struct read_request requests[MAX_REQUESTS];
+    int count;
+    int seeks_performed;
+    size_t bytes_read;
+};
+
+void sched_init(struct read_scheduler *sched);
+int sched_add_read(struct read_scheduler *sched, uint64_t offset, size_t size, void *buf);
+int sched_execute(struct read_scheduler *sched, int fd);
+int sched_get_seeks(struct read_scheduler *sched);
+float sched_efficiency(struct read_scheduler *sched);  /* bytes per seek */
+```
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+#define MAX_REQUESTS 64
+
+static int seek_calls = 0;
+static int read_calls = 0;
+static uint64_t last_offset = 0;
+
+struct read_request {
+    uint64_t offset;
+    size_t size;
+    void *buffer;
+    int completed;
+};
+
+struct read_scheduler {
+    struct read_request requests[MAX_REQUESTS];
+    int count;
+    int seeks_performed;
+    size_t bytes_read;
+};
+
+ssize_t mock_pread(int fd, void *buf, size_t count, uint64_t offset) {
+    if (offset != last_offset) {
+        seek_calls++;
+        last_offset = offset;
+    }
+    read_calls++;
+    last_offset += count;
+    memset(buf, 'X', count);
+    return count;
+}
+
+__STUDENT_CODE__
+
+int main() {
+    int passed = 0;
+    struct read_scheduler sched;
+    char buffers[10][64];
+
+    sched_init(&sched);
+
+    /* Test 1: Add requests out of order */
+    sched_add_read(&sched, 1000, 64, buffers[0]);
+    sched_add_read(&sched, 100, 64, buffers[1]);
+    sched_add_read(&sched, 500, 64, buffers[2]);
+    if (sched.count == 3) {
+        printf("Test 1 (add requests): PASS\n");
+        passed++;
+    } else {
+        printf("Test 1 (add requests): FAIL\n");
+    }
+
+    /* Test 2: Execute with optimized ordering */
+    seek_calls = 0;
+    last_offset = 0;
+    sched_execute(&sched, 1);
+    /* With sorting: 100, 500, 1000 = 3 seeks max (first + 2 jumps) */
+    /* Without sorting: could be more seeks */
+    if (seek_calls <= 3) {
+        printf("Test 2 (sorted order): PASS (seeks=%d)\n", seek_calls);
+        passed++;
+    } else {
+        printf("Test 2 (sorted order): FAIL (seeks=%d)\n", seek_calls);
+    }
+
+    /* Test 3: Adjacent requests coalesced */
+    sched_init(&sched);
+    seek_calls = 0;
+    last_offset = 0;
+    /* These should be read as one if coalesced */
+    sched_add_read(&sched, 100, 64, buffers[0]);
+    sched_add_read(&sched, 164, 64, buffers[1]);  /* Adjacent */
+    sched_add_read(&sched, 228, 64, buffers[2]);  /* Adjacent */
+    sched_execute(&sched, 1);
+    if (seek_calls <= 2) {  /* Ideally 1 if fully coalesced */
+        printf("Test 3 (coalesce): PASS (seeks=%d)\n", seek_calls);
+        passed++;
+    } else {
+        printf("Test 3 (coalesce): FAIL (seeks=%d)\n", seek_calls);
+    }
+
+    /* Test 4: Efficiency metric */
+    float eff = sched_efficiency(&sched);
+    if (eff > 60) {  /* At least 60 bytes per seek */
+        printf("Test 4 (efficiency %.1f): PASS\n", eff);
+        passed++;
+    } else {
+        printf("Test 4 (efficiency %.1f): FAIL\n", eff);
+    }
+
+    printf("Score: %d/4\n", passed);
+    return passed >= 3 ? 0 : 1;
+}
+```
+
+**Scoring:**
+- Each test: 25%
+- Pass threshold: 3/4 tests (75%)

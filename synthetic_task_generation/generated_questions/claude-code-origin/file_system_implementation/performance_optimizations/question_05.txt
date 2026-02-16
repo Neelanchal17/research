@@ -1,0 +1,102 @@
+# Performance Optimization Question 5: Block Group Locality
+**Type:** METRIC_THRESHOLD
+**Difficulty:** Medium
+**Topics:** File System Implementation, Block Allocation, Locality
+**Language:** C
+
+**Performance Metric:** Average seek distance between file blocks
+**Measurement Method:** Allocate 100 files, measure average block spread
+**Baseline:** Random allocation across entire disk
+**Target:** Blocks within same group (distance < group_size)
+
+**Potential Optimization Methods:**
+- Allocate blocks near inode's block group
+- Reserve blocks per group for files
+- Goal-oriented allocation toward target block
+- Preallocation of contiguous runs
+
+**Task:**
+Optimize block allocation to improve locality by keeping file blocks in the same group.
+
+**Test Harness:**
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <stdlib.h>
+
+#define TOTAL_BLOCKS 4096
+#define BLOCKS_PER_GROUP 256
+#define NUM_GROUPS (TOTAL_BLOCKS / BLOCKS_PER_GROUP)
+
+struct block_group {
+    uint32_t free_count;
+    uint8_t bitmap[BLOCKS_PER_GROUP / 8];
+};
+
+struct group_allocator {
+    struct block_group groups[NUM_GROUPS];
+    int total_free;
+};
+
+__STUDENT_CODE__
+
+int main() {
+    struct group_allocator ga;
+    int passed = 0;
+
+    group_alloc_init(&ga);
+
+    /* Test 1: Allocate in preferred group */
+    int blk = group_alloc_block(&ga, 2);  /* Prefer group 2 */
+    int group = blk / BLOCKS_PER_GROUP;
+    if (group == 2) {
+        printf("Test 1 (preferred group): PASS\n"); passed++;
+    } else { printf("Test 1 (preferred group): FAIL (got group %d)\n", group); }
+
+    /* Test 2: Multiple allocations stay in group */
+    int same_group = 1;
+    for (int i = 0; i < 10; i++) {
+        int b = group_alloc_block(&ga, 2);
+        if (b / BLOCKS_PER_GROUP != 2) same_group = 0;
+    }
+    if (same_group) {
+        printf("Test 2 (locality): PASS\n"); passed++;
+    } else { printf("Test 2 (locality): FAIL\n"); }
+
+    /* Test 3: Fallback when group full */
+    group_alloc_init(&ga);
+    /* Fill group 0 */
+    for (int i = 0; i < BLOCKS_PER_GROUP; i++) {
+        group_alloc_block(&ga, 0);
+    }
+    int fallback = group_alloc_block(&ga, 0);
+    if (fallback >= 0 && fallback / BLOCKS_PER_GROUP != 0) {
+        printf("Test 3 (fallback): PASS\n"); passed++;
+    } else { printf("Test 3 (fallback): FAIL\n"); }
+
+    /* Test 4: Free count tracking */
+    group_alloc_init(&ga);
+    group_alloc_block(&ga, 1);
+    group_alloc_block(&ga, 1);
+    if (ga.groups[1].free_count == BLOCKS_PER_GROUP - 2) {
+        printf("Test 4 (tracking): PASS\n"); passed++;
+    } else { printf("Test 4 (tracking): FAIL\n"); }
+
+    printf("Score: %d/4\n", passed);
+    return passed >= 3 ? 0 : 1;
+}
+```
+
+**Required Implementation:**
+```c
+void group_alloc_init(struct group_allocator *ga);
+int group_alloc_block(struct group_allocator *ga, int preferred_group);
+void group_free_block(struct group_allocator *ga, int block_num);
+```
+
+**Scoring:**
+- Locality tests: 50%
+- Correctness tests: 50%
+- Pass threshold: 3/4 tests
